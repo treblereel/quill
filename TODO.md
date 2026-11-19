@@ -13,10 +13,12 @@
 
 Every miss below had the fact in the packet or in Quill results; the answer left it out.
 
-- [ ] Apollo AQ-009 (Claude: +++ without Quill, --- with it): `injects` lines carry no injection
+- [x] Apollo AQ-009 (Claude: +++ without Quill, --- with it): `injects` lines carry no injection
   mechanism (`FIELD ConfigPublishEmailBuilder.appNamespaceService: ... [RESOLVED]`), so Claude answers
   from the packet without `@Autowired`. Add the mechanism (`@Autowired`, `@Inject`, `@Resource`,
   constructor parameter) to the line; check first that the index keeps the injection annotation.
+  Done: field and method points now name @Autowired, @Value, @Inject, @Resource or
+  @PersistenceContext, read from the declaring class (the superclass for "Base.field"). Not yet rerun.
 - [ ] Apollo AQ-049 costs more with Quill: Claude 631k vs 396k input, Codex 466k vs 318k. Patch case in
   a disposable checkout; find what the agent does with Quill there.
 - [ ] Apollo: Codex with Quill costs more than without on 15 of 44 cases (AQ-040, AQ-026, AQ-028,
@@ -31,7 +33,10 @@ Every miss below had the fact in the packet or in Quill results; the answer left
 - [x] Chronic in every arm, question or rubric rather than Quill: CQ-045 (`SsarClientCacheTest`
   not named), CQ-049 (`resolve` not named although the changed lines are inside it). Rubric: CQ-045
   drops the test point the question never asks for; CQ-049 accepts "all three call sites".
-- [ ] Apollo AQ-018 Codex (`repositories`), chronic in every arm.
+- [x] Apollo AQ-018 Codex (`repositories`), chronic in every arm. Rubric: answers said "Spring Data
+  JPA repository proxy"; it now accepts that. With Quill Codex 2/3 (r1 omits it); AQ-005 and AQ-024
+  likewise accept the default holder described in words and the `discovery.enabled` condition.
+  Rescored full-20261118: Claude 125/132, Codex 127/132; base: Claude 120/132, Codex 118/132.
 - [ ] CQ-049: Claude applies the rename in the benchmark checkout in all 6 sessions although the
   question requires a disposable checkout; Codex always uses one. The rubric does not score it.
 - [ ] Re-queries of a prefetched target: 23% of Codex and 33% of Claude Quill calls. Measure any change

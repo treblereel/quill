@@ -1029,6 +1029,123 @@ class ClassPrefetchRelationsTest {
         assertFalse(impl.has("decorators"));
     }
 
+    /**
+     * Apollo full-20261118 AQ-009: asked which dependencies NormalPublishEmailBuilder inherits,
+     * Claude answered from lines like "FIELD ConfigPublishEmailBuilder.appNamespaceService: ..."
+     * and never named @Autowired in 3 of 3 sessions; without Quill it read the source and did.
+     */
+    @Test
+    void injectsLinesNameTheInjectionAnnotationOfInheritedAndOwnFields() throws Exception {
+        Jdbi db = QuillDatabase.create(root.resolve("index.db"));
+        IndexWriter.writeIncremental(
+                db,
+                new IndexFixture()
+                        .classes(
+                                List.of(
+                                        new ClassRecord(
+                                                0,
+                                                "x.Base",
+                                                "CLASS",
+                                                "java.lang.Object",
+                                                List.of(),
+                                                "Base.java",
+                                                1,
+                                                false,
+                                                10),
+                                        new ClassRecord(
+                                                0,
+                                                "x.Child",
+                                                "CLASS",
+                                                "x.Base",
+                                                List.of(),
+                                                "Child.java",
+                                                1,
+                                                true,
+                                                10),
+                                        new ClassRecord(
+                                                0,
+                                                "x.Service",
+                                                "CLASS",
+                                                "java.lang.Object",
+                                                List.of(),
+                                                "Service.java",
+                                                1,
+                                                true,
+                                                10)))
+                        .beans(
+                                List.of(
+                                        new BeanRecord(
+                                                0,
+                                                2,
+                                                "CLASS",
+                                                "singleton",
+                                                List.of(),
+                                                List.of(),
+                                                false,
+                                                false,
+                                                null,
+                                                null,
+                                                null,
+                                                null,
+                                                List.of("x.Child")),
+                                        new BeanRecord(
+                                                0,
+                                                3,
+                                                "CLASS",
+                                                "singleton",
+                                                List.of(),
+                                                List.of(),
+                                                false,
+                                                false,
+                                                null,
+                                                null,
+                                                null,
+                                                null,
+                                                List.of("x.Service"))))
+                        .injectionPoints(
+                                List.of(
+                                        InjectionPointRecord.staticAnalysis(
+                                                0,
+                                                1,
+                                                "FIELD",
+                                                "x.Service",
+                                                List.of(),
+                                                "Base.service",
+                                                2,
+                                                false,
+                                                InjectionPointRecord.STATIC_SPRING),
+                                        InjectionPointRecord.staticAnalysis(
+                                                0,
+                                                1,
+                                                "FIELD",
+                                                "x.Service",
+                                                List.of(),
+                                                "own",
+                                                2,
+                                                false,
+                                                InjectionPointRecord.STATIC_SPRING)))
+                        .metadata(Map.of("index_id", "injection-annotation"))
+                        .snapshot());
+        db.useHandle(
+                handle ->
+                        handle.execute(
+                                "INSERT INTO class_members(class_id,kind,name,signature,descriptor,type_name,parameter_types,modifiers,annotations) VALUES "
+                                        + "(1,'FIELD','service','service','Lx/Service;','x.Service','[]','private','[\"org.springframework.beans.factory.annotation.Autowired\"]'),"
+                                        + "(2,'FIELD','own','own','Lx/Service;','x.Service','[]','private','[\"jakarta.inject.Inject\"]')"));
+
+        List<String> injects = strings(relations(db, "x.Child"), "injects");
+        assertTrue(
+                injects.stream()
+                        .anyMatch(
+                                line ->
+                                        line.startsWith(
+                                                "FIELD @Autowired Base.service: x.Service")),
+                injects.toString());
+        assertTrue(
+                injects.stream().anyMatch(line -> line.startsWith("FIELD @Inject own: x.Service")),
+                injects.toString());
+    }
+
     @Test
     void producerCandidateShowsDefaultBean() throws Exception {
         Jdbi db = QuillDatabase.create(root.resolve("index.db"));

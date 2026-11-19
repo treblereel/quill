@@ -264,7 +264,7 @@ final class ClassPrefetchRelations {
                 "injects",
                 injectionRows,
                 row ->
-                        injects(db, row)
+                        injects(db, row, cls)
                                 + lazyMark(lazy, row.kind(), row.fieldName(), row.targetType()));
         ambiguousCandidates(db, fact, cls);
         appendStateAndLifecycle(db, fact, cls);
@@ -871,7 +871,65 @@ final class ClassPrefetchRelations {
         return text.toString();
     }
 
-    private static String injects(ReadQueryContext db, ClassInjection row) {
+    /** Annotations that inject a field or method, by fully qualified name. */
+    private static final java.util.Set<String> INJECTION_ANNOTATIONS =
+            java.util.Set.of(
+                    "org.springframework.beans.factory.annotation.Autowired",
+                    "org.springframework.beans.factory.annotation.Value",
+                    "jakarta.inject.Inject",
+                    "javax.inject.Inject",
+                    "jakarta.annotation.Resource",
+                    "javax.annotation.Resource",
+                    "jakarta.persistence.PersistenceContext",
+                    "javax.persistence.PersistenceContext");
+
+    /**
+     * The injection annotation written on a field or method point, as " @Autowired". A point named
+     * "Base.field" is declared in that superclass. Apollo AQ-009: without it Claude never named the
+     * mechanism of an inherited field, which the source states.
+     */
+    private static String mechanism(ReadQueryContext db, ClassInjection row, ClassRecord cls) {
+        String kind = String.valueOf(row.kind());
+        if (row.fieldName() == null || !(kind.equals("FIELD") || kind.equals("METHOD"))) return "";
+        String name = row.fieldName();
+        int dot = name.lastIndexOf('.');
+        String declaring = dot < 0 ? null : name.substring(0, dot);
+        String member = name.substring(dot + 1);
+        ClassRecord current = cls;
+        for (int depth = 0; current != null && depth < 16; depth++) {
+            String simple = current.className().substring(current.className().lastIndexOf('.') + 1);
+            simple = simple.substring(simple.lastIndexOf('$') + 1);
+            if (declaring == null || declaring.equals(simple)) {
+                String raw =
+                        db.symbols.findMemberAnnotations(current.className(), member).orElse("[]");
+                List<String> found = new ArrayList<>();
+                try {
+                    for (JsonNode annotation : JSON.readTree(raw))
+                        if (INJECTION_ANNOTATIONS.contains(annotation.asText()))
+                            found.add(
+                                    " @"
+                                            + annotation
+                                                    .asText()
+                                                    .substring(
+                                                            annotation.asText().lastIndexOf('.')
+                                                                    + 1));
+                } catch (Exception unreadable) {
+                    org.treblereel.mcp.diagnostics.QuillLog.swallowed(unreadable);
+                }
+                return String.join("", found);
+            }
+            String parent = current.superclass();
+            current =
+                    parent == null || "java.lang.Object".equals(parent)
+                            ? null
+                            : db.symbols.findClassesByName(parent).stream()
+                                    .findFirst()
+                                    .orElse(null);
+        }
+        return "";
+    }
+
+    private static String injects(ReadQueryContext db, ClassInjection row, ClassRecord cls) {
         String resolved =
                 "BUILTIN_BEAN".equals(row.resolutionReason())
                         ? BeanTerms.spring(String.valueOf(row.ownerFramework()))
@@ -900,6 +958,7 @@ final class ClassPrefetchRelations {
                                         + ")"
                                         + (row.resolvedDefault() ? " @DefaultBean" : "");
         return row.kind()
+                + mechanism(db, row, cls)
                 + " "
                 + row.fieldName()
                 + ": "

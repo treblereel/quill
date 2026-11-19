@@ -31,7 +31,7 @@ R = {
  'CQ-024': {'creator': r'ConfigMappingCreator|ConfigMapping', 'synthetic': r'[Ss]ynthetic', 'prefix': r'cryostat\.security\.rbac', 'default': r'@?Default', 'any': r'@?Any', 'injection_point': r'InjectionPoint'},
  'CQ-025': {'run_on': r'runSubscriptionOn', 'executor': r'[Ee]xecutor|Infrastructure', 'token': r'rawToken', 'permission': r'permissionName', 'limit': LIMIT},
  'CQ-026': {'transactional': r'Transactional', 'required': r'REQUIRED|Required', 'interceptor': r'TransactionalInterceptorRequired', 'priority': r'\b200\b', 'limit': LIMIT},
- 'CQ-027': {'transactional': r'Transactional', 'on_start': r'onStart', 'persist': r'persistAndFlush|persist', 'walk': r'\bwalk\b', 'read_value': r'readValue', 'required': r'REQUIRED|Required|join'},
+ 'CQ-027': {'transactional': r'Transactional', 'on_start': r'onStart', 'persist': r'persistAndFlush|persist', 'walk': r'\bwalk\b', 'read_value': r'readValue|JSON deserializ', 'required': r'REQUIRED|Required|join'},
  'CQ-028': {'event': r'CredentialCreated', 'observer': r'CredentialNotificationObserver', 'method': r'onCredentialCreated', 'post_persist': r'PostPersist', 'after_success': r'AFTER_SUCCESS', 'default': r'@?Default|qualifier'},
  'CQ-029': {'memory': r'MemoryCachingReportsService', 'storage': r'StorageCachingReportsService', 'delegate': r'[Dd]elegate', 'any': r'@?Any', 'p10': r'\b10\b', 'p20': r'\b20\b'},
  'CQ-031': {'route': r'/api/v4\.1/targets/\{targetId\}/reports|targets/\{targetId\}/reports', 'get': r'\bGET\b', 'method': r'getCached', 'target': r'getTargetById', 'entry': r'getEntry', 'injection': r'reportAggregator|AnalysisReportAggregator'},

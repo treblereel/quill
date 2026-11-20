@@ -4,78 +4,88 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
-import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.treblereel.mcp.db.ReadQueryContext;
+import org.treblereel.mcp.mcp.spring.ActiveProfiles;
+import org.treblereel.mcp.mcp.spring.ConditionEvaluator;
 
 /**
- * Marks ambiguous injection candidates active or inactive under the Spring profiles the prompt
- * sets. Apollo AQ-006 (Codex): with spring.profiles.active=github,auth given, Codex read
- * AuthConfiguration three times to learn which UserInfoHolder those profiles activate.
+ * Marks ambiguous injection candidates active, inactive or depending under the Spring profiles the
+ * prompt sets explicitly (spring.profiles.active=...), with groups expanded and conditions
+ * evaluated by {@link ConditionEvaluator}. Apollo AQ-006 (Codex): with
+ * spring.profiles.active=github,auth given, Codex read AuthConfiguration three times to learn which
+ * UserInfoHolder those profiles activate.
  */
 final class ProfileActivation {
 
-    private static final Pattern ACTIVE =
-            Pattern.compile("spring\\.profiles\\.active\\s*=\\s*([A-Za-z0-9_,\\-]+)");
-    private static final Pattern PROFILES = Pattern.compile("profiles \\[([^\\]]*)\\]");
     private static final Pattern OTHER_MODULE = Pattern.compile("#\\S+ module \\S+");
-
-    private static final Pattern MISSING_PROFILE =
-            Pattern.compile("ConditionalOnMissingProfile\\(\\[([^\\]]*)\\]\\)");
 
     private ProfileActivation() {}
 
-    static void annotate(ObjectNode packet, String prompt) {
-        if (prompt == null) return;
-        Matcher given = ACTIVE.matcher(prompt);
-        if (!given.find()) return;
-        Set<String> active = names(given.group(1));
-        String label = String.join(",", active);
-        for (JsonNode fact : packet.path("facts")) {
-            if (!(fact.path("ambiguous_candidates") instanceof ObjectNode points)) continue;
-            for (JsonNode candidates : points) {
-                if (!(candidates instanceof ArrayNode lines)) continue;
+    static void annotate(ReadQueryContext db, ObjectNode packet, String prompt) {
+        for (JsonNode node : packet.path("facts")) {
+            if (!(node instanceof ObjectNode fact)) continue;
+            JsonNode ids = fact.remove("ambiguous_candidate_ids");
+            JsonNode moduleNode = fact.remove("ambiguous_candidate_module");
+            if (prompt == null
+                    || ids == null
+                    || !(fact.path("ambiguous_candidates") instanceof ObjectNode points)) continue;
+            String module = moduleNode == null ? null : moduleNode.asText();
+            ActiveProfiles profiles = ActiveProfiles.fromPrompt(prompt, modules(db, module));
+            if (profiles.declared(module).isEmpty()) continue;
+            List<String> expanded = profiles.expanded(db, module);
+            String label = String.join(",", expanded);
+            for (var entry : points.properties()) {
+                if (!(entry.getValue() instanceof ArrayNode lines)
+                        || !(ids.get(entry.getKey()) instanceof ArrayNode lineIds)
+                        || lineIds.size() != lines.size()) continue;
+                List<Integer> beanIds = new ArrayList<>();
+                lineIds.forEach(id -> beanIds.add(id.asInt()));
+                var beans = db.beans.findBeansByIds(beanIds);
+                var statuses =
+                        ConditionEvaluator.evaluate(
+                                db, new ArrayList<>(beans.values()), module, expanded);
+                List<String> marked = new ArrayList<>();
                 for (int i = 0; i < lines.size(); i++) {
                     String line = lines.get(i).asText();
-                    String status =
-                            OTHER_MODULE.matcher(line).find()
-                                    ? "other module: in an application assembling both, not in this module's own context"
-                                    : (active(line, active) ? "active" : "inactive")
-                                            + " under "
-                                            + label;
-                    lines.set(i, TextNode.valueOf(line + " - " + status));
+                    var status = statuses.get(beanIds.get(i));
+                    marked.add(line + " - " + suffix(line, status, label));
                 }
-                // Active candidates first: the budget halves lists from the end (Apollo AQ-018).
-                java.util.List<JsonNode> sorted = new java.util.ArrayList<>();
-                lines.forEach(sorted::add);
-                sorted.sort(java.util.Comparator.comparingInt(ProfileActivation::rank));
+                // Active first: the budget halves lists from the end (Apollo AQ-018).
+                marked.sort(Comparator.comparingInt(ProfileActivation::rank));
                 lines.removeAll();
-                sorted.forEach(lines::add);
+                marked.forEach(text -> lines.add(TextNode.valueOf(text)));
             }
         }
     }
 
-    private static int rank(JsonNode line) {
-        String text = line.asText();
-        return text.contains(" - active under ") ? 0 : text.contains(" - inactive under ") ? 1 : 2;
+    private static String suffix(String line, ConditionEvaluator.Status status, String label) {
+        if (OTHER_MODULE.matcher(line).find())
+            return "other module: in an application assembling both, not in this module's own context";
+        if (status == null) return "depends on conditions the index does not hold";
+        return switch (status.activity()) {
+            case ACTIVE -> "active under " + label;
+            case INACTIVE -> "inactive under " + label + ": " + status.reason();
+            case DEPENDS -> "depends on " + status.reason();
+        };
     }
 
-    private static boolean active(String line, Set<String> active) {
-        Matcher profiles = PROFILES.matcher(line);
-        if (profiles.find() && names(profiles.group(1)).stream().noneMatch(active::contains))
-            return false;
-        Matcher missing = MISSING_PROFILE.matcher(line);
-        return !(missing.find() && names(missing.group(1)).stream().anyMatch(active::contains));
+    private static int rank(String line) {
+        if (line.contains(" - active under ")) return 0;
+        if (line.contains(" - depends on ")) return 1;
+        if (line.contains(" - inactive under ")) return 2;
+        return 3;
     }
 
-    private static Set<String> names(String list) {
-        Set<String> names = new LinkedHashSet<>();
-        Arrays.stream(list.split(","))
-                .map(String::strip)
-                .filter(name -> !name.isEmpty())
-                .forEach(names::add);
-        return names;
+    private static Set<String> modules(ReadQueryContext db, String module) {
+        Set<String> modules = new LinkedHashSet<>();
+        if (module != null) modules.add(module);
+        for (var row : db.index.findAllModuleClasspath()) modules.add(row.applicationModule());
+        return modules;
     }
 }

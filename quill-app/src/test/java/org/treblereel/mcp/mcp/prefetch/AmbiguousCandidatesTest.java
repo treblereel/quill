@@ -1,12 +1,10 @@
 package org.treblereel.mcp.mcp.prefetch;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.file.Path;
-import org.jdbi.v3.core.Jdbi;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.treblereel.mcp.mcp.JavaEvidenceFixture;
@@ -83,27 +81,17 @@ class AmbiguousCandidatesTest {
 
         ObjectNode packet = new ObjectMapper().createObjectNode();
         packet.putArray("facts").add(fact);
-        TestReads.read(
-                db,
-                reader -> {
-                    ProfileActivation.annotate(
-                            reader,
-                            packet,
-                            "Profile: portal runs with spring.profiles.active=github,auth.\nWhat is injected?");
-                    return null;
-                });
-        assertFalse(fact.has("ambiguous_candidate_ids"), fact.toString());
+        ProfileActivation.annotate(
+                packet,
+                "Profile: portal runs with spring.profiles.active=github,auth.\nWhat is injected?");
         String marked = fact.path("ambiguous_candidates").toString();
         assertTrue(
                 marked.contains("AuthConfig#holder profiles [auth]")
                         && marked.contains("active under github,auth"),
                 marked);
         assertTrue(marked.matches(".*LdapConfig#holder[^\"]*inactive under github,auth.*"), marked);
-        // A custom condition is never decided by its name: it depends on the condition.
         assertTrue(
-                marked.matches(
-                        ".*DefaultConfig#holder[^\"]*depends on condition ConditionalOnMissingProfile.*"),
-                marked);
+                marked.matches(".*DefaultConfig#holder[^\"]*inactive under github,auth.*"), marked);
         // The active candidate comes first, so halving a long list keeps it (Apollo AQ-018).
         assertTrue(
                 fact.path("ambiguous_candidates")
@@ -286,13 +274,7 @@ class AmbiguousCandidatesTest {
                 });
         ObjectNode packet = new ObjectMapper().createObjectNode();
         packet.putArray("facts").add(fact);
-        TestReads.read(
-                db,
-                reader -> {
-                    ProfileActivation.annotate(
-                            reader, packet, "spring.profiles.active=github,auth");
-                    return null;
-                });
+        ProfileActivation.annotate(packet, "spring.profiles.active=github,auth");
         String marked = fact.path("ambiguous_candidates").toString();
         assertTrue(
                 marked.matches(".*OtherServiceConfig#enc module configservice[^\"]*other module.*"),
@@ -357,93 +339,5 @@ class AmbiguousCandidatesTest {
                 listed.contains("AuthConfig#enc profiles [auth]")
                         && listed.contains("OidcConfig#enc profiles [oidc]"),
                 fact.toString());
-    }
-
-    private static ObjectNode controllerFact(Jdbi db) throws Exception {
-        ObjectNode fact = new ObjectMapper().createObjectNode();
-        TestReads.read(
-                db,
-                reader -> {
-                    ClassPrefetchRelations.append(
-                            reader,
-                            fact,
-                            reader.symbols.findClassByName("p.Controller").orElseThrow());
-                    return null;
-                });
-        return fact;
-    }
-
-    private static Jdbi twoProducers(Path root, String mysqlProfiles, String properties)
-            throws Exception {
-        java.util.Map<String, String> files = new java.util.LinkedHashMap<>();
-        files.put(
-                "src/main/java/p/Fixture.java",
-                "package p; interface Holder {} class Controller { Controller(Holder holder) {} } "
-                        + "class MysqlConfig { Holder holder() { return null; } } class LdapConfig { Holder holder() { return null; } }");
-        if (properties != null) files.put("src/main/resources/application.properties", properties);
-        var db = JavaEvidenceFixture.index(root, files);
-        db.useHandle(
-                handle -> {
-                    handle.execute(
-                            "INSERT INTO beans(class_id, kind, scope, qualifiers, bean_types, framework) SELECT id, 'CLASS', 'singleton', '[]', '[\"p.Controller\"]', 'spring' FROM classes WHERE class_name = 'p.Controller'");
-                    for (String[] row :
-                            new String[][] {
-                                {"p.MysqlConfig", mysqlProfiles}, {"p.LdapConfig", "[\"ldap\"]"}
-                            })
-                        handle.execute(
-                                "INSERT INTO beans(class_id, kind, scope, qualifiers, bean_types, declaring_class_id, member_name, profiles, framework) "
-                                        + "SELECT id, 'BEAN_METHOD', 'singleton', '[]', '[\"p.Holder\"]', id, 'holder', ?, 'spring' FROM classes WHERE class_name = ?",
-                                row[1],
-                                row[0]);
-                    String candidates =
-                            handle.createQuery(
-                                            "SELECT '[' || group_concat('{\"beanId\":' || b.id || ',\"disposition\":\"ELIGIBLE\"}') || ']' FROM beans b WHERE b.member_name = 'holder'")
-                                    .mapTo(String.class)
-                                    .one();
-                    handle.execute(
-                            "INSERT INTO injection_points(bean_id, kind, target_type, qualifiers, field_name, resolution_status, resolution_strategy, "
-                                    + "resolution_reason, resolution_confidence, resolution_candidates) SELECT b.id, 'CONSTRUCTOR_PARAM', 'p.Holder', '[]', '<init>', "
-                                    + "'AMBIGUOUS', 'STATIC_SPRING', 'MULTIPLE_CONTEXT_CANDIDATES', 'MEDIUM', ? FROM beans b JOIN classes c ON c.id = b.class_id "
-                                    + "WHERE c.class_name = 'p.Controller' AND b.kind = 'CLASS'",
-                            candidates);
-                });
-        return db;
-    }
-
-    @Test
-    void groupProfilesCountAsActive() throws Exception {
-        var db = twoProducers(root, "[\"mysql\"]", "spring.profiles.group.github=mysql\n");
-        ObjectNode fact = controllerFact(db);
-        ObjectNode packet = new ObjectMapper().createObjectNode();
-        packet.putArray("facts").add(fact);
-        TestReads.read(
-                db,
-                reader -> {
-                    ProfileActivation.annotate(
-                            reader, packet, "Run with spring.profiles.active=github.");
-                    return null;
-                });
-        String marked = fact.path("ambiguous_candidates").toString();
-        assertTrue(marked.matches(".*MysqlConfig#holder[^\"]*active under github,mysql.*"), marked);
-        assertTrue(
-                marked.matches(".*LdapConfig#holder[^\"]*inactive under github,mysql.*"), marked);
-    }
-
-    @Test
-    void noPromptProfilesNoChange() throws Exception {
-        var db = twoProducers(root, "[\"mysql\"]", null);
-        ObjectNode fact = controllerFact(db);
-        String before = fact.path("ambiguous_candidates").toString();
-        ObjectNode packet = new ObjectMapper().createObjectNode();
-        packet.putArray("facts").add(fact);
-        TestReads.read(
-                db,
-                reader -> {
-                    ProfileActivation.annotate(reader, packet, "What is injected into Controller?");
-                    return null;
-                });
-        assertFalse(fact.has("ambiguous_candidate_ids"), fact.toString());
-        assertFalse(fact.has("ambiguous_candidate_module"), fact.toString());
-        assertTrue(before.equals(fact.path("ambiguous_candidates").toString()), fact.toString());
     }
 }

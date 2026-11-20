@@ -130,7 +130,7 @@ public final class PrefetchContext {
                     impact.put("source_sha256", hash);
                     selected.add(impact);
                 } while (method.find());
-            ProfileActivation.annotate(db, result, prompt);
+            ProfileActivation.annotate(result, prompt);
             return restated(result).put("status", "ready");
         }
         Map<String, List<ClassRecord>> names = new HashMap<>();
@@ -257,7 +257,7 @@ public final class PrefetchContext {
                 && previousEndpoint != null)
             return EndpointPrefetch.collect(db, root, previousEndpoint, deliveredCurrentIndex);
         result.put("index_id", metadata.getOrDefault("index_id", "unknown"));
-        ProfileActivation.annotate(db, result, prompt);
+        ProfileActivation.annotate(result, prompt);
         return restated(result).put("status", "ready");
     }
 

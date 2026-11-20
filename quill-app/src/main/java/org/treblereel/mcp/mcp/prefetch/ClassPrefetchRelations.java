@@ -755,8 +755,6 @@ final class ClassPrefetchRelations {
             ReadQueryContext db, ObjectNode fact, ClassRecord cls, String member) {
         var points = db.beans.findAmbiguousClassInjectionPoints(cls.id(), member == null ? 4 : 50);
         ObjectNode result = JSON.createObjectNode();
-        // Bean ids of each key's lines, for ProfileActivation; it removes them from the packet.
-        ObjectNode lineIds = JSON.createObjectNode();
         boolean anySpring = false;
         for (var point : points) {
             if (member != null && !member.equals(point.fieldName())) continue;
@@ -772,7 +770,6 @@ final class ClassPrefetchRelations {
             }
             boolean spring = BeanTerms.spring(String.valueOf(point.framework()));
             ArrayNode lines = JSON.createArrayNode();
-            ArrayNode beanIds = JSON.createArrayNode();
             for (var bean : db.beans.findBeansByIds(ids).values()) {
                 int ownerId =
                         bean.declaringClassId() != null ? bean.declaringClassId() : bean.classId();
@@ -798,28 +795,22 @@ final class ClassPrefetchRelations {
                                 db, ownerId, bean.memberName());
                 if (!conditions.isEmpty())
                     line.append(" conditions ").append(String.join(", ", conditions));
-                if (lines.size() < 8) {
-                    lines.add(line.toString());
-                    beanIds.add(bean.id());
-                }
+                if (lines.size() < 8) lines.add(line.toString());
             }
             if (!lines.isEmpty()) {
-                String key =
+                result.set(
                         point.kind()
                                 + " "
                                 + point.fieldName()
                                 + ": "
                                 + point.targetType()
-                                + (spring ? pointQualifiers(point.qualifiers()) : "");
-                result.set(key, lines);
-                lineIds.set(key, beanIds);
+                                + (spring ? pointQualifiers(point.qualifiers()) : ""),
+                        lines);
                 anySpring |= spring;
             }
         }
         if (result.isEmpty()) return;
         fact.set("ambiguous_candidates", result);
-        fact.set("ambiguous_candidate_ids", lineIds);
-        if (cls.module() != null) fact.put("ambiguous_candidate_module", cls.module());
         if (anySpring)
             fact.put(
                     "spring_candidate_selection",

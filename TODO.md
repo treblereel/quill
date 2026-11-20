@@ -9,6 +9,27 @@
 - [ ] После завершения интеграции измерить эффективность всего набора на независимых эталонах; платные прогоны ожидают отдельной команды пользователя.
 - [ ] Проверить доставку hook-контекста установленными CLI в сырых модельных запросах; сейчас проверены локальные stdin/stdout, конфигурация и жизненный цикл cache.
 
+## Spring profile resolution (tried and reverted 2026-11-20)
+
+- [ ] Revisit deciding which Spring bean candidate is active under given profiles. The attempt
+  (d5fe350e..3d02b770, reverted) evaluated @Profile expressions, profile groups and includes,
+  @ConditionalOnProperty from application*.properties/yml and @ConditionalOnMissingBean, and marked
+  candidates active/inactive/"depends" in list_injection_points, list_beans, get_context and the
+  prefetch packet. The A/B on 12 Apollo cases (profiles-base/var-20261120, Codex, 2 repeats)
+  resolved no injection point: half the candidates became "depends", Codex read 42% more source,
+  median input +26% (total -12%, driven by AQ-050), strict 22/24 in both arms. Quill serves many
+  projects, so settle these generally, not for one codebase, and measure on more than one Spring
+  project before shipping:
+  - `@ConditionalOnMissingBean(SomeType.class)` naming the bean's own type is the implicit rule;
+    the reverted code made every explicit target "depends".
+  - Custom `@Conditional` annotations (a project's own `ConditionalOnMissingProfile`, for example)
+    cannot be decided without running their Condition class. Recognizing names fits one project;
+    "depends" sends agents to the source. Find a general answer (known Condition shapes, or pointing
+    at the Condition's source) before trying again.
+  - Whether a "depends" line costs more reads than leaving the candidates unmarked.
+  - Review minors left open: quoted .properties values, line continuations, escaped separators,
+    YAML block scalars, uncached member and file reads.
+
 ## Gaps from the English runs of 2026-11-18 (Apollo and Cryostat full/base-20261118)
 
 Every miss below had the fact in the packet or in Quill results; the answer left it out.

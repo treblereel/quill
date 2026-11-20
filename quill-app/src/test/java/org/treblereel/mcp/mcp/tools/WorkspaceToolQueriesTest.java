@@ -1243,7 +1243,9 @@ class WorkspaceToolQueriesTest {
                         Optional.of("platform"));
         JsonNode injections =
                 tools.list_injection_points(
-                        "io.casehub.engine.EngineService", Optional.of("platform"));
+                        "io.casehub.engine.EngineService",
+                        Optional.empty(),
+                        Optional.of("platform"));
         JsonNode risk =
                 tools.assess_change_risk(
                         "io.casehub.engine.EngineService", Optional.of("platform"));

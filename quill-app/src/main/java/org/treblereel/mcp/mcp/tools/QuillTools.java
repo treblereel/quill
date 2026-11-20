@@ -1435,6 +1435,10 @@ public final class QuillTools {
                     "Inspect dependencies injected INTO a bean and their resolution candidates. For consumers injecting a type/interface, use find_usages instead.")
     public ObjectNode list_injection_points(
             @ToolArg(description = "Bean class name (short or FQCN)") String target,
+            @ToolArg(
+                            description =
+                                    "Active Spring profiles, comma-separated; candidates get active/because")
+                    Optional<String> profiles,
             @ToolArg(description = "Project from get_overview; omit for all")
                     Optional<String> project) {
         return forAllProjects(
@@ -1446,7 +1450,9 @@ public final class QuillTools {
                                         context,
                                         target,
                                         "list_injection_points",
-                                        jdbi -> queries.getInjectionPoints(jdbi, target))));
+                                        jdbi ->
+                                                queries.getInjectionPoints(
+                                                        jdbi, target, profiles.orElse(null)))));
     }
 
     @Tool(

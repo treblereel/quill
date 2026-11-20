@@ -648,6 +648,10 @@ public final class QuillToolQueries {
         return structure.getInjectionPoints(reader, target);
     }
 
+    ObjectNode getInjectionPoints(ReadQueryContext reader, String target, String profiles) {
+        return structure.getInjectionPoints(reader, target, profiles);
+    }
+
     ObjectNode getHotspots(ReadQueryContext reader, int limit, String since) {
         return git.getHotspots(reader, limit, since);
     }

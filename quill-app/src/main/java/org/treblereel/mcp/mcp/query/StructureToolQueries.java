@@ -1146,6 +1146,24 @@ public final class StructureToolQueries {
                                         .put("relation", relation));
     }
 
+    /**
+     * {@link #getInjectionPoints(ReadQueryContext, String)} with candidates marked active or not
+     * under the given Spring profiles (comma-separated); null or blank changes nothing.
+     */
+    public ObjectNode getInjectionPoints(ReadQueryContext reader, String target, String profiles) {
+        ObjectNode root = getInjectionPoints(reader, target);
+        var active = org.treblereel.mcp.mcp.spring.ActiveProfiles.fromArgument(profiles);
+        if (active.isEmpty() || root.has("error") || root.has("error_code")) return root;
+        String module =
+                reader.symbols
+                        .findClassByName(root.path("target").asText())
+                        .map(ClassRecord::module)
+                        .orElse(null);
+        org.treblereel.mcp.mcp.spring.ProfileAnnotations.injectionPoints(
+                reader, root, active, module);
+        return root;
+    }
+
     public ObjectNode getInjectionPoints(ReadQueryContext reader, String target) {
         var lookup = ClassTargetResolver.resolve(reader, target);
         if (lookup.error() != null) {

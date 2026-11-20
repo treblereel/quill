@@ -64,7 +64,10 @@ public final class McpStdioServer {
                     var serialized = new io.modelcontextprotocol.spec.McpServerTransport() {
                     @Override public reactor.core.publisher.Mono<Void> sendMessage(io.modelcontextprotocol.spec.McpSchema.JSONRPCMessage message) {
                         // Catalog, handshake and tool responses share the SDK's single-producer sink.
-                        return reactor.core.publisher.Mono.defer(() -> delegate.sendMessage(message)).subscribeOn(responseScheduler);
+                        return reactor.core.publisher.Mono.defer(() -> {
+                            org.treblereel.mcp.diagnostics.SessionCapture.outgoing(message);
+                            return delegate.sendMessage(message);
+                        }).subscribeOn(responseScheduler);
                     }
                     @Override public <T> T unmarshalFrom(Object data, io.modelcontextprotocol.json.TypeRef<T> type) {
                         return delegate.unmarshalFrom(data, type);

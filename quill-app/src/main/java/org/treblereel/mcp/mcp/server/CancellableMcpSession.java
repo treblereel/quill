@@ -5,6 +5,7 @@ import io.modelcontextprotocol.spec.*;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import org.treblereel.mcp.diagnostics.SessionCapture;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 
@@ -20,11 +21,15 @@ final class CancellableMcpSession extends McpServerSession {
 
     @Override public Mono<Void> handle(McpSchema.JSONRPCMessage message) {
         return Mono.defer(() -> {
+            SessionCapture.incoming(message);
             if (message instanceof McpSchema.JSONRPCNotification notification
                     && "notifications/cancelled".equals(notification.method())) {
                 if (notification.params() instanceof Map<?, ?> params && params.get("requestId") != null) {
                     var pending = active.get(params.get("requestId"));
-                    if (pending != null) pending.tryEmitEmpty();
+                    if (pending != null) {
+                        SessionCapture.cancelled(params.get("requestId"));
+                        pending.tryEmitEmpty();
+                    }
                 }
                 return Mono.empty();
             }
@@ -33,7 +38,10 @@ final class CancellableMcpSession extends McpServerSession {
             var cancel = Sinks.<Void>empty();
             if (active.putIfAbsent(request.id(), cancel) != null)
                 return Mono.error(new IllegalArgumentException("Duplicate active MCP request id"));
-            return delegate.handle(message).takeUntilOther(cancel.asMono())
+            return delegate.handle(message)
+                    // McpToolCatalog adds the id to its DebugTrace events.
+                    .contextWrite(context -> context.put(SessionCapture.RPC_ID, request.id()))
+                    .takeUntilOther(cancel.asMono())
                     .doFinally(signal -> active.remove(request.id(), cancel));
         });
     }

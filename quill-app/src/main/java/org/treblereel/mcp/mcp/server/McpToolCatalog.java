@@ -22,6 +22,7 @@ import java.util.concurrent.TimeoutException;
 import org.treblereel.mcp.core.Json;
 import org.treblereel.mcp.diagnostics.DebugTrace;
 import org.treblereel.mcp.diagnostics.QuillLog;
+import org.treblereel.mcp.diagnostics.SessionCapture;
 import org.treblereel.mcp.diagnostics.UxTelemetry;
 import org.treblereel.mcp.mcp.project.ProjectRegistry;
 import org.treblereel.mcp.mcp.support.ResponseCompaction;
@@ -202,13 +203,17 @@ public final class McpToolCatalog {
                         (exchange, request) -> {
                             long started = System.nanoTime();
                             var waiting = new java.util.concurrent.atomic.AtomicBoolean();
-                            return invokePrepared(
-                                            tools,
-                                            method,
-                                            request.arguments(),
-                                            profile,
-                                            toolScheduler,
-                                            waiting)
+                            return Mono.deferContextual(
+                                            context ->
+                                                    invokePrepared(
+                                                            tools,
+                                                            method,
+                                                            request.arguments(),
+                                                            profile,
+                                                            toolScheduler,
+                                                            waiting,
+                                                            context.getOrDefault(
+                                                                    SessionCapture.RPC_ID, null)))
                                     .timeout(
                                             requestTimeout.minus(
                                                     requestTimeout
@@ -315,7 +320,8 @@ public final class McpToolCatalog {
             Map<String, Object> arguments,
             McpToolProfile profile,
             Scheduler scheduler,
-            java.util.concurrent.atomic.AtomicBoolean waiting) {
+            java.util.concurrent.atomic.AtomicBoolean waiting,
+            Object rpcId) {
         return Mono.defer(
                 () -> {
                     Map<?, ?> query = arguments == null ? Map.of() : arguments;
@@ -341,7 +347,8 @@ public final class McpToolCatalog {
                                                     () -> {
                                                         waiting.set(false);
                                                         return invoke(
-                                                                tools, method, arguments, profile);
+                                                                tools, method, arguments, profile,
+                                                                rpcId);
                                                     })
                                             .subscribeOn(scheduler))
                             .flatMap(
@@ -363,14 +370,15 @@ public final class McpToolCatalog {
                                                             () ->
                                                                     invoke(
                                                                             tools, method,
-                                                                            arguments, profile))
+                                                                            arguments, profile,
+                                                                            rpcId))
                                                     .subscribeOn(scheduler);
                                         waiting.set(true);
                                         return Mono.fromFuture(next)
                                                 .then(
                                                         invokePrepared(
                                                                 tools, method, arguments, profile,
-                                                                scheduler, waiting));
+                                                                scheduler, waiting, rpcId));
                                     });
                 });
     }
@@ -514,19 +522,22 @@ public final class McpToolCatalog {
     }
 
     private static McpSchema.CallToolResult invoke(
-            Object tools, Method method, Map<String, Object> arguments, McpToolProfile profile) {
+            Object tools,
+            Method method,
+            Map<String, Object> arguments,
+            McpToolProfile profile,
+            Object rpcId) {
         boolean structured = method.getAnnotation(Tool.class).structured();
         DebugTrace.Trace trace = DebugTrace.start("mcp_tool_call");
         try {
-            trace.event(
-                    "tool_invoked",
-                    Map.of(
-                            "tool",
-                            method.getName(),
-                            "argument_names",
-                            arguments == null
-                                    ? List.of()
-                                    : arguments.keySet().stream().sorted().toList()));
+            Map<String, Object> invoked = new LinkedHashMap<>();
+            invoked.put("tool", method.getName());
+            invoked.put(
+                    "argument_names",
+                    arguments == null ? List.of() : arguments.keySet().stream().sorted().toList());
+            // Pairs this trace with the request/response lines of the session capture.
+            if (rpcId != null) invoked.put("rpc_id", String.valueOf(rpcId));
+            trace.event("tool_invoked", invoked);
             ToolResult invocation = invokeMethod(tools, method, arguments);
             trace.event(
                     "tool_result",

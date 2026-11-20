@@ -1,0 +1,276 @@
+package org.treblereel.mcp.diagnostics;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.modelcontextprotocol.spec.McpSchema;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import org.treblereel.mcp.core.Json;
+
+/**
+ * Records every MCP JSON-RPC message of one server process, in both directions, to its own {@code
+ * .quill/debug/sessions/<time>-<pid>.jsonl} file when debug is on. A response line repeats the
+ * method and tool of its request (paired by rpc id) so each line can be read on its own, and so the
+ * file can be joined with an agent's transcript. Files are never rotated or deleted.
+ */
+public final class SessionCapture {
+
+    /** Reactor context key under which the transport passes a {@code tools/call} rpc id. */
+    public static final String RPC_ID = "quill.rpc_id";
+
+    private static final ObjectMapper JSON = Json.MAPPER;
+    private static final DateTimeFormatter STAMP =
+            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmssSSS'Z'").withZone(ZoneOffset.UTC);
+    private static final Object LOCK = new Object();
+
+    private static Sink sink;
+
+    private SessionCapture() {}
+
+    public static void configure(boolean enabled, Path root) {
+        synchronized (LOCK) {
+            if (sink != null) sink.close();
+            sink = null;
+            if (!enabled) return;
+            Path directory = root.toAbsolutePath().normalize().resolve(".quill/debug/sessions");
+            String base = STAMP.format(Instant.now()) + "-" + ProcessHandle.current().pid();
+            try {
+                sink = Sink.open(directory, base);
+            } catch (IOException | RuntimeException error) {
+                warn(directory.resolve(base + ".jsonl"), error);
+            }
+        }
+    }
+
+    public static boolean enabled() {
+        synchronized (LOCK) {
+            return sink != null;
+        }
+    }
+
+    /** The capture file of this process; {@code null} when capture is off. */
+    public static Path file() {
+        synchronized (LOCK) {
+            return sink == null ? null : sink.file;
+        }
+    }
+
+    public static void incoming(McpSchema.JSONRPCMessage message) {
+        Sink current = current();
+        if (current == null) return;
+        ObjectNode line = JSON.createObjectNode();
+        line.put("direction", "in");
+        switch (message) {
+            case McpSchema.JSONRPCRequest request -> {
+                line.put("kind", "request");
+                putId(line, request.id());
+                Call call = Call.of(request);
+                current.pending.put(key(request.id()), call);
+                call.describe(line);
+            }
+            case McpSchema.JSONRPCNotification notification -> {
+                line.put("kind", "notification");
+                line.put("method", notification.method());
+            }
+            case McpSchema.JSONRPCResponse response -> {
+                line.put("kind", "response");
+                putId(line, response.id());
+            }
+            default -> line.put("kind", "unknown");
+        }
+        current.write(line, message);
+    }
+
+    public static void outgoing(McpSchema.JSONRPCMessage message) {
+        Sink current = current();
+        if (current == null) return;
+        ObjectNode line = JSON.createObjectNode();
+        line.put("direction", "out");
+        switch (message) {
+            case McpSchema.JSONRPCResponse response -> {
+                line.put("kind", "response");
+                putId(line, response.id());
+                Call call =
+                        response.id() == null ? null : current.pending.remove(key(response.id()));
+                if (call != null) call.finish(line);
+                line.put(
+                        "is_error",
+                        response.error() != null
+                                || JSON.valueToTree(response.result())
+                                        .path("isError")
+                                        .asBoolean(false));
+            }
+            case McpSchema.JSONRPCRequest request -> {
+                line.put("kind", "request");
+                putId(line, request.id());
+                line.put("method", request.method());
+            }
+            case McpSchema.JSONRPCNotification notification -> {
+                line.put("kind", "notification");
+                line.put("method", notification.method());
+            }
+            default -> line.put("kind", "unknown");
+        }
+        current.write(line, message);
+    }
+
+    /** Records that the client cancelled a request; the SDK sends no response for it. */
+    public static void cancelled(Object rpcId) {
+        Sink current = current();
+        if (current == null || rpcId == null) return;
+        ObjectNode line = JSON.createObjectNode();
+        line.put("direction", "in");
+        line.put("kind", "cancelled");
+        putId(line, rpcId);
+        Call call = current.pending.remove(key(rpcId));
+        if (call != null) call.finish(line);
+        current.write(line, null);
+    }
+
+    private static Sink current() {
+        synchronized (LOCK) {
+            return sink;
+        }
+    }
+
+    private static void disable(Sink failed) {
+        synchronized (LOCK) {
+            if (sink == failed) sink = null;
+        }
+        failed.close();
+    }
+
+    private static void warn(Path file, Throwable error) {
+        String value = error.getMessage();
+        System.err.println(
+                "[quill-debug] session capture disabled, could not write "
+                        + file
+                        + ": "
+                        + (value == null || value.isBlank()
+                                ? error.getClass().getSimpleName()
+                                : value));
+    }
+
+    private static String key(Object id) {
+        return String.valueOf(id);
+    }
+
+    private static void putId(ObjectNode line, Object id) {
+        if (id != null) line.put("rpc_id", key(id));
+    }
+
+    private record Call(String method, String tool, String innerTool, long started) {
+        static Call of(McpSchema.JSONRPCRequest request) {
+            String tool = null;
+            String inner = null;
+            if (request.params() instanceof Map<?, ?> params
+                    && params.get("name") instanceof String name) {
+                tool = name;
+                if (params.get("arguments") instanceof Map<?, ?> arguments
+                        && arguments.get("name") instanceof String routed
+                        && "execute_tool".equals(name)) inner = routed;
+            }
+            return new Call(request.method(), tool, inner, System.nanoTime());
+        }
+
+        void describe(ObjectNode line) {
+            line.put("method", method);
+            if (tool != null) line.put("tool", tool);
+            if (innerTool != null) line.put("inner_tool", innerTool);
+        }
+
+        void finish(ObjectNode line) {
+            describe(line);
+            line.put("duration_ms", (System.nanoTime() - started) / 1_000_000L);
+        }
+    }
+
+    private static final class Sink {
+        private final Path file;
+        private final String session;
+        private final BufferedWriter writer;
+        private final Map<String, Call> pending = new ConcurrentHashMap<>();
+        private long seq;
+        private boolean closed;
+
+        private Sink(Path file, String session, BufferedWriter writer) {
+            this.file = file;
+            this.session = session;
+            this.writer = writer;
+        }
+
+        /** Creates a file no earlier process wrote: same-millisecond starts get a suffix. */
+        static Sink open(Path directory, String base) throws IOException {
+            Files.createDirectories(directory);
+            for (int attempt = 0; ; attempt++) {
+                String stem = attempt == 0 ? base : base + "-" + attempt;
+                Path candidate = directory.resolve(stem + ".jsonl");
+                try {
+                    return new Sink(
+                            candidate,
+                            stem,
+                            Files.newBufferedWriter(
+                                    candidate,
+                                    StandardCharsets.UTF_8,
+                                    StandardOpenOption.CREATE_NEW,
+                                    StandardOpenOption.WRITE));
+                } catch (FileAlreadyExistsException taken) {
+                    if (attempt >= 1000) throw taken;
+                }
+            }
+        }
+
+        void write(ObjectNode line, McpSchema.JSONRPCMessage message) {
+            Throwable failure = null;
+            synchronized (this) {
+                if (closed) return;
+                try {
+                    ObjectNode ordered = JSON.createObjectNode();
+                    ordered.put("ts", Instant.now().toString());
+                    ordered.put("session", session);
+                    ordered.put("seq", ++seq);
+                    ordered.setAll(line);
+                    if (message != null) {
+                        JsonNode tree = JSON.valueToTree(message);
+                        ordered.put("chars", JSON.writeValueAsString(tree).length());
+                        ordered.set("message", tree);
+                    }
+                    writer.write(JSON.writeValueAsString(ordered));
+                    writer.newLine();
+                    writer.flush();
+                } catch (IOException | RuntimeException error) {
+                    failure = error;
+                }
+            }
+            // Outside this monitor: disable takes the class lock, which configure holds while
+            // closing a sink.
+            if (failure != null) {
+                warn(file, failure);
+                disable(this);
+            }
+        }
+
+        void close() {
+            synchronized (this) {
+                if (closed) return;
+                closed = true;
+                try {
+                    writer.close();
+                } catch (IOException ignored) {
+                    // Best effort: every line is already flushed.
+                }
+            }
+        }
+    }
+}

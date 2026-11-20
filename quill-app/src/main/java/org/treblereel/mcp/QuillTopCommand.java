@@ -52,7 +52,7 @@ public class QuillTopCommand implements Callable<Integer> {
             + "comma-separated unions are allowed (default: compact)")
     String toolProfiles = "compact";
 
-    @Option(names = "--debug", description = "Write structured MCP diagnostics to stderr and .quill/debug")
+    @Option(names = "--debug", description = "Write structured MCP diagnostics to stderr and .quill/debug, and every MCP request/response to .quill/debug/sessions")
     boolean debug;
 
     @Option(names = "--debug-directory", description = "Root directory for .quill/debug (defaults to the served workspace or project)")
@@ -114,6 +114,8 @@ public class QuillTopCommand implements Callable<Integer> {
         }
         if (mcp) {
             DebugTrace.configure(debug || debugEnvironmentEnabled(), diagnosticRoot());
+            org.treblereel.mcp.diagnostics.SessionCapture.configure(
+                    debug || debugEnvironmentEnabled(), diagnosticRoot());
             if (debug) org.treblereel.mcp.diagnostics.QuillLog.enableDebug();
             UxTelemetry.configure(telemetry || telemetryEnvironmentEnabled(), diagnosticRoot(),
                     toolProfiles);

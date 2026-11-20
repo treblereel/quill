@@ -770,6 +770,15 @@ more convenient to enable diagnostics without editing MCP arguments, or use
 `--debug-directory /path` to choose where the `.quill/debug` directory is created. Debug logs
 contain local paths and dependency coordinates and should not be committed.
 
+Debug mode also records the full MCP conversation of each server process in its own file,
+`.quill/debug/sessions/<UTC time>-<pid>.jsonl`. Every JSON-RPC message gets one line in each
+direction (`initialize`, `tools/list`, `tools/call`, notifications and cancellations), with the
+whole message under `message`. A request and its response share `session` and `rpc_id`. The
+response line repeats `method`, `tool` and `inner_tool` (the tool routed by `execute_tool`) and
+adds `duration_ms`, `is_error` and `chars`. The `tool_invoked` event in `quill-debug.jsonl`
+carries the same `rpc_id`. These files are never rotated or deleted, and they contain your
+queries and the code Quill returned, so delete them yourself when you are done.
+
 To measure real MCP usage without recording code, queries, arguments, paths, or response
 contents, start the server with `--telemetry` (or set `QUILL_TELEMETRY=1`). Quill appends local
 JSONL measurements to `.quill/telemetry/mcp-tools.jsonl`: tool name, profile, duration, response

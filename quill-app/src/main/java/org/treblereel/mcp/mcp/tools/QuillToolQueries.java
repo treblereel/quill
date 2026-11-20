@@ -614,6 +614,34 @@ public final class QuillToolQueries {
                 limit, offset);
     }
 
+    ObjectNode getBeans(
+            ReadQueryContext reader,
+            String className,
+            String scope,
+            String kind,
+            String profile,
+            String qualifier,
+            String module,
+            String sourceSet,
+            String origin,
+            int limit,
+            int offset,
+            String activeProfiles) {
+        return structure.getBeans(
+                reader,
+                className,
+                scope,
+                kind,
+                profile,
+                qualifier,
+                module,
+                sourceSet,
+                origin,
+                limit,
+                offset,
+                activeProfiles);
+    }
+
     ObjectNode getDependencies(
             ReadQueryContext reader, String target, String direction, int depth) {
         return structure.getDependencies(reader, target, direction, depth);

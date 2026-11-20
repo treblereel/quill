@@ -160,6 +160,10 @@ public final class QuillTools {
             @ToolArg(description = "Scope") Optional<String> scope,
             @ToolArg(description = "Bean kind") Optional<String> kind,
             @ToolArg(description = "Build profile") Optional<String> profile,
+            @ToolArg(
+                            description =
+                                    "Active Spring profiles, comma-separated; rows get active/because (not filtered)")
+                    Optional<String> profiles,
             @ToolArg(description = "Qualifier") Optional<String> qualifier,
             @ToolArg(description = "Module") Optional<String> module,
             @ToolArg(description = "Source set") Optional<String> source_set,
@@ -182,7 +186,8 @@ public final class QuillTools {
                                         source_set.orElse(null),
                                         origin.orElse("all"),
                                         clamp(limit.orElse(DEFAULT_PAGE_SIZE), 1, 100),
-                                        clamp(offset.orElse(0), 0, Integer.MAX_VALUE))));
+                                        clamp(offset.orElse(0), 0, Integer.MAX_VALUE),
+                                        profiles.orElse(null))));
     }
 
     @Tool(
@@ -405,20 +410,31 @@ public final class QuillTools {
                     Optional<Boolean> include_members,
             @ToolArg(description = "Page limit: 10/full,25/impact; max25") Optional<Integer> limit,
             @ToolArg(description = "full (default) or impact") Optional<String> view,
+            @ToolArg(
+                            description =
+                                    "Active Spring profiles, comma-separated; a bean section gets active/because")
+                    Optional<String> profiles,
             @ToolArg(description = "Project; omit for all") Optional<String> project) {
         boolean requestedMembers = include_members.orElse(false);
         int requestedLimit =
                 clamp(limit.orElse(view.orElse("full").equals("impact") ? 25 : 10), 1, 25);
         return forGraphProjects(
                 project.orElse(null),
-                (p, context) ->
-                        ContextQueries.summarizeImpactedTests(
-                                queries.getContext(
-                                        context,
-                                        targets,
-                                        requestedMembers,
-                                        requestedLimit,
-                                        view.orElse("full"))));
+                (p, context) -> {
+                    ObjectNode answer =
+                            queries.getContext(
+                                    context,
+                                    targets,
+                                    requestedMembers,
+                                    requestedLimit,
+                                    view.orElse("full"));
+                    org.treblereel.mcp.mcp.spring.ProfileAnnotations.contextBeans(
+                            context,
+                            answer,
+                            org.treblereel.mcp.mcp.spring.ActiveProfiles.fromArgument(
+                                    profiles.orElse(null)));
+                    return ContextQueries.summarizeImpactedTests(answer);
+                });
     }
 
     @Tool(

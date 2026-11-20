@@ -65,6 +65,65 @@ public final class ProfileAnnotations {
         }
     }
 
+    /**
+     * Marks list_beans rows: in {@code module} when given, otherwise in every application module
+     * that sees the bean, with {@code active_by_module} when those answers differ.
+     */
+    public static void beanRows(
+            ReadQueryContext db,
+            ObjectNode root,
+            List<ObjectNode> nodes,
+            List<BeanRecord> beans,
+            ActiveProfiles profiles,
+            String module) {
+        if (profiles.isEmpty() || beans.isEmpty()) return;
+        if (module != null) {
+            List<String> expanded = profiles.expanded(db, module);
+            root.set("active_profiles", Json.MAPPER.valueToTree(expanded));
+            var statuses = ConditionEvaluator.evaluate(db, beans, module, expanded);
+            for (int i = 0; i < nodes.size(); i++)
+                ConditionEvaluator.put(nodes.get(i), statuses.get(beans.get(i).id()));
+            return;
+        }
+        root.set("active_profiles", Json.MAPPER.valueToTree(profiles.declared(null)));
+        var perBean = ConditionEvaluator.evaluateAcrossApplications(db, beans, profiles);
+        for (int i = 0; i < nodes.size(); i++)
+            putActivity(nodes.get(i), perBean.get(beans.get(i).id()));
+    }
+
+    /** Marks each get_context symbol's Spring bean section. */
+    public static void contextBeans(
+            ReadQueryContext db, ObjectNode context, ActiveProfiles profiles) {
+        if (profiles.isEmpty() || !(context.get("contexts") instanceof ArrayNode contexts)) return;
+        boolean any = false;
+        for (JsonNode entry : contexts) {
+            JsonNode symbol = entry.path("symbol");
+            if (!(symbol.get("bean") instanceof ObjectNode beanNode)) continue;
+            var cls = db.symbols.findClassByName(symbol.path("class").asText()).orElse(null);
+            if (cls == null) continue;
+            var bean = db.beans.findBeanByClassId(cls.id()).orElse(null);
+            if (bean == null || !BeanRecord.SPRING.equals(bean.framework())) continue;
+            var perBean =
+                    ConditionEvaluator.evaluateAcrossApplications(db, List.of(bean), profiles);
+            putActivity(beanNode, perBean.get(bean.id()));
+            any = true;
+        }
+        if (any) context.set("active_profiles", Json.MAPPER.valueToTree(profiles.declared(null)));
+    }
+
+    private static void putActivity(
+            ObjectNode node, Map<String, ConditionEvaluator.Status> perModule) {
+        if (perModule == null || perModule.isEmpty()) return;
+        var distinct = new java.util.LinkedHashSet<>(perModule.values());
+        if (distinct.size() == 1) {
+            ConditionEvaluator.put(node, distinct.iterator().next());
+            return;
+        }
+        ObjectNode byModule = node.putObject("active_by_module");
+        perModule.forEach(
+                (module, status) -> ConditionEvaluator.put(byModule.putObject(module), status));
+    }
+
     static String label(ReadQueryContext db, BeanRecord bean) {
         int owner = bean.declaringClassId() != null ? bean.declaringClassId() : bean.classId();
         String cls = db.symbols.findClassById(owner).map(ClassRecord::className).orElse("?");

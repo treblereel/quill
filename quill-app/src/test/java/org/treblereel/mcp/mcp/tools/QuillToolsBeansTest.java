@@ -147,6 +147,7 @@ class QuillToolsBeansTest extends QuillToolsTestBase {
                                 Optional.empty(),
                                 Optional.empty(),
                                 Optional.empty(),
+                                Optional.empty(),
                                 Optional.empty());
 
         assertTrue(root.get("error").asText().contains("broken-project"));

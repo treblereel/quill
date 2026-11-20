@@ -236,6 +236,25 @@ public final class StructureToolQueries {
             String origin,
             int limit,
             int offset) {
+        return getBeans(
+                reader, className, scope, kind, profile, qualifier, module, sourceSet, origin,
+                limit, offset, null);
+    }
+
+    /** {@code activeProfiles}: Spring profiles, comma-separated, that mark rows active or not. */
+    public ObjectNode getBeans(
+            ReadQueryContext reader,
+            String className,
+            String scope,
+            String kind,
+            String profile,
+            String qualifier,
+            String module,
+            String sourceSet,
+            String origin,
+            int limit,
+            int offset,
+            String activeProfiles) {
         String requestedOrigin = origin == null ? "all" : ArgumentAliases.origin(origin);
         if (!Set.of("all", "application", "dependency").contains(requestedOrigin)) {
             return errorNode("Invalid origin: expected all, application, or dependency");
@@ -354,6 +373,8 @@ public final class StructureToolQueries {
                     .put("requested_type", className)
                     .put("runtime_resolution_proven", false);
         int naiveTokens = 0;
+        List<ObjectNode> springNodes = new ArrayList<>();
+        List<BeanRecord> springBeans = new ArrayList<>();
         for (BeanView view : limited) {
             ObjectNode node = arr.addObject();
             if (view.external() != null) {
@@ -380,6 +401,10 @@ public final class StructureToolQueries {
                 continue;
             }
             BeanRecord bean = view.application();
+            if (BeanRecord.SPRING.equals(bean.framework())) {
+                springNodes.add(node);
+                springBeans.add(bean);
+            }
             ClassRecord beanClass = classesById.get(bean.classId());
             node.put("class", beanClass != null ? beanClass.className() : "unknown");
             if (bean.memberName() != null) node.put("member", bean.memberName());
@@ -468,6 +493,13 @@ public final class StructureToolQueries {
                             "dependency_index_detail",
                             "No dependency bean matched. Re-run quill update after the project classpath is available."));
         }
+        org.treblereel.mcp.mcp.spring.ProfileAnnotations.beanRows(
+                reader,
+                root,
+                springNodes,
+                springBeans,
+                org.treblereel.mcp.mcp.spring.ActiveProfiles.fromArgument(activeProfiles),
+                module);
         appendPage(root, limited.size(), total, limit, offset);
         appendMeta(root, reader, naiveTokens);
         return root;

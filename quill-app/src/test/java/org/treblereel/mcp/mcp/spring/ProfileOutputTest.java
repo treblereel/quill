@@ -119,4 +119,96 @@ class ProfileOutputTest {
                                     .contains("ConditionalOnMissingProfile");
         assertTrue(depends, answer.toString());
     }
+
+    private static JsonNode beans(Jdbi db, String module, String profiles) throws Exception {
+        return TestReads.read(
+                db,
+                scope ->
+                        new StructureToolQueries()
+                                .getBeans(
+                                        scope,
+                                        "p.Holder",
+                                        null,
+                                        null,
+                                        null,
+                                        null,
+                                        module,
+                                        null,
+                                        "application",
+                                        50,
+                                        0,
+                                        profiles));
+    }
+
+    private static JsonNode row(JsonNode answer, String cls) {
+        for (JsonNode row : answer.path("beans"))
+            if (cls.equals(row.path("class").asText())) return row;
+        throw new AssertionError(cls + " not in " + answer);
+    }
+
+    @Test
+    void listBeansMarksActivity() throws Exception {
+        var db = controller(root, false);
+        JsonNode answer = beans(db, ".", "auth");
+        assertTrue(row(answer, "p.AuthConfig").path("active").asBoolean(), answer.toString());
+        assertFalse(row(answer, "p.LdapConfig").path("active").asBoolean(true), answer.toString());
+        assertEquals("[\"auth\"]", answer.path("active_profiles").toString());
+        JsonNode plain = beans(db, ".", null);
+        assertFalse(row(plain, "p.AuthConfig").has("active"), plain.toString());
+    }
+
+    @Test
+    void listBeansAcrossApplicationsDiffers() throws Exception {
+        java.util.Map<String, String> files =
+                new java.util.LinkedHashMap<>(ConditionEvaluatorTest.stubs());
+        files.put(
+                "src/main/java/p/Config.java",
+                ConditionEvaluatorTest.IMPORTS
+                        + "@Configuration class Config { @Bean @ConditionalOnProperty(name=\"app.mode\", havingValue=\"web\") Holder web(){return null;} }");
+        files.put("src/main/resources/application.properties", "app.mode=web\n");
+        var db = JavaEvidenceFixture.index(root, files);
+        db.useHandle(
+                h -> {
+                    h.execute("UPDATE classes SET module = 'core' WHERE class_name = 'p.Config'");
+                    h.execute(
+                            "UPDATE configuration_definitions SET module = 'app1' WHERE key = 'app.mode'");
+                    h.execute(
+                            "INSERT INTO module_classpath VALUES ('app1','core',1,'project_dependency'), ('app2','core',1,'project_dependency')");
+                });
+        ConditionEvaluatorTest.bean(db, "p.Config", "web", null);
+        JsonNode answer = beans(db, null, "x");
+        JsonNode byModule = row(answer, "p.Config").path("active_by_module");
+        assertTrue(byModule.path("app1").path("active").asBoolean(), answer.toString());
+        assertFalse(byModule.path("app2").path("active").asBoolean(true), answer.toString());
+    }
+
+    @Test
+    void contextBeanMarksActivity() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; interface Holder {} class AuthHolder implements Holder {}");
+        db.useHandle(
+                h ->
+                        h.execute(
+                                "INSERT INTO beans(class_id, kind, scope, qualifiers, bean_types, profiles, framework) "
+                                        + "SELECT id, 'CLASS', 'singleton', '[]', '[\"p.Holder\"]', '[\"auth\"]', 'spring' FROM classes WHERE class_name = 'p.AuthHolder'"));
+        JsonNode answer =
+                TestReads.read(
+                        db,
+                        scope -> {
+                            var context =
+                                    new org.treblereel.mcp.mcp.change.ContextQueries()
+                                            .getContext(
+                                                    scope,
+                                                    java.util.List.of("p.AuthHolder"),
+                                                    false,
+                                                    10);
+                            ProfileAnnotations.contextBeans(
+                                    scope, context, ActiveProfiles.fromArgument("auth"));
+                            return context;
+                        });
+        JsonNode bean = answer.path("contexts").path(0).path("symbol").path("bean");
+        assertTrue(bean.path("active").asBoolean(), answer.toString());
+    }
 }

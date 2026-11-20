@@ -282,6 +282,7 @@ class WorkspaceToolQueriesTest {
                         Optional.empty(),
                         Optional.empty(),
                         Optional.empty(),
+                        Optional.empty(),
                         Optional.of("dependency"),
                         Optional.empty(),
                         Optional.empty(),

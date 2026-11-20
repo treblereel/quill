@@ -41,6 +41,9 @@ public final class MethodLines {
 
     public record Enclosing(String name, String descriptor, String lines) {}
 
+    /** The named method a lambda, anonymous or local class is written in, and its range. */
+    public record Declared(String className, String name, String lines) {}
+
     private record Source(String relative, Parsed parsed, List<TypeBody> bodies) {}
 
     private record Key(int classId, String name, String descriptor) {}
@@ -117,6 +120,91 @@ public final class MethodLines {
         return path.equals(localPath)
                 ? " lines " + text(range.get())
                 : " " + path + ":" + text(range.get());
+    }
+
+    /** The whole declaration of a named class, from its first modifier to its closing brace. */
+    public Optional<Range> classRange(ClassRecord cls) {
+        if (cls == null) return Optional.empty();
+        return safely(
+                () -> {
+                    Source source = source(cls);
+                    TypeBody own =
+                            source == null ? null : ownType(cls.className(), source.bodies());
+                    return Optional.ofNullable(own == null ? null : own.declaration());
+                });
+    }
+
+    /**
+     * For a lambda body or a method of an anonymous or local class, the named method of the nearest
+     * named class whose range holds its lines ({@code lines}, or the method's own bytecode lines
+     * when empty). Empty for an ordinary method, or when no single named method holds them.
+     */
+    public Optional<Declared> declaredIn(
+            ClassRecord cls, String method, String descriptor, Collection<Integer> lines) {
+        if (cls == null || method == null) return Optional.empty();
+        boolean lambda = method.startsWith("lambda$");
+        String named = namedOwner(cls.className());
+        if (!lambda && named.equals(cls.className())) return Optional.empty();
+        return safely(
+                () -> {
+                    Collection<Integer> evidence =
+                            lines != null && !lines.isEmpty()
+                                    ? lines
+                                    : descriptor == null
+                                            ? List.of()
+                                            : bytecodeLines(db, cls.id(), method, descriptor);
+                    ClassRecord owner = named.equals(cls.className()) ? cls : classNamed(named);
+                    if (evidence.isEmpty() || owner == null) return Optional.empty();
+                    List<Enclosing> found = enclosing(owner, evidence);
+                    if (found.size() != 1) return Optional.empty();
+                    return Optional.of(
+                            new Declared(
+                                    owner.className(),
+                                    found.getFirst().name(),
+                                    found.getFirst().lines()));
+                });
+    }
+
+    /**
+     * The class name up to its first anonymous or local segment ({@code Outer$1}, {@code
+     * Outer$1Local}).
+     */
+    public static String namedOwner(String className) {
+        int dollar = className.indexOf('$', className.lastIndexOf('.') + 1);
+        while (dollar >= 0 && dollar + 1 < className.length()) {
+            if (Character.isDigit(className.charAt(dollar + 1)))
+                return className.substring(0, dollar);
+            dollar = className.indexOf('$', dollar + 1);
+        }
+        return className;
+    }
+
+    /** {@link #enclosing(ClassRecord, Collection)} for a class known by name. */
+    public List<Enclosing> enclosing(String className, Collection<Integer> lines) {
+        return enclosing(classNamed(className), lines);
+    }
+
+    /**
+     * Puts "enclosing_method" ({class when it differs,} name, lines) on a node that names a lambda
+     * body or a method of an anonymous or local class, so an agent opens the method it is written
+     * in; leaves the node alone for anything else.
+     */
+    public void appendDeclaredIn(
+            com.fasterxml.jackson.databind.node.ObjectNode node,
+            String className,
+            String method,
+            String descriptor,
+            Collection<Integer> lines) {
+        if (className == null || method == null) return;
+        if (!method.startsWith("lambda$") && namedOwner(className).equals(className)) return;
+        declaredIn(classNamed(className), method, descriptor, lines)
+                .ifPresent(
+                        declared -> {
+                            var value = node.putObject("enclosing_method");
+                            if (!declared.className().equals(className))
+                                value.put("class", declared.className());
+                            value.put("name", declared.name()).put("lines", declared.lines());
+                        });
     }
 
     /** The project-relative path of the class's fresh source file, or null. */
@@ -268,22 +356,27 @@ public final class MethodLines {
 
     /** The braces of the class, found by walking its nesting chain; null if any step is unclear. */
     private static Range ownBody(String className, List<TypeBody> bodies) {
+        TypeBody own = ownType(className, bodies);
+        return own == null ? null : own.body();
+    }
+
+    private static TypeBody ownType(String className, List<TypeBody> bodies) {
         if (bodies == null) return null;
         String binary = className.substring(className.lastIndexOf('.') + 1);
-        Range current = null;
+        TypeBody current = null;
         for (String segment : binary.split("\\$")) {
             if (segment.isEmpty() || !Character.isJavaIdentifierStart(segment.charAt(0)))
                 return null;
-            Range parent = current;
-            List<Range> matches =
+            Range parent = current == null ? null : current.body();
+            List<TypeBody> matches =
                     bodies.stream()
                             .filter(body -> body.name().equals(segment))
-                            .map(TypeBody::body)
                             .filter(
                                     body ->
                                             parent == null
-                                                    || inside(body, parent) && !body.equals(parent))
-                            .filter(body -> directlyIn(body, parent, bodies))
+                                                    || inside(body.body(), parent)
+                                                            && !body.body().equals(parent))
+                            .filter(body -> directlyIn(body.body(), parent, bodies))
                             .toList();
             if (matches.size() != 1) return null;
             current = matches.getFirst();

@@ -34,13 +34,15 @@ public final class UsageToolQueries {
      * those methods instead of opening the whole file. A descriptor only tells overloads apart.
      */
     private static void appendEnclosingMethods(
-            ObjectNode node, List<MethodLines.Enclosing> enclosing) {
+            ObjectNode node, String owner, List<MethodLines.Enclosing> enclosing) {
         if (enclosing.isEmpty()) return;
         Map<String, Integer> names = new LinkedHashMap<>();
         enclosing.forEach(method -> names.merge(method.name(), 1, Integer::sum));
         ArrayNode values = node.putArray("enclosing_methods");
         for (var method : enclosing) {
-            ObjectNode value = values.addObject().put("name", method.name());
+            ObjectNode value = values.addObject();
+            if (owner != null) value.put("class", owner);
+            value.put("name", method.name());
             if (names.get(method.name()) > 1) value.put("descriptor", method.descriptor());
             value.put("lines", method.lines());
         }
@@ -190,7 +192,17 @@ public final class UsageToolQueries {
             // Apollo AQ-043 (Codex): evidence_file always restated the row's source file.
             if (!usage.evidenceLines().isEmpty())
                 node.set("evidence_lines", JSON.valueToTree(usage.evidenceLines()));
-            appendEnclosingMethods(node, ranges.enclosing(usage.caller(), usage.evidenceLines()));
+            // An anonymous or local caller class is written inside a named method of its outer
+            // class; a nested one sits in its outer file at class_lines.
+            String named = MethodLines.namedOwner(usage.caller().className());
+            if (named.equals(usage.caller().className())) {
+                if (named.contains("$"))
+                    ranges.classRange(usage.caller())
+                            .ifPresent(range -> node.put("class_lines", MethodLines.text(range)));
+                appendEnclosingMethods(
+                        node, null, ranges.enclosing(usage.caller(), usage.evidenceLines()));
+            } else
+                appendEnclosingMethods(node, named, ranges.enclosing(named, usage.evidenceLines()));
             appendOccurrences(node, occurrences.get(usage.caller().id()));
             naiveTokens += usage.caller().sourceTokens();
         }

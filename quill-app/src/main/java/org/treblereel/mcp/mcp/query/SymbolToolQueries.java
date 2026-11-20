@@ -73,6 +73,10 @@ public final class SymbolToolQueries {
                 (cls.sourceLine() > 0
                         ? cls.sourceFile() + ":" + cls.sourceLine()
                         : cls.sourceFile()));
+        // A nested class sits inside its outer class's file; the range saves reading all of it.
+        MethodLines ranges = new MethodLines(reader);
+        if (cls.className().contains("$"))
+            ranges.classRange(cls).ifPresent(range -> root.put("lines", MethodLines.text(range)));
         root.put("origin", cls.origin());
         root.put("lifecycle", cls.lifecycle());
         root.put("source_tokens", cls.sourceTokens());
@@ -156,7 +160,6 @@ public final class SymbolToolQueries {
         // the class with name and descriptor, or the id built from member_symbol_id_format.
         root.put("member_symbol_id_format", SymbolContract.memberIdFormat(cls));
         ArrayNode values = root.putArray("members");
-        MethodLines ranges = new MethodLines(reader);
         for (ClassMemberRecord member : page) {
             ObjectNode node = values.addObject();
             node.put("kind", member.kind().toLowerCase(Locale.ROOT));

@@ -99,8 +99,11 @@ public final class JavaSyntaxRanges {
         return found;
     }
 
-    /** A named class, interface, enum, record or annotation type and its braces. */
-    public record TypeBody(String name, Range body) {}
+    /**
+     * A named class, interface, enum, record or annotation type: its braces, and its whole
+     * declaration from the first modifier or annotation.
+     */
+    public record TypeBody(String name, Range body, Range declaration) {}
 
     private static final Set<String> TYPE_KEYWORDS = Set.of("class", "interface", "enum", "record");
 
@@ -132,9 +135,12 @@ public final class JavaSyntaxRanges {
             int close = matching(tokens, open, "{", "}");
             if (close < 0) continue;
             int start = tokens.get(open).start(), end = tokens.get(close).end();
+            int header = tokens.get(headerStart(tokens, i)).start();
             found.add(
                     new TypeBody(
-                            name, new Range(start, end, line(text, start), line(text, end - 1))));
+                            name,
+                            new Range(start, end, line(text, start), line(text, end - 1)),
+                            new Range(header, end, line(text, header), line(text, end - 1))));
         }
         return found;
     }

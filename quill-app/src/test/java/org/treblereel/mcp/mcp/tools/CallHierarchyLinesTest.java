@@ -65,4 +65,37 @@ class CallHierarchyLinesTest {
         assertEquals("3-5", edge.path("callee").path("lines").asText(), answer.toString());
         assertEquals("2-2", edge.path("caller").path("lines").asText(), answer.toString());
     }
+
+    @Test
+    void aLambdaCallerEndpointNamesTheMethodItIsWrittenIn() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n int a(){\n Runnable r = () -> b();\n r.run();\n return 0;\n }\n int b(){ return 1; }\n}");
+        String text =
+                TestReads.read(
+                                db,
+                                reader ->
+                                        CallHierarchyCompaction.compactAnswer(
+                                                new CallHierarchyQueries()
+                                                        .getCallHierarchy(
+                                                                reader,
+                                                                "p.Fixture",
+                                                                "b",
+                                                                null,
+                                                                "inbound",
+                                                                false,
+                                                                1,
+                                                                "all",
+                                                                20,
+                                                                0)))
+                        .toString();
+        JsonNode caller = null;
+        for (JsonNode edge : new ObjectMapper().readTree(text).path("calls"))
+            if (edge.path("caller").path("method").asText().startsWith("lambda$"))
+                caller = edge.path("caller");
+        assertNotNull(caller, text);
+        assertEquals("a", caller.path("enclosing_method").path("name").asText(), text);
+        assertEquals("2-6", caller.path("enclosing_method").path("lines").asText(), text);
+    }
 }

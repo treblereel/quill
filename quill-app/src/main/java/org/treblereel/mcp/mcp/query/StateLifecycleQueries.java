@@ -112,14 +112,15 @@ public final class StateLifecycleQueries {
         root.put("field_count", fields.size());
         root.put("constructor_count", constructors.size());
         root.put("evidence_limit_per_member", evidenceLimit);
-        appendEvidence(root.putArray("creation_sites"), creations);
-        appendEvidence(root.putArray("field_writes"), writes);
-        appendEvidence(root.putArray("field_reads"), reads);
+        MethodLines ranges = new MethodLines(reader);
+        appendEvidence(ranges, root.putArray("creation_sites"), creations);
+        appendEvidence(ranges, root.putArray("field_writes"), writes);
+        appendEvidence(ranges, root.putArray("field_reads"), reads);
         ObjectNode boundaries = root.putObject("semantic_boundaries");
-        appendEvidence(boundaries.putArray("persistence"), persistence);
-        appendEvidence(boundaries.putArray("dispatch"), dispatch);
-        appendEvidence(boundaries.putArray("recovery"), recovery);
-        appendEvidence(boundaries.putArray("serialization"), serialization);
+        appendEvidence(ranges, boundaries.putArray("persistence"), persistence);
+        appendEvidence(ranges, boundaries.putArray("dispatch"), dispatch);
+        appendEvidence(ranges, boundaries.putArray("recovery"), recovery);
+        appendEvidence(ranges, boundaries.putArray("serialization"), serialization);
 
         Set<String> roles = new LinkedHashSet<>();
         if (!persistence.isEmpty()) roles.add("persisted_state_candidate");
@@ -171,7 +172,8 @@ public final class StateLifecycleQueries {
         return "low";
     }
 
-    private static void appendEvidence(ArrayNode target, List<Evidence> evidence) {
+    private static void appendEvidence(
+            MethodLines ranges, ArrayNode target, List<Evidence> evidence) {
         for (Evidence item : evidence) {
             ObjectNode node = target.addObject();
             node.put("kind", item.kind());
@@ -181,6 +183,7 @@ public final class StateLifecycleQueries {
             if (item.accessKind() != null) node.put("access_kind", item.accessKind());
             if (item.source() != null) node.put("source", item.source());
             node.set("evidence_lines", JSON.valueToTree(item.lines()));
+            ranges.appendDeclaredIn(node, item.className(), item.method(), null, item.lines());
             node.set("instruction_ordinals", JSON.valueToTree(item.instructionOrdinals()));
             node.put("occurrence_count", item.occurrences());
         }

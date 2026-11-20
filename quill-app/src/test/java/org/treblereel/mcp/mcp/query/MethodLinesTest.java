@@ -209,4 +209,64 @@ class MethodLinesTest {
                         });
         assertEquals(1, parses);
     }
+
+    private static final String NESTED =
+            "package p; class Fixture {\n int run(){return 1;}\n static class In {\n int run(){return 2;}\n }\n}";
+
+    @Test
+    void aNestedClassHasItsDeclarationRange() throws Exception {
+        var db = JavaEvidenceFixture.index(root, NESTED);
+        String lines =
+                TestReads.read(
+                        db,
+                        scope ->
+                                new MethodLines(scope)
+                                        .classRange(
+                                                IndexReader.findClassByName(db, "p.Fixture$In")
+                                                        .orElseThrow())
+                                        .map(MethodLines::text)
+                                        .orElse(null));
+        assertEquals("3-5", lines);
+    }
+
+    private MethodLines.Declared declaredIn(Jdbi db, String cls, String method, String descriptor)
+            throws Exception {
+        return TestReads.read(
+                db,
+                scope ->
+                        new MethodLines(scope)
+                                .declaredIn(
+                                        IndexReader.findClassByName(db, cls).orElseThrow(),
+                                        method,
+                                        descriptor,
+                                        List.of())
+                                .orElse(null));
+    }
+
+    @Test
+    void aLambdaIsDeclaredInItsNamedMethod() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n int a(){\n Runnable r = () -> b();\n r.run();\n return 0;\n }\n int b(){ return 1; }\n}");
+        var declared = declaredIn(db, "p.Fixture", "lambda$a$0", "()V");
+        assertEquals(new MethodLines.Declared("p.Fixture", "a", "2-6"), declared);
+    }
+
+    @Test
+    void anAnonymousClassIsDeclaredInItsNamedMethod() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n Runnable make(){\n return new Runnable() {\n public void run(){ b(); }\n };\n }\n void b(){}\n}");
+        var declared = declaredIn(db, "p.Fixture$1", "run", "()V");
+        assertEquals(new MethodLines.Declared("p.Fixture", "make", "2-6"), declared);
+    }
+
+    @Test
+    void aNamedMethodOfANamedClassIsNotRedirected() throws Exception {
+        var db = JavaEvidenceFixture.index(root, NESTED);
+        assertNull(declaredIn(db, "p.Fixture$In", "run", "()I"));
+        assertNull(declaredIn(db, "p.Fixture", "run", "()I"));
+    }
 }

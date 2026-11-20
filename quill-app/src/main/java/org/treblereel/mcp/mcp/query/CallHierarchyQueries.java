@@ -631,6 +631,7 @@ public final class CallHierarchyQueries {
         node.put("source", sourceLine > 0 ? source + ":" + sourceLine : source);
         ranges.range(className, method, descriptor)
                 .ifPresent(range -> node.put("lines", MethodLines.text(range)));
+        ranges.appendDeclaredIn(node, className, method, descriptor, List.of());
         node.put("origin", origin);
         if (module == null) node.putNull("module");
         else node.put("module", module);

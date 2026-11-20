@@ -99,4 +99,90 @@ class MethodLineRangesOutputTest {
         JsonNode row = userRow(db);
         assertFalse(row.has("enclosing_methods"), row.toString());
     }
+
+    private JsonNode symbol(Jdbi db, String cls) throws Exception {
+        JsonNode context =
+                TestReads.read(
+                        db,
+                        scope -> new ContextQueries().getContext(scope, List.of(cls), false, 10));
+        return context.path("contexts").path(0).path("symbol");
+    }
+
+    @Test
+    void aNestedClassContextHasItsLines() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n int run(){return 1;}\n static class In {\n int run(){return 2;}\n }\n}");
+        assertEquals(
+                "3-5",
+                symbol(db, "p.Fixture$In").path("lines").asText(),
+                symbol(db, "p.Fixture$In").toString());
+        assertFalse(symbol(db, "p.Fixture").has("lines"));
+    }
+
+    private JsonNode row(Jdbi db, String caller) throws Exception {
+        JsonNode answer =
+                TestReads.read(
+                        db,
+                        scope ->
+                                new UsageToolQueries()
+                                        .findUsages(scope, "p.Fixture", null, null, 50, 0));
+        for (JsonNode row : answer.path("usages"))
+            if (caller.equals(row.path("class").asText())) return row;
+        throw new AssertionError("no " + caller + " row in " + answer);
+    }
+
+    @Test
+    void anAnonymousCallerRowNamesTheNamedMethodItIsWrittenIn() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        Map.of(
+                                "src/main/java/p/Fixture.java",
+                                CALLS,
+                                "src/main/java/p/User.java",
+                                "package p; class User {\n Runnable make(Fixture f){\n return new Runnable() {\n public void run(){ f.b(); }\n };\n }\n}"));
+        JsonNode row = row(db, "p.User$1");
+        JsonNode enclosing = row.path("enclosing_methods");
+        assertEquals(1, enclosing.size(), row.toString());
+        assertEquals("p.User", enclosing.path(0).path("class").asText(), row.toString());
+        assertEquals("make", enclosing.path(0).path("name").asText());
+        assertEquals("2-6", enclosing.path(0).path("lines").asText());
+    }
+
+    @Test
+    void aNestedCallerRowHasItsClassLines() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        Map.of(
+                                "src/main/java/p/Fixture.java",
+                                CALLS,
+                                "src/main/java/p/Helper.java",
+                                "package p; class Helper {\n static class In {\n int go(Fixture f){\n return f.b();\n }\n }\n}"));
+        JsonNode row = row(db, "p.Helper$In");
+        assertEquals("2-6", row.path("class_lines").asText(), row.toString());
+        assertEquals("go", row.path("enclosing_methods").path(0).path("name").asText());
+        assertFalse(row.path("enclosing_methods").path(0).has("class"), row.toString());
+    }
+
+    @Test
+    void lifecycleEvidenceFromALambdaNamesItsMethod() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n int count;\n void start(){\n Runnable r = () -> count++;\n r.run();\n }\n}");
+        JsonNode answer =
+                TestReads.read(
+                        db, scope -> new StateLifecycleQueries().trace(scope, "p.Fixture", 20));
+        JsonNode lambda = null;
+        for (String section : List.of("field_writes", "field_reads"))
+            for (JsonNode item : answer.path(section))
+                if (item.path("method").asText().startsWith("lambda$")) lambda = item;
+        assertNotNull(lambda, answer.toString());
+        assertEquals(
+                "start", lambda.path("enclosing_method").path("name").asText(), lambda.toString());
+        assertEquals("3-6", lambda.path("enclosing_method").path("lines").asText());
+    }
 }

@@ -1,6 +1,7 @@
 package org.treblereel.mcp.mcp.prefetch;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -60,5 +61,51 @@ class InterfaceContractFactTest {
                 fact.path("contract_callers").get(0).asText(),
                 fact.toString());
         assertEquals(2, fact.path("contract_caller_classes").asInt(), fact.toString());
+    }
+
+    private ObjectNode holderFact(Jdbi db) throws Exception {
+        db.useHandle(
+                h ->
+                        h.execute(
+                                "INSERT INTO beans(class_id, kind, scope, qualifiers, bean_types, declaring_class_id, member_name, framework) "
+                                        + "SELECT id, 'PRODUCER_METHOD', 'singleton', '[]', '[\"p.Holder\"]', id, 'holder', 'spring' FROM classes WHERE class_name = 'p.ZConfig'"));
+        ObjectNode fact = new ObjectMapper().createObjectNode();
+        TestReads.read(
+                db,
+                reader -> {
+                    ClassPrefetchRelations.append(
+                            reader, fact, reader.symbols.findClassByName("p.Holder").orElseThrow());
+                    return null;
+                });
+        return fact;
+    }
+
+    @Test
+    void beanMethodLineCarriesTheProviderRange() throws Exception {
+        Jdbi db =
+                JavaEvidenceFixture.index(
+                        root,
+                        java.util.Map.of(
+                                "src/main/java/p/Holder.java",
+                                "package p; interface Holder { String user(); }",
+                                "src/main/java/p/ZConfig.java",
+                                "package p; class ZConfig {\n Holder holder() {\n return () -> \"\";\n }\n}"));
+        String line = holderFact(db).path("contract_beans").get(0).asText();
+        assertTrue(line.startsWith("p.ZConfig#holder src/main/java/p/ZConfig.java:2-4 "), line);
+    }
+
+    @Test
+    void overloadedBeanMethodLineHasNoRange() throws Exception {
+        Jdbi db =
+                JavaEvidenceFixture.index(
+                        root,
+                        java.util.Map.of(
+                                "src/main/java/p/Holder.java",
+                                "package p; interface Holder { String user(); }",
+                                "src/main/java/p/ZConfig.java",
+                                "package p; class ZConfig {\n Holder holder() { return () -> \"\"; }\n Holder holder(int n) { return () -> \"\"; }\n}"));
+        String line = holderFact(db).path("contract_beans").get(0).asText();
+        assertTrue(line.startsWith("p.ZConfig#holder "), line);
+        assertFalse(line.contains("ZConfig.java"), line);
     }
 }

@@ -119,6 +119,27 @@ public final class MethodLines {
                 .toList();
     }
 
+    /**
+     * " lines a-b" for a method in the file at {@code localPath}, " path:a-b" for one elsewhere, or
+     * "" without a range; for packet lines, which name methods as text.
+     */
+    public String suffix(String className, String method, String descriptor, String localPath) {
+        if (className == null) return "";
+        try {
+            var cls = db.symbols.findClassByName(className).orElse(null);
+            if (cls == null) return "";
+            var range = range(cls, method, descriptor);
+            String path = sourcePath(cls);
+            if (range.isEmpty() || path == null) return "";
+            return path.equals(localPath)
+                    ? " lines " + text(range.get())
+                    : " " + path + ":" + text(range.get());
+        } catch (Exception unavailable) {
+            QuillLog.swallowed(unavailable);
+            return "";
+        }
+    }
+
     /** The project-relative path of the class's fresh source file, or null. */
     public String sourcePath(ClassRecord cls) {
         Source source = source(cls);

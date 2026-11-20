@@ -16,6 +16,7 @@ import org.treblereel.mcp.db.ReferenceRepository.ClassConfiguration;
 import org.treblereel.mcp.diagnostics.QuillLog;
 import org.treblereel.mcp.mcp.config.ConfigurationSourceEvidence;
 import org.treblereel.mcp.mcp.query.BeanEvidence;
+import org.treblereel.mcp.mcp.query.MethodLines;
 import org.treblereel.mcp.mcp.support.BeanTerms;
 import org.treblereel.mcp.model.ClassRecord;
 
@@ -334,6 +335,8 @@ final class ClassPrefetchRelations {
             lines(fact, "contract_callers", groupedCallers(callers), String::valueOf);
             fact.put("contract_caller_classes", callers.size());
             var beans = db.beans.findCurrentBeansOfType(cls.className());
+            MethodLines ranges = new MethodLines(db);
+            String localPath = ranges.sourcePath(cls);
             lines(
                     fact,
                     "contract_beans",
@@ -343,7 +346,15 @@ final class ClassPrefetchRelations {
                                             ? "test sources only: "
                                             : "")
                                     + row.className()
-                                    + (row.memberName() == null ? "" : "#" + row.memberName())
+                                    + (row.memberName() == null
+                                            ? ""
+                                            : "#"
+                                                    + row.memberName()
+                                                    + ranges.suffix(
+                                                            String.valueOf(row.className()),
+                                                            String.valueOf(row.memberName()),
+                                                            null,
+                                                            localPath))
                                     + " "
                                     + BeanTerms.kind((Object) row.framework(), row.kind())
                                     + " "

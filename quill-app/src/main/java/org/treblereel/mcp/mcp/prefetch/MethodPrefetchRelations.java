@@ -19,6 +19,7 @@ import org.treblereel.mcp.mcp.config.FrameworkContracts;
 import org.treblereel.mcp.mcp.query.EntryPointQueries;
 import org.treblereel.mcp.mcp.query.ExternalSymbolQueries;
 import org.treblereel.mcp.mcp.query.MethodContextQueries;
+import org.treblereel.mcp.mcp.query.MethodLines;
 import org.treblereel.mcp.mcp.support.BeanTerms;
 
 /**
@@ -589,6 +590,9 @@ public final class MethodPrefetchRelations {
                 new ArrayDeque<>(List.of(new Method(classId, name, descriptor, 1)));
         seen.add(classId + "#" + name + descriptor);
         List<String[]> visited = new java.util.ArrayList<>();
+        // A callee's range lets an agent read that method instead of its whole file.
+        MethodLines ranges = new MethodLines(db);
+        String localPath = db.symbols.findClassById(classId).map(ranges::sourcePath).orElse(null);
         while (!queue.isEmpty() && lines.size() < LIMIT * 2) {
             Method method = queue.removeFirst();
             if (method.classId() == classId)
@@ -606,6 +610,11 @@ public final class MethodPrefetchRelations {
                                     + call.className()
                                     + "#"
                                     + callee
+                                    + ranges.suffix(
+                                            String.valueOf(call.className()),
+                                            callee,
+                                            calleeDescriptor,
+                                            localPath)
                                     + " ["
                                     + call.invocationKind()
                                     + (declares(db, calleeClass, callee, calleeDescriptor)

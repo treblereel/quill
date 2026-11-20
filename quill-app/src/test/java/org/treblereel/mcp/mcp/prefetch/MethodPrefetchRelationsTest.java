@@ -534,11 +534,13 @@ class MethodPrefetchRelationsTest {
                 fact.path("annotations").get(0).asText(),
                 fact.toString());
         List<String> calls = fact.path("calls").valueStream().map(node -> node.asText()).toList();
-        assertTrue(calls.contains("1 p.Fixture#helper [virtual]"), calls.toString());
-        assertTrue(calls.contains("1 p.Fixture#other [virtual]"), calls.toString());
-        assertTrue(calls.contains("2 p.Fixture#deep [virtual]"), calls.toString());
+        assertTrue(calls.contains("1 p.Fixture#helper lines 6-6 [virtual]"), calls.toString());
+        assertTrue(calls.contains("1 p.Fixture#other lines 10-10 [virtual]"), calls.toString());
+        assertTrue(calls.contains("2 p.Fixture#deep lines 7-7 [virtual]"), calls.toString());
         assertTrue(calls.contains("1 java.lang.Runnable#run():void [external]"), calls.toString());
-        assertFalse(calls.contains("3 p.Fixture#leaf [virtual]"), calls.toString());
+        assertTrue(
+                calls.stream().noneMatch(call -> call.startsWith("3 p.Fixture#leaf")),
+                calls.toString());
         assertTrue(
                 calls.contains("2 p.Fixture#inherited [virtual, inherited: declared by p.Base]"),
                 calls.toString());
@@ -1090,5 +1092,33 @@ class MethodPrefetchRelationsTest {
                 references.path("references").toString(),
                 references.toString());
         assertEquals(2, references.path("total").asInt());
+    }
+
+    @Test
+    void callChainLinesCarryTheCalleeRange() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        java.util.Map.of(
+                                "src/main/java/p/Fixture.java",
+                                "package p; class Fixture {\n void start(){ near(); new Other().far(); }\n void near(){ System.out.println(); }\n}",
+                                "src/main/java/p/Other.java",
+                                "package p; class Other {\n int far(){ return 1; }\n}"));
+        ObjectNode fact =
+                JSON.createObjectNode()
+                        .put("class", "p.Fixture")
+                        .put("name", "start")
+                        .put("descriptor", "()V");
+        TestReads.read(
+                db,
+                reader -> {
+                    MethodPrefetchRelations.append(reader, fact);
+                    return null;
+                });
+        List<String> calls = fact.path("calls").valueStream().map(node -> node.asText()).toList();
+        assertTrue(calls.contains("1 p.Fixture#near lines 3-3 [virtual]"), calls.toString());
+        assertTrue(
+                calls.contains("1 p.Other#far src/main/java/p/Other.java:2-2 [virtual]"),
+                calls.toString());
     }
 }

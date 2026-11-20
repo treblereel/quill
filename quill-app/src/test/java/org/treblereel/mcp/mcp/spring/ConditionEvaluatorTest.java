@@ -50,7 +50,7 @@ class ConditionEvaluatorTest {
                 "src/main/java/org/springframework/boot/autoconfigure/condition/ConditionalOnMissingBean.java",
                 "package org.springframework.boot.autoconfigure.condition; "
                         + ann
-                        + "ConditionalOnMissingBean {}");
+                        + "ConditionalOnMissingBean { Class<?>[] value() default {}; String[] name() default {}; }");
         files.put("src/main/java/p/Holder.java", "package p; public interface Holder {}");
         return files;
     }
@@ -263,5 +263,172 @@ class ConditionEvaluatorTest {
         int ldap = bean(db, "p.Config", "ldap", null);
         Status status = evaluate(db, ".", List.of(ldap), "auth").get(ldap);
         assertEquals(Activity.INACTIVE, status.activity(), status.toString());
+    }
+
+    @Test
+    void composedProfileAnnotationDepends() throws Exception {
+        // C1: a class-level composed annotation carrying @Profile("dev") and a method
+        // @Profile("prod"): the index merges them into one ORed list; Spring needs both.
+        Map<String, String> files = new LinkedHashMap<>();
+        files.put(
+                "src/main/java/p/Dev.java",
+                IMPORTS
+                        + "import java.lang.annotation.*; @Retention(RetentionPolicy.RUNTIME) @Profile(\"dev\") public @interface Dev {}");
+        files.put(
+                "src/main/java/p/Config.java",
+                IMPORTS
+                        + "@Configuration @Dev class Config { @Bean @Profile(\"prod\") Holder prod(){return null;} }");
+        var db = index(files);
+        int prod = bean(db, "p.Config", "prod", "[\"dev\",\"prod\"]");
+        Status status = evaluate(db, ".", List.of(prod), "prod").get(prod);
+        assertEquals(Activity.DEPENDS, status.activity(), status.toString());
+    }
+
+    @Test
+    void composedConditionAnnotationDepends() throws Exception {
+        Map<String, String> files = new LinkedHashMap<>();
+        files.put(
+                "src/main/java/p/OnFeature.java",
+                IMPORTS
+                        + "import java.lang.annotation.*; @Retention(RetentionPolicy.RUNTIME) @ConditionalOnProperty(name=\"feature\") public @interface OnFeature {}");
+        files.put(
+                "src/main/java/p/Config.java",
+                IMPORTS
+                        + "@Configuration class Config { @Bean @OnFeature Holder feature(){return null;} }");
+        var db = index(files);
+        int feature = bean(db, "p.Config", "feature", null);
+        Status status = evaluate(db, ".", List.of(feature)).get(feature);
+        assertEquals(Activity.DEPENDS, status.activity(), status.toString());
+        assertTrue(status.reason().contains("OnFeature"), status.toString());
+    }
+
+    @Test
+    void prefixWithTrailingDot() throws Exception {
+        Map<String, String> files = new LinkedHashMap<>();
+        files.put(
+                "src/main/java/p/Config.java",
+                IMPORTS
+                        + "@Configuration class Config { @Bean @ConditionalOnProperty(prefix=\"app.\", name=\"enabled\", havingValue=\"true\") Holder on(){return null;} }");
+        files.put("src/main/resources/application.properties", "app.enabled=true\n");
+        var db = index(files);
+        int on = bean(db, "p.Config", "on", null);
+        Status status = evaluate(db, ".", List.of(on)).get(on);
+        assertEquals(Activity.ACTIVE, status.activity(), status.toString());
+    }
+
+    @Test
+    void relaxedBindingFindsTheKey() throws Exception {
+        Map<String, String> files = new LinkedHashMap<>();
+        files.put(
+                "src/main/java/p/Config.java",
+                IMPORTS
+                        + "@Configuration class Config { @Bean @ConditionalOnProperty(prefix=\"app\", name=\"my-key\", havingValue=\"on\") Holder on(){return null;} }");
+        files.put("src/main/resources/application.properties", "app.myKey=on\n");
+        var db = index(files);
+        int on = bean(db, "p.Config", "on", null);
+        Status status = evaluate(db, ".", List.of(on)).get(on);
+        assertEquals(Activity.ACTIVE, status.activity(), status.toString());
+    }
+
+    @Test
+    void missingBeanWithAnExplicitTargetDepends() throws Exception {
+        var db =
+                index(
+                        Map.of(
+                                "src/main/java/p/Config.java",
+                                IMPORTS
+                                        + "@Configuration class Config { @Bean @ConditionalOnMissingBean(name=\"other\") Holder fallback(){return null;} }"));
+        int fallback = bean(db, "p.Config", "fallback", null);
+        Status status = evaluate(db, ".", List.of(fallback)).get(fallback);
+        assertEquals(Activity.DEPENDS, status.activity(), status.toString());
+    }
+
+    @Test
+    void missingBeanSeesBeansOutsideTheGivenSlice() throws Exception {
+        var db =
+                index(
+                        Map.of(
+                                "src/main/java/p/Config.java",
+                                IMPORTS
+                                        + "@Configuration class Config { @Bean @ConditionalOnMissingBean Holder fallback(){return null;} @Bean Holder plain(){return null;} }"));
+        int fallback = bean(db, "p.Config", "fallback", null);
+        bean(db, "p.Config", "plain", null);
+        Status status = evaluate(db, ".", List.of(fallback)).get(fallback);
+        assertEquals(Activity.INACTIVE, status.activity(), status.toString());
+    }
+
+    @Test
+    void aCdiBeanDepends() throws Exception {
+        var db =
+                index(
+                        Map.of(
+                                "src/main/java/p/Config.java",
+                                IMPORTS
+                                        + "@Configuration class Config { @Bean Holder plain(){return null;} }"));
+        int plain = bean(db, "p.Config", "plain", null);
+        db.useHandle(h -> h.execute("UPDATE beans SET framework = 'cdi'"));
+        Status status = evaluate(db, ".", List.of(plain)).get(plain);
+        assertEquals(Activity.DEPENDS, status.activity(), status.toString());
+    }
+
+    @Test
+    void profileDecisionsDependWhenAGroupIsUnsettled() throws Exception {
+        var db =
+                index(
+                        Map.of(
+                                "src/main/java/p/Config.java",
+                                IMPORTS
+                                        + "@Configuration class Config { @Bean @Profile(\"mysql\") Holder mysql(){return null;} }"));
+        int mysql = bean(db, "p.Config", "mysql", null);
+        Status status =
+                TestReads.read(
+                        db,
+                        scope ->
+                                ConditionEvaluator.evaluate(
+                                                scope,
+                                                new ArrayList<>(
+                                                        scope.beans
+                                                                .findBeansByIds(List.of(mysql))
+                                                                .values()),
+                                                ".",
+                                                List.of("github"),
+                                                "group github in application.yml")
+                                        .get(mysql));
+        assertEquals(Activity.DEPENDS, status.activity(), status.toString());
+        assertTrue(status.reason().contains("group github"), status.toString());
+    }
+
+    @Test
+    void aLibraryModuleIsJudgedByTheApplicationsThatAssembleIt() throws Exception {
+        Map<String, String> files = new LinkedHashMap<>();
+        files.put(
+                "src/main/java/p/Config.java",
+                IMPORTS
+                        + "@Configuration class Config { @Bean @ConditionalOnProperty(name=\"app.mode\", havingValue=\"web\") Holder web(){return null;} }");
+        files.put("src/main/resources/application.properties", "app.mode=web\n");
+        var db = index(files);
+        db.useHandle(
+                h -> {
+                    h.execute("UPDATE classes SET module = 'core' WHERE class_name = 'p.Config'");
+                    h.execute(
+                            "UPDATE configuration_definitions SET module = 'app1' WHERE key = 'app.mode'");
+                    h.execute(
+                            "INSERT INTO module_classpath VALUES ('app1','core',1,'project_dependency')");
+                });
+        int web = bean(db, "p.Config", "web", null);
+        Status status =
+                TestReads.read(
+                        db,
+                        scope ->
+                                ConditionEvaluator.evaluateForModule(
+                                                scope,
+                                                new ArrayList<>(
+                                                        scope.beans
+                                                                .findBeansByIds(List.of(web))
+                                                                .values()),
+                                                "core",
+                                                ActiveProfiles.fromArgument("x"))
+                                        .get(web));
+        assertEquals(Activity.ACTIVE, status.activity(), status.toString());
     }
 }

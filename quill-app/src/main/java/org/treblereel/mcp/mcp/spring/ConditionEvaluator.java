@@ -22,9 +22,9 @@ import org.treblereel.mcp.model.ClassRecord;
 /**
  * Which Spring bean candidates are registered under given active profiles, and why:
  * {@code @Profile} expressions (class and method levels ANDed), {@code @ConditionalOnProperty}
- * against the module's configuration, then {@code @ConditionalOnMissingBean} among the candidates
- * of the same type. What the index cannot decide is DEPENDS, naming what it depends on; a wrong
- * "active" is worse than that.
+ * against the configuration, then {@code @ConditionalOnMissingBean} among the beans of the same
+ * type. What the index cannot decide is DEPENDS, naming what it depends on; a wrong "active" is
+ * worse than that.
  */
 public final class ConditionEvaluator {
 
@@ -58,16 +58,102 @@ public final class ConditionEvaluator {
             List<BeanRecord> candidates,
             String module,
             List<String> expandedProfiles) {
-        Map<Integer, Single> singles = new LinkedHashMap<>();
-        for (BeanRecord bean : candidates)
-            singles.put(bean.id(), single(db, bean, module, expandedProfiles));
+        return evaluate(db, candidates, module, expandedProfiles, null);
+    }
+
+    /**
+     * As above; {@code unsettled} names profile configuration that could not be read (a group), so
+     * any decision that rests on @Profile depends on it.
+     */
+    public static Map<Integer, Status> evaluate(
+            ReadQueryContext db,
+            List<BeanRecord> candidates,
+            String module,
+            List<String> expandedProfiles,
+            String unsettled) {
         Map<Integer, Status> result = new LinkedHashMap<>();
-        for (BeanRecord bean : candidates) {
-            Single own = singles.get(bean.id());
-            Status status = own.status();
-            if (own.missingBean() && status.activity() == Activity.ACTIVE)
-                status = missingBean(db, bean, candidates, singles);
-            result.put(bean.id(), status);
+        try {
+            List<BeanRecord> group = new ArrayList<>(candidates);
+            group.addAll(sameTypeBeans(db, candidates));
+            Map<Integer, Single> singles = new LinkedHashMap<>();
+            for (BeanRecord bean : group)
+                singles.put(bean.id(), single(db, bean, module, expandedProfiles, unsettled));
+            for (BeanRecord bean : candidates) {
+                Single own = singles.get(bean.id());
+                Status status = own.status();
+                if (own.missingBean() && status.activity() == Activity.ACTIVE)
+                    status = missingBean(db, bean, group, singles);
+                result.put(bean.id(), status);
+            }
+        } catch (Exception unreadable) {
+            QuillLog.swallowed(unreadable);
+            for (BeanRecord bean : candidates)
+                result.put(
+                        bean.id(),
+                        new Status(Activity.DEPENDS, "conditions unreadable from the index"));
+        }
+        return result;
+    }
+
+    /**
+     * Statuses for candidates injected in {@code module}: evaluated there when it is an application
+     * (or no application sees it), otherwise in each application whose classpath sees it, which
+     * must agree for a definite answer.
+     */
+    public static Map<Integer, Status> evaluateForModule(
+            ReadQueryContext db,
+            List<BeanRecord> candidates,
+            String module,
+            ActiveProfiles profiles) {
+        Map<Integer, Status> result = new LinkedHashMap<>();
+        try {
+            List<String> applications = applicationsSeeing(db, module);
+            if (applications.isEmpty()) {
+                var expansion = profiles.expand(db, module);
+                return evaluate(
+                        db, candidates, module, expansion.profiles(), expansion.unsettled());
+            }
+            Map<String, Map<Integer, Status>> byApplication = new LinkedHashMap<>();
+            for (String application : applications) {
+                var expansion = profiles.expand(db, application);
+                byApplication.put(
+                        application,
+                        evaluate(
+                                db,
+                                candidates,
+                                application,
+                                expansion.profiles(),
+                                expansion.unsettled()));
+            }
+            for (BeanRecord bean : candidates) {
+                Set<Status> distinct = new LinkedHashSet<>();
+                List<String> parts = new ArrayList<>();
+                byApplication.forEach(
+                        (application, statuses) -> {
+                            Status status = statuses.get(bean.id());
+                            distinct.add(status);
+                            parts.add(
+                                    application
+                                            + " "
+                                            + status.activity().name().toLowerCase()
+                                            + " ("
+                                            + status.reason()
+                                            + ")");
+                        });
+                result.put(
+                        bean.id(),
+                        distinct.size() == 1
+                                ? distinct.iterator().next()
+                                : new Status(
+                                        Activity.DEPENDS,
+                                        "the application: " + String.join("; ", parts)));
+            }
+        } catch (Exception unreadable) {
+            QuillLog.swallowed(unreadable);
+            for (BeanRecord bean : candidates)
+                result.put(
+                        bean.id(),
+                        new Status(Activity.DEPENDS, "conditions unreadable from the index"));
         }
         return result;
     }
@@ -78,25 +164,37 @@ public final class ConditionEvaluator {
      */
     public static Map<Integer, Map<String, Status>> evaluateAcrossApplications(
             ReadQueryContext db, List<BeanRecord> beans, ActiveProfiles profiles) {
-        var classpath = db.index.findAllModuleClasspath();
-        Map<String, Map<Integer, Status>> byApplication = new LinkedHashMap<>();
         Map<Integer, Map<String, Status>> result = new LinkedHashMap<>();
-        for (BeanRecord bean : beans) {
-            String beanModule = module(db, bean);
-            Set<String> applications = new LinkedHashSet<>();
-            for (var row : classpath)
-                if (Objects.equals(row.visibleModule(), beanModule))
-                    applications.add(row.applicationModule());
-            if (applications.isEmpty()) applications.add(beanModule);
-            Map<String, Status> perModule = new LinkedHashMap<>();
-            for (String application : applications) {
-                Map<Integer, Status> statuses =
-                        byApplication.computeIfAbsent(
-                                application,
-                                app -> evaluate(db, beans, app, profiles.expanded(db, app)));
-                perModule.put(application, statuses.get(bean.id()));
+        try {
+            var classpath = db.index.findAllModuleClasspath();
+            Map<String, Map<Integer, Status>> byApplication = new LinkedHashMap<>();
+            for (BeanRecord bean : beans) {
+                String beanModule = module(db, bean);
+                Set<String> applications = new LinkedHashSet<>();
+                for (var row : classpath)
+                    if (Objects.equals(row.visibleModule(), beanModule))
+                        applications.add(row.applicationModule());
+                if (applications.isEmpty()) applications.add(beanModule);
+                Map<String, Status> perModule = new LinkedHashMap<>();
+                for (String application : applications) {
+                    Map<Integer, Status> statuses =
+                            byApplication.computeIfAbsent(
+                                    application,
+                                    app -> {
+                                        var expansion = profiles.expand(db, app);
+                                        return evaluate(
+                                                db,
+                                                beans,
+                                                app,
+                                                expansion.profiles(),
+                                                expansion.unsettled());
+                                    });
+                    perModule.put(application, statuses.get(bean.id()));
+                }
+                result.put(bean.id(), perModule);
             }
-            result.put(bean.id(), perModule);
+        } catch (Exception unreadable) {
+            QuillLog.swallowed(unreadable);
         }
         return result;
     }
@@ -105,6 +203,7 @@ public final class ConditionEvaluator {
      * Writes {@code active} (true, false or "depends") and {@code because} or {@code depends_on}.
      */
     public static void put(ObjectNode node, Status status) {
+        if (status == null) return;
         switch (status.activity()) {
             case ACTIVE -> node.put("active", true).put("because", status.reason());
             case INACTIVE -> node.put("active", false).put("because", status.reason());
@@ -113,8 +212,18 @@ public final class ConditionEvaluator {
     }
 
     private static Single single(
-            ReadQueryContext db, BeanRecord bean, String module, List<String> profiles) {
+            ReadQueryContext db,
+            BeanRecord bean,
+            String module,
+            List<String> profiles,
+            String unsettled) {
         try {
+            if (!BeanRecord.SPRING.equals(bean.framework()))
+                return new Single(
+                        new Status(
+                                Activity.DEPENDS,
+                                "not a Spring bean; its conditions are not evaluated"),
+                        false);
             String beanModule = module(db, bean);
             if (!visible(db, beanModule, module))
                 return new Single(
@@ -132,14 +241,39 @@ public final class ConditionEvaluator {
             boolean missingBean = false;
 
             List<List<String>> profileLevels = new ArrayList<>();
+            Set<String> directNames = new HashSet<>();
             for (List<Annotation> level : List.of(classLevel, methodLevel))
                 for (Annotation annotation : level)
-                    if (PROFILE.equals(annotation.name()))
-                        profileLevels.add(strings(annotation.values().get("value")));
-            if (profileLevels.isEmpty() && bean.profiles() != null && !bean.profiles().isEmpty())
-                profileLevels.add(bean.profiles());
+                    if (PROFILE.equals(annotation.name())) {
+                        List<String> values = strings(annotation.values().get("value"));
+                        profileLevels.add(values);
+                        for (String value : values)
+                            directNames.addAll(ProfileExpression.names(value));
+                    }
+            // The index merges composed @Profile annotations of both levels into one list, losing
+            // their level: decide it as one list only when no direct @Profile exists and at most
+            // one
+            // level carries a composed one; otherwise the bean depends on that composition.
+            if (bean.profiles() != null && !directNames.containsAll(bean.profiles())) {
+                int carrying =
+                        (carriesProfile(db, classLevel) ? 1 : 0)
+                                + (carriesProfile(db, methodLevel) ? 1 : 0);
+                if (directNames.isEmpty() && carrying <= 1) profileLevels.add(bean.profiles());
+                else
+                    return new Single(
+                            new Status(
+                                    Activity.DEPENDS,
+                                    "@Profile from a composed annotation ("
+                                            + String.join(", ", bean.profiles())
+                                            + ")"),
+                            false);
+            }
             for (List<String> values : profileLevels) {
                 String shown = "@Profile(" + quoted(values) + ")";
+                if (unsettled != null) {
+                    depends.add(shown + " with profile configuration unread: " + unsettled);
+                    continue;
+                }
                 try {
                     if (!ProfileExpression.matches(values, active))
                         return new Single(
@@ -155,7 +289,12 @@ public final class ConditionEvaluator {
                 String name = annotation.name();
                 if (PROFILE.equals(name)) continue;
                 if (ON_MISSING_BEAN.equals(name)) {
-                    missingBean = true;
+                    if (explicit(annotation.values()).isEmpty()) missingBean = true;
+                    else
+                        depends.add(
+                                "@ConditionalOnMissingBean("
+                                        + explicit(annotation.values())
+                                        + ") checks other beans");
                     continue;
                 }
                 if (ON_PROPERTY.equals(name)) {
@@ -166,14 +305,10 @@ public final class ConditionEvaluator {
                     else because.add(property.reason());
                     continue;
                 }
-                if (condition(db, name))
-                    depends.add(
-                            "condition "
-                                    + simple(name)
-                                    + " (not evaluated)"
-                                    + (annotation.values().isEmpty()
-                                            ? ""
-                                            : " " + annotation.values()));
+                String condition = condition(db, name);
+                Map<String, Object> written = explicit(annotation.values());
+                if (condition != null)
+                    depends.add(condition + (written.isEmpty() ? "" : " " + written));
             }
             if (!depends.isEmpty())
                 return new Single(
@@ -193,16 +328,16 @@ public final class ConditionEvaluator {
     }
 
     /**
-     * @ConditionalOnMissingBean after the other conditions, among candidates of the same type.
+     * @ConditionalOnMissingBean after the other conditions, among beans of the same type.
      */
     private static Status missingBean(
             ReadQueryContext db,
             BeanRecord bean,
-            List<BeanRecord> candidates,
+            List<BeanRecord> group,
             Map<Integer, Single> singles) {
         List<String> ties = new ArrayList<>();
         List<String> maybe = new ArrayList<>();
-        for (BeanRecord other : candidates) {
+        for (BeanRecord other : group) {
             if (other.id() == bean.id() || !sameType(bean, other)) continue;
             Single status = singles.get(other.id());
             if (status.status().activity() == Activity.ACTIVE && !status.missingBean())
@@ -210,8 +345,7 @@ public final class ConditionEvaluator {
                         Activity.INACTIVE,
                         "another active bean of the type is registered: " + label(db, other));
             if (status.status().activity() == Activity.ACTIVE) ties.add(label(db, other));
-            if (status.status().activity() == Activity.DEPENDS && !status.missingBean())
-                maybe.add(label(db, other));
+            if (status.status().activity() == Activity.DEPENDS) maybe.add(label(db, other));
         }
         if (!maybe.isEmpty())
             return new Status(
@@ -223,9 +357,39 @@ public final class ConditionEvaluator {
         return singles.get(bean.id()).status();
     }
 
+    /**
+     * Main-source Spring beans sharing a type with a candidate that are not candidates themselves.
+     */
+    private static List<BeanRecord> sameTypeBeans(
+            ReadQueryContext db, List<BeanRecord> candidates) {
+        Set<Integer> known = new HashSet<>();
+        candidates.forEach(bean -> known.add(bean.id()));
+        Set<String> types = new LinkedHashSet<>();
+        for (BeanRecord bean : candidates)
+            if (bean.beanTypes() != null) types.addAll(bean.beanTypes());
+        List<BeanRecord> extra = new ArrayList<>();
+        for (String type : types)
+            for (BeanRecord other : db.beans.findBeans(Map.of("bean_type", type))) {
+                if (!known.add(other.id()) || !BeanRecord.SPRING.equals(other.framework()))
+                    continue;
+                int owner =
+                        other.declaringClassId() != null
+                                ? other.declaringClassId()
+                                : other.classId();
+                boolean test =
+                        db.symbols
+                                .findClassById(owner)
+                                .map(ClassRecord::inTestSourceSet)
+                                .orElse(true);
+                if (!test) extra.add(other);
+            }
+        return extra;
+    }
+
     private static Status property(
             ReadQueryContext db, Map<String, Object> values, String module, List<String> profiles) {
-        String prefix = strings(values.get("prefix")).stream().findFirst().orElse("");
+        String prefix = strings(values.get("prefix")).stream().findFirst().orElse("").strip();
+        while (prefix.endsWith(".")) prefix = prefix.substring(0, prefix.length() - 1);
         List<String> names = new ArrayList<>(strings(values.get("name")));
         names.addAll(strings(values.get("value")));
         String having = strings(values.get("havingValue")).stream().findFirst().orElse("");
@@ -270,15 +434,52 @@ public final class ConditionEvaluator {
         return new Status(Activity.ACTIVE, String.join("; ", because));
     }
 
-    private static boolean condition(ReadQueryContext db, String name) {
-        if (CONDITIONAL.equals(name) || simple(name).startsWith("Conditional")) return true;
-        return db.symbols
-                .findClassByName(name)
-                .map(
-                        type ->
-                                db.symbols.findDirectClassAnnotationsByName(type.id()).stream()
-                                        .anyMatch(row -> CONDITIONAL.equals(row.annotationName())))
-                .orElse(false);
+    /**
+     * Why an annotation other than @Profile, @ConditionalOnProperty and @ConditionalOnMissingBean
+     * makes the outcome depend on something, or null when it is no condition: a Spring Boot
+     * condition, @Conditional, or a composed annotation carrying a condition or @Profile.
+     */
+    private static String condition(ReadQueryContext db, String name) {
+        if (CONDITIONAL.equals(name) || simple(name).startsWith("Conditional"))
+            return "condition " + simple(name) + " (not evaluated)";
+        var type = db.symbols.findClassByName(name).orElse(null);
+        if (type == null) return null;
+        for (var row : db.symbols.findDirectClassAnnotationsByName(type.id())) {
+            String carried = row.annotationName();
+            if (CONDITIONAL.equals(carried))
+                return "condition " + simple(name) + " (not evaluated)";
+            if (simple(carried).startsWith("Conditional"))
+                return "composed annotation "
+                        + simple(name)
+                        + " carrying @"
+                        + simple(carried)
+                        + " (not evaluated)";
+        }
+        return null;
+    }
+
+    private static boolean carriesProfile(ReadQueryContext db, List<Annotation> level) {
+        for (Annotation annotation : level) {
+            if (PROFILE.equals(annotation.name())) continue;
+            var type = db.symbols.findClassByName(annotation.name()).orElse(null);
+            if (type != null
+                    && db.symbols.findDirectClassAnnotationsByName(type.id()).stream()
+                            .anyMatch(row -> PROFILE.equals(row.annotationName()))) return true;
+        }
+        return false;
+    }
+
+    private static List<String> applicationsSeeing(ReadQueryContext db, String module) {
+        if (module == null) return List.of();
+        var classpath = db.index.findAllModuleClasspath();
+        boolean application =
+                classpath.stream().anyMatch(row -> module.equals(row.applicationModule()));
+        if (application) return List.of();
+        List<String> result = new ArrayList<>();
+        for (var row : classpath)
+            if (module.equals(row.visibleModule()) && !result.contains(row.applicationModule()))
+                result.add(row.applicationModule());
+        return result;
     }
 
     private static boolean visible(ReadQueryContext db, String beanModule, String module) {
@@ -334,6 +535,16 @@ public final class ConditionEvaluator {
             QuillLog.swallowed(unreadable);
             return Map.of();
         }
+    }
+
+    /** The written attributes: neither the index's $defaults list nor empty values. */
+    private static Map<String, Object> explicit(Map<String, Object> values) {
+        Map<String, Object> written = new LinkedHashMap<>();
+        values.forEach(
+                (key, value) -> {
+                    if (!key.startsWith("$") && !strings(value).isEmpty()) written.put(key, value);
+                });
+        return written;
     }
 
     private static List<String> strings(Object value) {

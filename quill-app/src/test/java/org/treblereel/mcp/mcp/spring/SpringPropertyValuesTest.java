@@ -88,4 +88,26 @@ class SpringPropertyValuesTest {
         assertEquals(Kind.DEPENDS, lookup.kind(), lookup.toString());
         assertTrue(lookup.dependsOn().contains("application.yml"), lookup.toString());
     }
+
+    @Test
+    void propertiesProfileDocumentDepends() throws Exception {
+        var db =
+                index(
+                        Map.of(
+                                "application.properties",
+                                "a.enabled=false\n#---\nspring.config.activate.on-profile=dev\na.enabled=true\n"));
+        Lookup lookup = value(db, "a.enabled");
+        assertEquals(Kind.DEPENDS, lookup.kind(), lookup.toString());
+    }
+
+    @Test
+    void nestedYamlGroupIsReadable() throws Exception {
+        var db =
+                index(
+                        Map.of(
+                                "application.yml",
+                                "spring:\n  profiles:\n    group:\n      github: mysql\n"));
+        assertEquals(
+                new Lookup(Kind.PRESENT, "mysql", null), value(db, "spring.profiles.group.github"));
+    }
 }

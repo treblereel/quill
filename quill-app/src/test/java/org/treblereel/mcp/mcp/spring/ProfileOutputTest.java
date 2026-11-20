@@ -90,7 +90,8 @@ class ProfileOutputTest {
         JsonNode answer = points(db, "auth");
         JsonNode point = answer.path("injection_points").path(0);
         assertEquals("resolved", point.path("resolution").asText(), answer.toString());
-        assertEquals("p.AuthConfig#holder", point.path("resolved_to").asText(), answer.toString());
+        assertEquals("p.AuthConfig", point.path("resolved_to").asText(), answer.toString());
+        assertEquals("holder", point.path("resolved_member").asText(), answer.toString());
         assertEquals("[\"auth\"]", point.path("resolved_for_profiles").toString());
         assertEquals("[\"auth\"]", answer.path("active_profiles").toString());
         boolean sawInactive = false;
@@ -210,5 +211,29 @@ class ProfileOutputTest {
                         });
         JsonNode bean = answer.path("contexts").path(0).path("symbol").path("bean");
         assertTrue(bean.path("active").asBoolean(), answer.toString());
+    }
+
+    @Test
+    void anUnknownCandidateBlocksResolution() throws Exception {
+        var db = controller(root, false);
+        db.useHandle(
+                h ->
+                        h.execute(
+                                "UPDATE injection_points SET resolution_candidates = substr(resolution_candidates, 1, length(resolution_candidates) - 1) || ',{\"beanId\":999,\"disposition\":\"ELIGIBLE\",\"reason\":\"CONTEXT_CANDIDATE\"}]'"));
+        JsonNode point = points(db, "auth").path("injection_points").path(0);
+        assertEquals("ambiguous", point.path("resolution").asText(), point.toString());
+    }
+
+    @Test
+    void aResolvedPointWhoseBeanIsInactiveSaysSo() throws Exception {
+        var db = controller(root, false);
+        db.useHandle(
+                h ->
+                        h.execute(
+                                "UPDATE injection_points SET resolution_status = 'RESOLVED', resolution_reason = 'UNIQUE_ELIGIBLE_CANDIDATE', resolution_confidence = 'HIGH', "
+                                        + "resolved_bean_id = (SELECT b.id FROM beans b JOIN classes c ON c.id = b.class_id WHERE c.class_name = 'p.LdapConfig')"));
+        JsonNode point = points(db, "auth").path("injection_points").path(0);
+        assertEquals("p.LdapConfig", point.path("resolved_to").asText(), point.toString());
+        assertFalse(point.path("resolved_bean_active").asBoolean(true), point.toString());
     }
 }

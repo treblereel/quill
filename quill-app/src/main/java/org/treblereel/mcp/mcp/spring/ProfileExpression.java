@@ -20,6 +20,13 @@ public final class ProfileExpression {
         return any;
     }
 
+    /** The profile names an expression mentions. */
+    public static Set<String> names(String expression) {
+        Set<String> names = new java.util.LinkedHashSet<>();
+        for (String token : expression.split("[\\s!&|()]+")) if (!token.isEmpty()) names.add(token);
+        return names;
+    }
+
     private static final class Parser {
         private final List<String> tokens = new ArrayList<>();
         private final Set<String> active;

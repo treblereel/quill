@@ -55,10 +55,17 @@ public final class JavaSyntaxRanges {
             } else if (tokens.get(next).text().equals(";")) {
                 // A call statement ends the same way; a declaration has a return type before its
                 // name.
-                boolean typed =
+                // "->" before the name is a lambda body calling it, not a generic return type.
+                boolean arrow =
                         before.equals(">")
-                                || before.equals("]")
-                                || isIdentifier(before) && !NOT_A_RETURN_TYPE.contains(before);
+                                && tokens.get(i - 2).text().equals("-")
+                                && tokens.get(i - 2).end() == tokens.get(i - 1).start();
+                boolean typed =
+                        !arrow
+                                && (before.equals(">")
+                                        || before.equals("]")
+                                        || isIdentifier(before)
+                                                && !NOT_A_RETURN_TYPE.contains(before));
                 last = typed ? next : -1;
             } else {
                 last = -1;

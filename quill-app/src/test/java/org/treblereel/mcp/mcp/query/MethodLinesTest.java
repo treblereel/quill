@@ -132,4 +132,13 @@ class MethodLinesTest {
                                                 IndexReader.findClassByName(db, "p.Fixture")
                                                         .orElseThrow())));
     }
+
+    @Test
+    void aLambdaCallIsNotADeclaration() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n void start(){ Runnable r = () -> other(); r.run(); }\n void other(){ System.out.println(); }\n}");
+        assertEquals("3-3", range(db, "p.Fixture", "other", "()V"));
+    }
 }

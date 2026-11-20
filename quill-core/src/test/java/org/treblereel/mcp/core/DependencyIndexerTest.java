@@ -320,6 +320,38 @@ class DependencyIndexerTest {
     }
 
     @Test
+    void dependencyIndexReturnsBeforeItsCacheFileIsWritten() throws Exception {
+        Path projectDir = Files.createDirectories(tempDir.resolve("async-cache"));
+        Path classesDir = Files.createDirectories(projectDir.resolve("target/classes"));
+        Files.writeString(projectDir.resolve("pom.xml"), "<project/>");
+        Path jar = findJarOnClasspath("jandex");
+        assertNotNull(jar);
+        Files.writeString(projectDir.resolve("target/quill-classpath.txt"), jar.toString());
+        Files.writeString(projectDir.resolve("target/quill-classpath.sha256"),
+                DependencyIndexer.buildFingerprint(projectDir));
+        Path cache = DependencyIndexer.dependencyCachePath(
+                DependencyIndexer.dependencyCacheFingerprint(List.of(jar)));
+        List<Runnable> held = new java.util.ArrayList<>();
+        java.util.concurrent.Executor previous = DependencyIndexer.cacheWriter;
+        DependencyIndexer.cacheWriter = held::add;
+        try {
+            var indexed = DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir));
+
+            assertNotNull(indexed.index().getClassByName("org.jboss.jandex.Index"));
+            assertEquals(1, held.size(), "The cache write must be handed to the writer");
+            assertFalse(Files.exists(cache), "The index must be returned before its cache is written");
+        } finally {
+            DependencyIndexer.cacheWriter = previous;
+            held.forEach(Runnable::run);
+        }
+        DependencyIndexer.awaitPendingCacheWrites();
+
+        assertTrue(Files.isRegularFile(cache));
+        assertTrue(DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir))
+                .detail().contains("loaded from cache"));
+    }
+
+    @Test
     void dependencyIndexIncludesCapturedTestRuntimeClasspath() throws Exception {
         Path projectDir = Files.createDirectories(tempDir.resolve("test-classpath"));
         Path mainClasses = Files.createDirectories(projectDir.resolve("target/classes"));
@@ -525,6 +557,7 @@ class DependencyIndexerTest {
                 DependencyIndexer.buildFingerprint(moduleDir));
 
         var result = DependencyIndexer.buildDependencyIndex(moduleDir, List.of(classesDir));
+        DependencyIndexer.awaitPendingCacheWrites();
 
         assertEquals(DependencyIndexer.Status.COMPLETE, result.status());
         assertNotNull(result.index().getClassByName("org.jboss.jandex.Index"));
@@ -698,6 +731,7 @@ class DependencyIndexerTest {
                 DependencyIndexer.buildFingerprint(projectDir));
 
         DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir));
+        DependencyIndexer.awaitPendingCacheWrites();
         String fingerprint = DependencyIndexer.dependencyCacheFingerprint(List.of(jar));
         Files.writeString(DependencyIndexer.dependencyCachePath(fingerprint), "corrupt");
 
@@ -721,6 +755,7 @@ class DependencyIndexerTest {
                 DependencyIndexer.buildFingerprint(projectDir));
 
         DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir));
+        DependencyIndexer.awaitPendingCacheWrites();
         String fingerprint = DependencyIndexer.dependencyCacheFingerprint(jars);
         Path cache = DependencyIndexer.dependencyCachePath(fingerprint);
         byte[] complete = Files.readAllBytes(cache);

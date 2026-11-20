@@ -355,6 +355,19 @@ public class ProjectInitializer {
     private static InitializationResult initializeLockedDetailed(Path root, boolean indexOnly,
             boolean compiledBeforeIndex, Path incrementalBase, long startedAtNanos, PhaseTimings timings,
             boolean commitOnly) {
+        try {
+            return indexLocked(root, indexOnly, compiledBeforeIndex, incrementalBase, startedAtNanos,
+                    timings, commitOnly);
+        } finally {
+            // The dependency cache is written beside indexing; finish it before the lock is released
+            // and before a CLI exit can kill the daemon writer mid-file.
+            timings.record("dependency_cache_write_wait", DependencyIndexer.awaitPendingCacheWrites());
+        }
+    }
+
+    private static InitializationResult indexLocked(Path root, boolean indexOnly,
+            boolean compiledBeforeIndex, Path incrementalBase, long startedAtNanos, PhaseTimings timings,
+            boolean commitOnly) {
         ProjectLayout.ClassesDiscovery classesDiscovery =
                 ProjectLayout.discoverClassesDirs(root, true);
         List<ProjectLayout.CompiledOutput> compiledOutputs = independentOutputs(root,classesDiscovery.outputs());

@@ -51,7 +51,52 @@ public final class DependencyIndexer {
     private static final long MEMORY_BUDGET_PER_WORKER = 256L * 1024 * 1024;
     private static final String WORKERS_ENV = "QUILL_DEPENDENCY_WORKERS";
 
+    /**
+     * Serializing the cache takes about half as long as indexing the JARs, and nothing in the
+     * current run reads it, so it runs beside the rest of indexing. Tests replace it to hold writes.
+     */
+    static volatile java.util.concurrent.Executor cacheWriter =
+            Executors.newSingleThreadExecutor(
+                    task -> {
+                        Thread thread = new Thread(task, "quill-dependency-cache-write");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+
+    private static final Map<String, java.util.concurrent.CompletableFuture<Void>> PENDING_WRITES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private DependencyIndexer() {}
+
+    /**
+     * Blocks until every cache file this process started writing is published or abandoned. A
+     * process must call it before exiting, or a daemon writer dies mid-file and the cache is lost.
+     *
+     * @return milliseconds spent waiting
+     */
+    public static long awaitPendingCacheWrites() {
+        long startedAt = System.nanoTime();
+        for (var pending : List.copyOf(PENDING_WRITES.values())) awaitWrite(pending);
+        return elapsedMillis(startedAt);
+    }
+
+    private static void awaitWrite(java.util.concurrent.CompletableFuture<Void> pending) {
+        try {
+            pending.join();
+        } catch (RuntimeException failed) {
+            // writeCachedIndex already treats the cache as optional; a failed write is a miss.
+            QuillLog.swallowed(failed);
+        }
+    }
+
+    private static void writeCachedIndexLater(String fingerprint, ShardedIndex index) {
+        if (fingerprint == null) return;
+        var write =
+                java.util.concurrent.CompletableFuture.runAsync(
+                        () -> writeCachedIndex(fingerprint, index), cacheWriter);
+        PENDING_WRITES.put(fingerprint, write);
+        write.whenComplete((ignored, failure) -> PENDING_WRITES.remove(fingerprint, write));
+    }
 
     public enum Status {
         COMPLETE,
@@ -295,7 +340,7 @@ public final class DependencyIndexer {
             index = indexJars(jars);
             timings.put("dependency_jar_index", elapsedMillis(jarIndexStartedAt));
             long cacheWriteStartedAt = System.nanoTime();
-            writeCachedIndex(cacheFingerprint, index);
+            writeCachedIndexLater(cacheFingerprint, index);
             timings.put("dependency_cache_write", elapsedMillis(cacheWriteStartedAt));
         }
 
@@ -847,6 +892,8 @@ public final class DependencyIndexer {
 
     private static ShardedIndex readCachedIndex(String fingerprint) {
         if (fingerprint == null) return null;
+        var pending = PENDING_WRITES.get(fingerprint);
+        if (pending != null) awaitWrite(pending);
         Path cache = dependencyCachePath(fingerprint);
         if (!Files.isRegularFile(cache)) return null;
         try (DataInputStream input =

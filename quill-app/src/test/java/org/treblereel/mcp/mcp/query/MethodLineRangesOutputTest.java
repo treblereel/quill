@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import org.jdbi.v3.core.Jdbi;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -49,5 +50,53 @@ class MethodLineRangesOutputTest {
 
         Files.writeString(root.resolve("src/main/java/p/Fixture.java"), CALLS + "\n// edited\n");
         for (JsonNode member : members(db)) assertFalse(member.has("lines"), member.toString());
+    }
+
+    private static final String USER =
+            "package p; class User {\n int use(Fixture f){\n return f.b();\n }\n}";
+
+    private JsonNode userRow(Jdbi db) throws Exception {
+        JsonNode answer =
+                TestReads.read(
+                        db,
+                        scope ->
+                                new UsageToolQueries()
+                                        .findUsages(scope, "p.Fixture", null, null, 50, 0));
+        for (JsonNode row : answer.path("usages"))
+            if ("p.User".equals(row.path("class").asText())) return row;
+        throw new AssertionError("no p.User row in " + answer);
+    }
+
+    @Test
+    void usageRowsNameTheirEnclosingMethods() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        Map.of(
+                                "src/main/java/p/Fixture.java",
+                                CALLS,
+                                "src/main/java/p/User.java",
+                                USER));
+        JsonNode row = userRow(db);
+        JsonNode enclosing = row.path("enclosing_methods");
+        assertEquals(1, enclosing.size(), row.toString());
+        assertEquals("use", enclosing.path(0).path("name").asText());
+        assertEquals("2-4", enclosing.path(0).path("lines").asText());
+        assertFalse(enclosing.path(0).has("descriptor"), row.toString());
+    }
+
+    @Test
+    void usageRowsOmitEnclosingMethodsForAStaleFile() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        Map.of(
+                                "src/main/java/p/Fixture.java",
+                                CALLS,
+                                "src/main/java/p/User.java",
+                                USER));
+        Files.writeString(root.resolve("src/main/java/p/User.java"), USER + "\n// edited\n");
+        JsonNode row = userRow(db);
+        assertFalse(row.has("enclosing_methods"), row.toString());
     }
 }

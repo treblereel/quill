@@ -197,6 +197,23 @@ public final class JavaEvidenceFixture {
                         .classAnnotations(
                                 JandexScanner.extractClassAnnotations(
                                         scan.index(), scan.index(), ids))
+                        .dependencies(
+                                bytecode.dependencies().stream()
+                                        .filter(
+                                                d ->
+                                                        ids.containsKey(d.fromClass())
+                                                                && ids.containsKey(d.toClass()))
+                                        .map(
+                                                d ->
+                                                        new org.treblereel.mcp.model
+                                                                .DependencyRecord(
+                                                                ids.get(d.fromClass()),
+                                                                ids.get(d.toClass()),
+                                                                d.kind(),
+                                                                null,
+                                                                d.occurrences(),
+                                                                d.evidenceLines()))
+                                        .toList())
                         .methodCalls(calls)
                         .fieldAccesses(fields)
                         .configuration(

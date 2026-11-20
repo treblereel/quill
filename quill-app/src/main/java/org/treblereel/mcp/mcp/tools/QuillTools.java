@@ -162,7 +162,7 @@ public final class QuillTools {
             @ToolArg(description = "Build profile") Optional<String> profile,
             @ToolArg(
                             description =
-                                    "Active Spring profiles, comma-separated; rows get active/because (not filtered)")
+                                    "Active Spring profiles, comma-separated; rows get active/because (not filtered); property conditions read application*.properties/yml, which env vars can override")
                     Optional<String> profiles,
             @ToolArg(description = "Qualifier") Optional<String> qualifier,
             @ToolArg(description = "Module") Optional<String> module,
@@ -412,7 +412,7 @@ public final class QuillTools {
             @ToolArg(description = "full (default) or impact") Optional<String> view,
             @ToolArg(
                             description =
-                                    "Active Spring profiles, comma-separated; a bean section gets active/because")
+                                    "Active Spring profiles, comma-separated; a bean section gets active/because; property conditions read application*.properties/yml, which env vars can override")
                     Optional<String> profiles,
             @ToolArg(description = "Project; omit for all") Optional<String> project) {
         boolean requestedMembers = include_members.orElse(false);
@@ -1453,7 +1453,7 @@ public final class QuillTools {
             @ToolArg(description = "Bean class name (short or FQCN)") String target,
             @ToolArg(
                             description =
-                                    "Active Spring profiles, comma-separated; candidates get active/because")
+                                    "Active Spring profiles, comma-separated; candidates get active/because; property conditions read application*.properties/yml, which env vars can override")
                     Optional<String> profiles,
             @ToolArg(description = "Project from get_overview; omit for all")
                     Optional<String> project) {

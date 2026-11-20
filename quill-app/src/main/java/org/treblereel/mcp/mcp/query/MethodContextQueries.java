@@ -132,21 +132,9 @@ public final class MethodContextQueries {
             String expected,
             JsonNode compiler,
             ObjectNode result) {
-        String simple =
-                cls.className()
-                        .substring(
-                                Math.max(
-                                                cls.className().lastIndexOf('.'),
-                                                cls.className().lastIndexOf('$'))
-                                        + 1);
-        var ranges =
-                JavaSyntaxRanges.declarations(
-                        text,
-                        name.equals("<init>") ? simple : name,
-                        org.objectweb.asm.Type.getArgumentTypes(descriptor).length);
-        java.util.List<Integer> lines = bytecodeLines(db, cls.id(), name, descriptor);
         var placed =
-                ranges.stream().filter(range -> lines.stream().allMatch(range::contains)).toList();
+                MethodLines.candidates(
+                        db, cls, name, descriptor, text, JavaSyntaxRanges.typeBodies(text));
         if (placed.size() != 1)
             return result.put(
                     "status",
@@ -165,22 +153,6 @@ public final class MethodContextQueries {
                 .put("source_sha256", expected)
                 .put("source", text.substring(range.start(), range.end()))
                 .put("source_complete", true);
-    }
-
-    /** Lines of the method's own calls and field accesses; empty for a method without code. */
-    private static java.util.List<Integer> bytecodeLines(
-            ReadQueryContext db, int classId, String name, String descriptor) {
-        java.util.List<String> rows = db.usages.findMethodEvidenceLines(classId, name, descriptor);
-        java.util.List<Integer> lines = new java.util.ArrayList<>();
-        for (String row : rows) {
-            try {
-                for (JsonNode line : JSON.readTree(row))
-                    if (line.isInt() && line.asInt() > 0) lines.add(line.asInt());
-            } catch (Exception ignored) {
-                QuillLog.swallowed(ignored); /* A malformed row places nothing. */
-            }
-        }
-        return lines;
     }
 
     static int offset(String text, int line, int column) {

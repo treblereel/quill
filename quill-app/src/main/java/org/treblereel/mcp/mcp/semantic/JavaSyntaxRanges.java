@@ -5,37 +5,46 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Method declaration ranges read from Java syntax alone, for projects built without Quill's compiler
- * capture. Comments, strings, text blocks and char literals are skipped, so braces inside them never
- * move a range. Callers pick among the candidates with bytecode lines; this class never guesses one.
+ * Method declaration ranges read from Java syntax alone, for projects built without Quill's
+ * compiler capture. Comments, strings, text blocks and char literals are skipped, so braces inside
+ * them never move a range. Callers pick among the candidates with bytecode lines; this class never
+ * guesses one.
  */
 public final class JavaSyntaxRanges {
 
     /** Offsets into the source text: {@code start} inclusive, {@code end} exclusive. */
     public record Range(int start, int end, int startLine, int endLine) {
-        public boolean contains(int line) { return line >= startLine && line <= endLine; }
+        public boolean contains(int line) {
+            return line >= startLine && line <= endLine;
+        }
     }
 
     private record Token(String text, int start, int end) {}
 
-    private static final Set<String> NOT_A_RETURN_TYPE = Set.of("return", "throw", "else", "case", "new",
-            "yield", "assert", "do", "default");
+    private static final Set<String> NOT_A_RETURN_TYPE =
+            Set.of("return", "throw", "else", "case", "new", "yield", "assert", "do", "default");
 
     private JavaSyntaxRanges() {}
 
-    /** Declarations of {@code name} with {@code arity} parameters; a constructor is named after its class. */
+    /**
+     * Declarations of {@code name} with {@code arity} parameters; a constructor is named after its
+     * class.
+     */
     public static List<Range> declarations(String text, String name, int arity) {
         List<Token> tokens = tokens(text);
         List<Range> found = new ArrayList<>();
         for (int i = 1; i + 1 < tokens.size(); i++) {
-            if (!tokens.get(i).text().equals(name) || !tokens.get(i + 1).text().equals("(")) continue;
+            if (!tokens.get(i).text().equals(name) || !tokens.get(i + 1).text().equals("("))
+                continue;
             String before = tokens.get(i - 1).text();
             if (before.equals(".") || before.equals("new") || before.equals("::")) continue;
             int close = matching(tokens, i + 1, "(", ")");
             if (close < 0 || parameters(tokens, i + 1, close) != arity) continue;
             int next = close + 1;
             if (next < tokens.size() && tokens.get(next).text().equals("throws")) {
-                while (next < tokens.size() && !tokens.get(next).text().equals("{") && !tokens.get(next).text().equals(";")) next++;
+                while (next < tokens.size()
+                        && !tokens.get(next).text().equals("{")
+                        && !tokens.get(next).text().equals(";")) next++;
             } else if (next < tokens.size() && tokens.get(next).text().equals("default")) {
                 while (next < tokens.size() && !tokens.get(next).text().equals(";")) next++;
             }
@@ -44,9 +53,12 @@ public final class JavaSyntaxRanges {
             if (tokens.get(next).text().equals("{")) {
                 last = matching(tokens, next, "{", "}");
             } else if (tokens.get(next).text().equals(";")) {
-                // A call statement ends the same way; a declaration has a return type before its name.
-                boolean typed = before.equals(">") || before.equals("]")
-                        || isIdentifier(before) && !NOT_A_RETURN_TYPE.contains(before);
+                // A call statement ends the same way; a declaration has a return type before its
+                // name.
+                boolean typed =
+                        before.equals(">")
+                                || before.equals("]")
+                                || isIdentifier(before) && !NOT_A_RETURN_TYPE.contains(before);
                 last = typed ? next : -1;
             } else {
                 last = -1;
@@ -55,6 +67,41 @@ public final class JavaSyntaxRanges {
             int first = headerStart(tokens, i);
             int start = tokens.get(first).start(), end = tokens.get(last).end();
             found.add(new Range(start, end, line(text, start), line(text, end - 1)));
+        }
+        return found;
+    }
+
+    /** A named class, interface, enum, record or annotation type and its braces. */
+    public record TypeBody(String name, Range body) {}
+
+    private static final Set<String> TYPE_KEYWORDS = Set.of("class", "interface", "enum", "record");
+
+    /** Every named type declaration in the file, outer types before the types they contain. */
+    public static List<TypeBody> typeBodies(String text) {
+        List<Token> tokens = tokens(text);
+        List<TypeBody> found = new ArrayList<>();
+        for (int i = 0; i + 1 < tokens.size(); i++) {
+            if (!TYPE_KEYWORDS.contains(tokens.get(i).text())) continue;
+            if (i > 0
+                    && (tokens.get(i - 1).text().equals(".")
+                            || tokens.get(i - 1).text().equals("::"))) continue;
+            String name = tokens.get(i + 1).text();
+            if (!isIdentifier(name)) continue;
+            int open = i + 2;
+            while (open < tokens.size()
+                    && !tokens.get(open).text().equals("{")
+                    && !tokens.get(open).text().equals(";")) {
+                if (tokens.get(open).text().equals("(")) open = matching(tokens, open, "(", ")");
+                if (open < 0) break;
+                open++;
+            }
+            if (open < 0 || open >= tokens.size() || !tokens.get(open).text().equals("{")) continue;
+            int close = matching(tokens, open, "{", "}");
+            if (close < 0) continue;
+            int start = tokens.get(open).start(), end = tokens.get(close).end();
+            found.add(
+                    new TypeBody(
+                            name, new Range(start, end, line(text, start), line(text, end - 1))));
         }
         return found;
     }
@@ -87,8 +134,10 @@ public final class JavaSyntaxRanges {
                 case ")" -> parens--;
                 case "<" -> angles++;
                 case ">" -> angles--;
-                case "," -> { if (parens == 0 && angles == 0) count++; }
-                default -> { }
+                case "," -> {
+                    if (parens == 0 && angles == 0) count++;
+                }
+                default -> {}
             }
         }
         return count;
@@ -119,7 +168,10 @@ public final class JavaSyntaxRanges {
         int i = 0, n = text.length();
         while (i < n) {
             char c = text.charAt(i);
-            if (Character.isWhitespace(c)) { i++; continue; }
+            if (Character.isWhitespace(c)) {
+                i++;
+                continue;
+            }
             if (c == '/' && i + 1 < n && text.charAt(i + 1) == '/') {
                 while (i < n && text.charAt(i) != '\n') i++;
                 continue;
@@ -131,14 +183,17 @@ public final class JavaSyntaxRanges {
             }
             if (text.startsWith("\"\"\"", i)) {
                 int close = i + 3;
-                while (close < n && !(text.startsWith("\"\"\"", close) && text.charAt(close - 1) != '\\')) close++;
+                while (close < n
+                        && !(text.startsWith("\"\"\"", close) && text.charAt(close - 1) != '\\'))
+                    close++;
                 tokens.add(new Token("\"\"\"", i, Math.min(n, close + 3)));
                 i = Math.min(n, close + 3);
                 continue;
             }
             if (c == '"' || c == '\'') {
                 int j = i + 1;
-                while (j < n && text.charAt(j) != c && text.charAt(j) != '\n') j += text.charAt(j) == '\\' ? 2 : 1;
+                while (j < n && text.charAt(j) != c && text.charAt(j) != '\n')
+                    j += text.charAt(j) == '\\' ? 2 : 1;
                 tokens.add(new Token(String.valueOf(c), i, Math.min(n, j + 1)));
                 i = Math.min(n, j + 1);
                 continue;

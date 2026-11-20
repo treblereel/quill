@@ -205,16 +205,40 @@ class MethodContextQueriesTest {
 
     @Test
     void aDeclarationThatTheBytecodeLinesDoNotPlaceStaysUnresolved() throws Exception {
-        // Two same-arity declarations named run, and neither has a call or field access to place
-        // it.
+        // Two same-arity declarations of run in one class body, and neither has a call or field
+        // access to place it.
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p;\nclass Fixture {\n void run(int a) { }\n void run(long b) { }\n}");
+        var cls = org.treblereel.mcp.db.IndexReader.findClassByName(db, "p.Fixture").orElseThrow();
+        var result =
+                TestReads.read(db, scope -> new MethodContextQueries().get(scope, cls, "run(int)"));
+        assertFalse(result.path("source_complete").asBoolean(), result.toString());
+        assertEquals("source_range_ambiguous", result.path("status").asText());
+    }
+
+    @Test
+    void aNestedTypeDeclarationDoesNotMakeTheOuterMethodAmbiguous() throws Exception {
         var db =
                 JavaEvidenceFixture.index(
                         root,
                         "package p;\nclass Fixture {\n void run(int a) { }\n static class Other { void run(int b) { } }\n}");
-        var cls = org.treblereel.mcp.db.IndexReader.findClassByName(db, "p.Fixture").orElseThrow();
-        var result = TestReads.read(db, scope -> new MethodContextQueries().get(scope, cls, "run"));
-        assertFalse(result.path("source_complete").asBoolean(), result.toString());
-        assertEquals("source_range_ambiguous", result.path("status").asText());
+        var outer =
+                org.treblereel.mcp.db.IndexReader.findClassByName(db, "p.Fixture").orElseThrow();
+        var nested =
+                org.treblereel.mcp.db.IndexReader.findClassByName(db, "p.Fixture$Other")
+                        .orElseThrow();
+        assertEquals(
+                "void run(int a) { }",
+                TestReads.read(db, scope -> new MethodContextQueries().get(scope, outer, "run"))
+                        .path("source")
+                        .asText());
+        assertEquals(
+                "void run(int b) { }",
+                TestReads.read(db, scope -> new MethodContextQueries().get(scope, nested, "run"))
+                        .path("source")
+                        .asText());
     }
 
     @Test

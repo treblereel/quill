@@ -1,0 +1,135 @@
+package org.treblereel.mcp.mcp.query;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import org.jdbi.v3.core.Jdbi;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.treblereel.mcp.db.IndexReader;
+import org.treblereel.mcp.mcp.JavaEvidenceFixture;
+import org.treblereel.mcp.mcp.TestReads;
+
+class MethodLinesTest {
+    @TempDir Path root;
+
+    private static final String CALLS =
+            "package p; class Fixture {\n int a(){return b();}\n int b(){\n return 1;\n }\n}";
+
+    private String range(Jdbi db, String cls, String method, String descriptor) throws Exception {
+        return TestReads.read(
+                db,
+                scope -> {
+                    var record = IndexReader.findClassByName(db, cls).orElseThrow();
+                    return new MethodLines(scope)
+                            .range(record, method, descriptor)
+                            .map(MethodLines::text)
+                            .orElse(null);
+                });
+    }
+
+    @Test
+    void rangeOfAMethodWithCalls() throws Exception {
+        var db = JavaEvidenceFixture.index(root, CALLS);
+        assertEquals("3-5", range(db, "p.Fixture", "b", "()I"));
+        assertEquals("2-2", range(db, "p.Fixture", "a", "()I"));
+    }
+
+    @Test
+    void constructorUsesTheClassName() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root, "package p; class Fixture {\n Fixture(){ super(); }\n}");
+        assertEquals("2-2", range(db, "p.Fixture", "<init>", "()V"));
+    }
+
+    @Test
+    void equalArityOverloadsWithoutEvidenceAreOmitted() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; abstract class Fixture {\n abstract int p(int x);\n abstract int p(long x);\n}");
+        assertNull(range(db, "p.Fixture", "p", "(I)I"));
+        assertNull(range(db, "p.Fixture", "p", "(J)I"));
+    }
+
+    @Test
+    void nestedClassMethodIsPlacedInItsOwnBody() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n int run(){return 1;}\n static class In { int run(){return 2;} }\n}");
+        assertEquals("2-2", range(db, "p.Fixture", "run", "()I"));
+        assertEquals("3-3", range(db, "p.Fixture$In", "run", "()I"));
+    }
+
+    @Test
+    void staleFileHasNoRanges() throws Exception {
+        var db = JavaEvidenceFixture.index(root, CALLS);
+        Files.writeString(root.resolve("src/main/java/p/Fixture.java"), CALLS + "\n// edited\n");
+        assertNull(range(db, "p.Fixture", "b", "()I"));
+        assertNull(range(db, "p.Fixture", "a", "()I"));
+    }
+
+    @Test
+    void nullDescriptorNeedsAUniqueName() throws Exception {
+        var db = JavaEvidenceFixture.index(root, CALLS);
+        assertEquals("3-5", range(db, "p.Fixture", "b", null));
+    }
+
+    @Test
+    void nullDescriptorWithOverloadsHasNoRange() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n int b(){ return 1; }\n int b(int x){ return x; }\n}");
+        assertNull(range(db, "p.Fixture", "b", null));
+        assertEquals("2-2", range(db, "p.Fixture", "b", "()I"));
+    }
+
+    @Test
+    void enclosingFindsTheNamedMethodOfALambdaLine() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n int a(){ Runnable r = () -> b();\n r.run();\n return 0; }\n int b(){ return 1; }\n}");
+        var found =
+                TestReads.read(
+                        db,
+                        scope ->
+                                new MethodLines(scope)
+                                        .enclosing(
+                                                IndexReader.findClassByName(db, "p.Fixture")
+                                                        .orElseThrow(),
+                                                List.of(2)));
+        assertEquals(1, found.size(), found.toString());
+        assertEquals("a", found.getFirst().name());
+        assertEquals("2-4", found.getFirst().lines());
+    }
+
+    @Test
+    void syntheticAndClinitHaveNoRange() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n static int X = f();\n static int f(){ return 1; }\n}");
+        assertNull(range(db, "p.Fixture", "<clinit>", "()V"));
+        assertEquals("3-3", range(db, "p.Fixture", "f", "()I"));
+    }
+
+    @Test
+    void sourcePathIsRepoRelative() throws Exception {
+        var db = JavaEvidenceFixture.index(root, CALLS);
+        assertEquals(
+                "src/main/java/p/Fixture.java",
+                TestReads.read(
+                        db,
+                        scope ->
+                                new MethodLines(scope)
+                                        .sourcePath(
+                                                IndexReader.findClassByName(db, "p.Fixture")
+                                                        .orElseThrow())));
+    }
+}

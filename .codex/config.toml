@@ -1,5 +1,6 @@
 # Added by Quill.
 [mcp_servers.quill]
+default_tools_approval_mode = "approve"
 command = "/Users/treblereel/workspace/llm/joker/quill-app/target/quill"
 args = ["--mcp", "--telemetry"]
 cwd = "/Users/treblereel/workspace/llm/joker"

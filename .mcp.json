@@ -8,7 +8,7 @@
       "type" : "stdio",
       "command" : "/Users/treblereel/workspace/llm/joker/quill-app/target/quill",
       "alwaysLoad" : true,
-      "args" : [ "--mcp", "--telemetry" ],
+      "args" : [ "--mcp", "--tools", "claude" ],
       "cwd" : "/Users/treblereel/workspace/llm/joker"
     }
   }

@@ -85,7 +85,10 @@ public final class NameTargetPrefetch {
                                                 + BeanTerms.qualifiersJson(
                                                         row.framework(), row.qualifiers())
                                                 + (row.memberName() == null
-                                                        ? ""
+                                                        ? FactoryBeans.note(
+                                                                db,
+                                                                String.valueOf(row.className()),
+                                                                row.qualifiers())
                                                         : " types " + row.beanTypes())));
         if (rows.size() > LIMIT)
             fact.putObject("beans_truncated").put("shown", LIMIT).put("total", rows.size());

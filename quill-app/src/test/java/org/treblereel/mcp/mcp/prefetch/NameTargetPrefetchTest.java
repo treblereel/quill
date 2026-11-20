@@ -40,6 +40,68 @@ class NameTargetPrefetchTest {
     }
 
     /**
+     * Apollo AQ-002, checklist review of 2026-11-19: the package line listed RestTemplateFactory as
+     * a plain class bean, and with that packet Claude answered "FactoryBean-produced beans: none"
+     * in 3 of 3 sessions; without Quill it read `implements FactoryBean<RestTemplate>` and was
+     * right.
+     */
+    @Test
+    void packageLineStatesTheProductOfAFactoryBean() throws Exception {
+        Jdbi db = QuillDatabase.create(root.resolve("factory.db"));
+        IndexWriter.writeIncremental(
+                db,
+                new IndexFixture()
+                        .classes(
+                                List.of(
+                                        new ClassRecord(
+                                                0,
+                                                "x.web.RestFactory",
+                                                "CLASS",
+                                                "java.lang.Object",
+                                                List.of(
+                                                        "org.springframework.beans.factory.FactoryBean"),
+                                                "RestFactory.java",
+                                                1,
+                                                true,
+                                                10)))
+                        .beans(
+                                List.of(
+                                        new BeanRecord(
+                                                0,
+                                                1,
+                                                "CLASS",
+                                                "singleton",
+                                                List.of("@Qualifier(\"restFactory\")"),
+                                                List.of(),
+                                                false,
+                                                false,
+                                                null,
+                                                null,
+                                                null,
+                                                null,
+                                                List.of("x.web.RestFactory"))))
+                        .metadata(Map.of("index_id", "factory"))
+                        .snapshot());
+        db.useHandle(
+                handle ->
+                        handle.execute(
+                                "INSERT INTO class_members(class_id,kind,name,signature,descriptor,type_name,parameter_types,modifiers,annotations) VALUES "
+                                        + "(1,'METHOD','getObject','getObject():x.Rest','()Lx/Rest;','x.Rest','[]','public','[]'),"
+                                        + "(1,'METHOD','getObject','getObject():java.lang.Object','()Ljava/lang/Object;','java.lang.Object','[]','public bridge synthetic','[]')"));
+
+        String line =
+                TestReads.read(db, reader -> NameTargetPrefetch.packageFact(reader, "x.web"))
+                        .path("beans")
+                        .get(0)
+                        .asText();
+        org.junit.jupiter.api.Assertions.assertTrue(
+                line.endsWith(
+                        "; FactoryBean: the name restFactory resolves to its product x.Rest,"
+                                + " the factory itself is &restFactory"),
+                line);
+    }
+
+    /**
      * V62 CQ-002: rbac has no producers, and Claude read eight classes' members one call each to
      * confirm it.
      */

@@ -141,4 +141,72 @@ class MethodLinesTest {
                         "package p; class Fixture {\n void start(){ Runnable r = () -> other(); r.run(); }\n void other(){ System.out.println(); }\n}");
         assertEquals("3-3", range(db, "p.Fixture", "other", "()V"));
     }
+
+    @Test
+    void aMethodTheClassDoesNotDeclareHasNoRange() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p;\nclass Base { void handle(Object o) {} }\nclass Sub extends Base {\n void handle(String s) { log(s); }\n void log(String s) {}\n}");
+        assertNull(range(db, "p.Sub", "handle", "(Ljava/lang/Object;)V"));
+        assertEquals("4-4", range(db, "p.Sub", "handle", "(Ljava/lang/String;)V"));
+    }
+
+    @Test
+    void enumConstructorsArePlacedByTheirSourceArity() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; enum Fixture {\n LOW, HIGH(1, 2);\n Fixture() {}\n Fixture(int a, int b) {}\n}");
+        assertEquals("3-3", range(db, "p.Fixture", "<init>", "(Ljava/lang/String;I)V"));
+        assertEquals("4-4", range(db, "p.Fixture", "<init>", "(Ljava/lang/String;III)V"));
+        assertEquals("3-3", range(db, "p.Fixture", "<init>", "()V"));
+        assertEquals("4-4", range(db, "p.Fixture", "<init>", "(II)V"));
+    }
+
+    @Test
+    void innerClassConstructorsArePlacedByTheirSourceArity() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n class Inner {\n Inner(int a) {}\n Inner(int a, int b) {}\n }\n}");
+        assertEquals("3-3", range(db, "p.Fixture$Inner", "<init>", "(Lp/Fixture;I)V"));
+        assertEquals("4-4", range(db, "p.Fixture$Inner", "<init>", "(Lp/Fixture;II)V"));
+        assertEquals("3-3", range(db, "p.Fixture$Inner", "<init>", "(I)V"));
+    }
+
+    @Test
+    void aMalformedDescriptorGivesNoRangeInsteadOfFailing() throws Exception {
+        var db = JavaEvidenceFixture.index(root, CALLS);
+        assertNull(range(db, "p.Fixture", "b", "not a descriptor"));
+        var found =
+                TestReads.read(
+                        db,
+                        scope ->
+                                new MethodLines(scope)
+                                        .enclosing(
+                                                IndexReader.findClassByName(db, "p.Fixture")
+                                                        .orElseThrow(),
+                                                List.of(4)));
+        assertEquals("b", found.getFirst().name());
+    }
+
+    @Test
+    void aFileIsParsedOncePerNameAndArity() throws Exception {
+        var db = JavaEvidenceFixture.index(root, CALLS);
+        int parses =
+                TestReads.read(
+                        db,
+                        scope -> {
+                            var lines = new MethodLines(scope);
+                            var cls = IndexReader.findClassByName(db, "p.Fixture").orElseThrow();
+                            for (int i = 0; i < 20; i++) {
+                                lines.range(cls, "b", "()I");
+                                lines.range(cls, "a", "()I");
+                                lines.enclosing(cls, List.of(2, 4));
+                            }
+                            return lines.parses();
+                        });
+        assertEquals(1, parses);
+    }
 }

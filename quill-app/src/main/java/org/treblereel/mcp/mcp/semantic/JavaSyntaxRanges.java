@@ -31,7 +31,28 @@ public final class JavaSyntaxRanges {
      * class.
      */
     public static List<Range> declarations(String text, String name, int arity) {
-        List<Token> tokens = tokens(text);
+        return declarations(parse(text), name, arity);
+    }
+
+    /** A file tokenized once, for callers that look up several declarations in it. */
+    public static final class Parsed {
+        private final String text;
+        private final List<Token> tokens;
+
+        private Parsed(String text) {
+            this.text = text;
+            this.tokens = tokens(text);
+        }
+    }
+
+    public static Parsed parse(String text) {
+        return new Parsed(text);
+    }
+
+    /** {@link #declarations(String, String, int)} over an already tokenized file. */
+    public static List<Range> declarations(Parsed parsed, String name, int arity) {
+        String text = parsed.text;
+        List<Token> tokens = parsed.tokens;
         List<Range> found = new ArrayList<>();
         for (int i = 1; i + 1 < tokens.size(); i++) {
             if (!tokens.get(i).text().equals(name) || !tokens.get(i + 1).text().equals("("))
@@ -85,7 +106,12 @@ public final class JavaSyntaxRanges {
 
     /** Every named type declaration in the file, outer types before the types they contain. */
     public static List<TypeBody> typeBodies(String text) {
-        List<Token> tokens = tokens(text);
+        return typeBodies(parse(text));
+    }
+
+    public static List<TypeBody> typeBodies(Parsed parsed) {
+        String text = parsed.text;
+        List<Token> tokens = parsed.tokens;
         List<TypeBody> found = new ArrayList<>();
         for (int i = 0; i + 1 < tokens.size(); i++) {
             if (!TYPE_KEYWORDS.contains(tokens.get(i).text())) continue;

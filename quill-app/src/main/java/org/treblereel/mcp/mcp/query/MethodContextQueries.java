@@ -134,7 +134,12 @@ public final class MethodContextQueries {
             ObjectNode result) {
         var placed =
                 MethodLines.candidates(
-                        db, cls, name, descriptor, text, JavaSyntaxRanges.typeBodies(text));
+                        db,
+                        cls,
+                        name,
+                        descriptor,
+                        JavaSyntaxRanges.parse(text),
+                        JavaSyntaxRanges.typeBodies(text));
         if (placed.size() != 1)
             return result.put(
                     "status",

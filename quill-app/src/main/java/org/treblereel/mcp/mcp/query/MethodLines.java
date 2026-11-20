@@ -5,7 +5,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +19,7 @@ import org.treblereel.mcp.core.SourceFileHashes;
 import org.treblereel.mcp.db.ReadQueryContext;
 import org.treblereel.mcp.diagnostics.QuillLog;
 import org.treblereel.mcp.mcp.semantic.JavaSyntaxRanges;
+import org.treblereel.mcp.mcp.semantic.JavaSyntaxRanges.Parsed;
 import org.treblereel.mcp.mcp.semantic.JavaSyntaxRanges.Range;
 import org.treblereel.mcp.mcp.semantic.JavaSyntaxRanges.TypeBody;
 import org.treblereel.mcp.model.ClassMemberRecord;
@@ -27,9 +30,10 @@ import org.treblereel.mcp.model.ClassRecord;
  * window or a whole file. On Apollo, Codex read about 670 Java lines per session, mostly through
  * wide windows, because no output said where a method was.
  *
- * <p>Created per tool call or packet: each file is read and checked against the index hash once. A
- * range is given only for a fresh .java file under the project root with exactly one placed
- * declaration; anything else gives none, because a wrong range is worse than no range.
+ * <p>Created per tool call or packet: each file is read, hash-checked and tokenized once. A range
+ * is given only for a method the class itself declares, in a fresh .java file under the project
+ * root, with exactly one placed declaration; anything else gives none, because a wrong range is
+ * worse than no range. Failures give no range and never fail the tool call.
  */
 public final class MethodLines {
     static final int FILE_LIMIT = 64;
@@ -37,14 +41,23 @@ public final class MethodLines {
 
     public record Enclosing(String name, String descriptor, String lines) {}
 
-    private record Source(String relative, String text, List<TypeBody> bodies) {}
+    private record Source(String relative, Parsed parsed, List<TypeBody> bodies) {}
+
+    private record Key(int classId, String name, String descriptor) {}
 
     private final ReadQueryContext db;
     private final Map<String, Optional<Source>> sources = new HashMap<>();
     private final Map<Integer, List<ClassMemberRecord>> members = new HashMap<>();
+    private final Map<String, Optional<ClassRecord>> classes = new HashMap<>();
+    private final Map<Key, Optional<Range>> ranges = new HashMap<>();
+    private final Map<Integer, List<Placed>> placedMembers = new HashMap<>();
     private Path root;
     private JsonNode hashes;
     private boolean metadataRead;
+    private int loaded;
+    private int parses;
+
+    private record Placed(ClassMemberRecord member, Range range) {}
 
     public MethodLines(ReadQueryContext db) {
         this.db = db;
@@ -54,62 +67,34 @@ public final class MethodLines {
         return range.startLine() + "-" + range.endLine();
     }
 
+    /** Files tokenized so far; one per distinct source file. */
+    int parses() {
+        return parses;
+    }
+
     public Optional<Range> range(String className, String method, String descriptor) {
-        if (className == null) return Optional.empty();
-        try {
-            return db.symbols
-                    .findClassByName(className)
-                    .flatMap(cls -> range(cls, method, descriptor));
-        } catch (Exception unavailable) {
-            QuillLog.swallowed(unavailable);
-            return Optional.empty();
-        }
+        ClassRecord cls = classNamed(className);
+        return cls == null ? Optional.empty() : range(cls, method, descriptor);
     }
 
     /** {@code descriptor == null}: the name must belong to one source declaration. */
     public Optional<Range> range(ClassRecord cls, String method, String descriptor) {
         if (cls == null || method == null || !named(method)) return Optional.empty();
-        Source source = source(cls);
-        if (source == null) return Optional.empty();
         String jvmName = isConstructor(cls, method) ? "<init>" : method;
-        List<String> descriptors = new ArrayList<>();
-        if (descriptor != null) descriptors.add(descriptor);
-        else {
-            Set<Integer> arities = new LinkedHashSet<>();
-            for (ClassMemberRecord member : members(cls)) {
-                if (!jvmName.equals(jvmName(cls, member)) || member.descriptor() == null) continue;
-                descriptors.add(member.descriptor());
-                arities.add(Type.getArgumentTypes(member.descriptor()).length);
-            }
-            if (arities.size() != 1) return Optional.empty();
-        }
-        Range placed = null;
-        for (String each : descriptors) {
-            List<Range> found = candidates(db, cls, jvmName, each, source.text(), source.bodies());
-            if (found.size() != 1 || placed != null && !placed.equals(found.getFirst()))
-                return Optional.empty();
-            placed = found.getFirst();
-        }
-        return Optional.ofNullable(placed);
+        return ranges.computeIfAbsent(
+                new Key(cls.id(), jvmName, descriptor),
+                key -> safely(() -> place(cls, jvmName, descriptor)));
     }
 
     /** The class's own methods whose range holds at least one of the lines, in source order. */
     public List<Enclosing> enclosing(ClassRecord cls, Collection<Integer> lines) {
-        if (cls == null || lines == null || lines.isEmpty() || source(cls) == null)
-            return List.of();
-        record Placed(ClassMemberRecord member, Range range) {}
-        List<Placed> placed = new ArrayList<>();
-        Set<Range> seen = new java.util.HashSet<>();
-        for (ClassMemberRecord member : members(cls)) {
-            if (!"METHOD".equals(member.kind()) && !"CONSTRUCTOR".equals(member.kind())) continue;
-            String name = jvmName(cls, member);
-            Optional<Range> range = range(cls, name, member.descriptor());
-            if (range.isEmpty() || !seen.add(range.get())) continue;
-            if (lines.stream().anyMatch(range.get()::contains))
-                placed.add(new Placed(member, range.get()));
-        }
-        placed.sort(java.util.Comparator.comparingInt(p -> p.range().startLine()));
+        if (cls == null || lines == null || lines.isEmpty()) return List.of();
+        List<Placed> placed =
+                placedMembers.computeIfAbsent(
+                        cls.id(),
+                        id -> safely(() -> Optional.of(placeMembers(cls))).orElse(List.of()));
         return placed.stream()
+                .filter(p -> lines.stream().anyMatch(p.range()::contains))
                 .map(
                         p ->
                                 new Enclosing(
@@ -124,20 +109,14 @@ public final class MethodLines {
      * "" without a range; for packet lines, which name methods as text.
      */
     public String suffix(String className, String method, String descriptor, String localPath) {
-        if (className == null) return "";
-        try {
-            var cls = db.symbols.findClassByName(className).orElse(null);
-            if (cls == null) return "";
-            var range = range(cls, method, descriptor);
-            String path = sourcePath(cls);
-            if (range.isEmpty() || path == null) return "";
-            return path.equals(localPath)
-                    ? " lines " + text(range.get())
-                    : " " + path + ":" + text(range.get());
-        } catch (Exception unavailable) {
-            QuillLog.swallowed(unavailable);
-            return "";
-        }
+        ClassRecord cls = classNamed(className);
+        if (cls == null) return "";
+        Optional<Range> range = range(cls, method, descriptor);
+        String path = sourcePath(cls);
+        if (range.isEmpty() || path == null) return "";
+        return path.equals(localPath)
+                ? " lines " + text(range.get())
+                : " " + path + ":" + text(range.get());
     }
 
     /** The project-relative path of the class's fresh source file, or null. */
@@ -148,19 +127,32 @@ public final class MethodLines {
 
     /**
      * Declarations of the method in the class's own body (nested types excluded when the body is
-     * found), kept only if they hold every bytecode line of the method.
+     * found), kept only if they hold every bytecode line of the method. {@code descriptor} is the
+     * indexed member's, whose parameters are the source ones.
      */
     static List<Range> candidates(
             ReadQueryContext db,
             ClassRecord cls,
             String name,
             String descriptor,
-            String text,
+            Parsed parsed,
+            List<TypeBody> bodies) {
+        return candidates(db, cls, name, descriptor, descriptor, parsed, bodies);
+    }
+
+    /** {@code callDescriptor}: the bytecode descriptor a call names, if it differs. */
+    private static List<Range> candidates(
+            ReadQueryContext db,
+            ClassRecord cls,
+            String name,
+            String descriptor,
+            String callDescriptor,
+            Parsed parsed,
             List<TypeBody> bodies) {
         String simple = simpleName(cls.className());
-        List<Range> ranges =
+        List<Range> found =
                 JavaSyntaxRanges.declarations(
-                        text,
+                        parsed,
                         "<init>".equals(name) ? simple : name,
                         Type.getArgumentTypes(descriptor).length);
         Range own = ownBody(cls.className(), bodies);
@@ -170,14 +162,18 @@ public final class MethodLines {
                             .map(TypeBody::body)
                             .filter(body -> inside(body, own) && !body.equals(own))
                             .toList();
-            ranges =
-                    ranges.stream()
+            found =
+                    found.stream()
                             .filter(range -> inside(range, own))
                             .filter(range -> nested.stream().noneMatch(body -> inside(range, body)))
                             .toList();
+        } else if ("<init>".equals(name) && cls.className().contains("$")) {
+            return List.of(); // a local or anonymous class's constructor: its body is not found
         }
-        List<Integer> lines = bytecodeLines(db, cls.id(), name, descriptor);
-        return ranges.stream().filter(range -> lines.stream().allMatch(range::contains)).toList();
+        Set<Integer> lines = new LinkedHashSet<>(bytecodeLines(db, cls.id(), name, descriptor));
+        if (!callDescriptor.equals(descriptor))
+            lines.addAll(bytecodeLines(db, cls.id(), name, callDescriptor));
+        return found.stream().filter(range -> lines.stream().allMatch(range::contains)).toList();
     }
 
     /** Lines of the method's own calls and field accesses; empty for a method without code. */
@@ -193,6 +189,81 @@ public final class MethodLines {
             }
         }
         return lines;
+    }
+
+    private Optional<Range> place(ClassRecord cls, String jvmName, String descriptor) {
+        Source source = source(cls);
+        if (source == null) return Optional.empty();
+        List<String> declared = new ArrayList<>();
+        for (ClassMemberRecord member : members(cls)) {
+            if (!"METHOD".equals(member.kind()) && !"CONSTRUCTOR".equals(member.kind())) continue;
+            if (jvmName.equals(jvmName(member)) && member.descriptor() != null)
+                declared.add(member.descriptor());
+        }
+        List<String> matched;
+        if (descriptor == null) matched = declared;
+        else if (declared.contains(descriptor)) matched = List.of(descriptor);
+        else {
+            // A call names an enum or inner class constructor with its synthetic leading
+            // parameters, which the indexed member leaves out; a method the class does not
+            // declare (an inherited callee) matches nothing and is placed nowhere in this file.
+            String stripped =
+                    "<init>".equals(jvmName) ? withoutSyntheticPrefix(cls, descriptor) : null;
+            matched =
+                    stripped != null && declared.contains(stripped) ? List.of(stripped) : List.of();
+        }
+        Set<Integer> arities = new LinkedHashSet<>();
+        matched.forEach(each -> arities.add(Type.getArgumentTypes(each).length));
+        if (matched.isEmpty() || arities.size() != 1) return Optional.empty();
+        Range placed = null;
+        for (String each : matched) {
+            List<Range> found =
+                    candidates(
+                            db,
+                            cls,
+                            jvmName,
+                            each,
+                            descriptor == null ? each : descriptor,
+                            source.parsed(),
+                            source.bodies());
+            if (found.size() != 1 || placed != null && !placed.equals(found.getFirst()))
+                return Optional.empty();
+            placed = found.getFirst();
+        }
+        return Optional.ofNullable(placed);
+    }
+
+    /** The descriptor without an enum's (String, int) or an inner class's outer-instance prefix. */
+    private static String withoutSyntheticPrefix(ClassRecord cls, String descriptor) {
+        Type[] arguments = Type.getArgumentTypes(descriptor);
+        int drop = 0;
+        if ("ENUM".equals(cls.kind())
+                && arguments.length >= 2
+                && arguments[0].getClassName().equals("java.lang.String")
+                && arguments[1].getSort() == Type.INT) drop = 2;
+        else if (cls.className().contains("$")
+                && arguments.length >= 1
+                && arguments[0]
+                        .getClassName()
+                        .equals(cls.className().substring(0, cls.className().lastIndexOf('$'))))
+            drop = 1;
+        if (drop == 0) return null;
+        Type[] rest = java.util.Arrays.copyOfRange(arguments, drop, arguments.length);
+        return Type.getMethodDescriptor(Type.getReturnType(descriptor), rest);
+    }
+
+    private List<Placed> placeMembers(ClassRecord cls) {
+        if (source(cls) == null) return List.of();
+        List<Placed> placed = new ArrayList<>();
+        Set<Range> seen = new HashSet<>();
+        for (ClassMemberRecord member : members(cls)) {
+            if (!"METHOD".equals(member.kind()) && !"CONSTRUCTOR".equals(member.kind())) continue;
+            Optional<Range> range = range(cls, jvmName(member), member.descriptor());
+            if (range.isPresent() && seen.add(range.get()))
+                placed.add(new Placed(member, range.get()));
+        }
+        placed.sort(Comparator.comparingInt(p -> p.range().startLine()));
+        return placed;
     }
 
     /** The braces of the class, found by walking its nesting chain; null if any step is unclear. */
@@ -243,13 +314,33 @@ public final class MethodLines {
         return "<init>".equals(method) || simpleName(cls.className()).equals(method);
     }
 
-    private static String jvmName(ClassRecord cls, ClassMemberRecord member) {
+    private static String jvmName(ClassMemberRecord member) {
         return "CONSTRUCTOR".equals(member.kind()) ? "<init>" : member.name();
     }
 
     private static String simpleName(String className) {
         return className.substring(
                 Math.max(className.lastIndexOf('.'), className.lastIndexOf('$')) + 1);
+    }
+
+    private interface Work<T> {
+        Optional<T> run() throws Exception;
+    }
+
+    private static <T> Optional<T> safely(Work<T> work) {
+        try {
+            return work.run();
+        } catch (Exception | LinkageError unavailable) {
+            QuillLog.swallowed(unavailable);
+            return Optional.empty();
+        }
+    }
+
+    private ClassRecord classNamed(String className) {
+        if (className == null) return null;
+        return classes.computeIfAbsent(
+                        className, name -> safely(() -> db.symbols.findClassByName(name)))
+                .orElse(null);
     }
 
     private List<ClassMemberRecord> members(ClassRecord cls) {
@@ -261,32 +352,31 @@ public final class MethodLines {
         if (file == null || !file.endsWith(".java")) return null;
         Optional<Source> cached = sources.get(file);
         if (cached != null) return cached.orElse(null);
-        if (sources.size() >= FILE_LIMIT) return null;
-        Source loaded = load(file);
-        sources.put(file, Optional.ofNullable(loaded));
-        return loaded;
+        // Only files actually read count toward the limit; failed lookups are cheap.
+        if (loaded >= FILE_LIMIT) return null;
+        Source source = safely(() -> Optional.ofNullable(load(file))).orElse(null);
+        sources.put(file, Optional.ofNullable(source));
+        return source;
     }
 
-    private Source load(String sourceFile) {
-        try {
-            if (!metadataRead) {
-                metadataRead = true;
-                var metadata = db.index.getMetadata();
-                if (metadata.containsKey("project_root"))
-                    root = Path.of(metadata.get("project_root")).toRealPath();
-                hashes = Json.MAPPER.readTree(metadata.getOrDefault("java_source_hashes", "{}"));
-            }
-            if (root == null) return null;
-            Path file = root.resolve(sourceFile).toRealPath();
-            if (!file.startsWith(root) || Files.size(file) > SIZE_LIMIT) return null;
-            String relative = root.relativize(file).toString().replace('\\', '/');
-            String expected = hashes.path(relative).asText();
-            if (expected.isBlank() || !expected.equals(SourceFileHashes.hash(file))) return null;
-            String text = Files.readString(file);
-            return new Source(relative, text, JavaSyntaxRanges.typeBodies(text));
-        } catch (Exception unavailable) {
-            QuillLog.swallowed(unavailable);
-            return null;
+    private Source load(String sourceFile) throws Exception {
+        if (!metadataRead) {
+            metadataRead = true;
+            var metadata = db.index.getMetadata();
+            if (metadata.containsKey("project_root"))
+                root = Path.of(metadata.get("project_root")).toRealPath();
+            hashes = Json.MAPPER.readTree(metadata.getOrDefault("java_source_hashes", "{}"));
         }
+        if (root == null) return null;
+        Path file = root.resolve(sourceFile).toRealPath();
+        if (!file.startsWith(root) || Files.size(file) > SIZE_LIMIT) return null;
+        String relative = root.relativize(file).toString().replace('\\', '/');
+        String expected = hashes.path(relative).asText();
+        if (expected.isBlank() || !expected.equals(SourceFileHashes.hash(file))) return null;
+        loaded++;
+        String text = Files.readString(file);
+        Parsed parsed = JavaSyntaxRanges.parse(text);
+        parses++;
+        return new Source(relative, parsed, JavaSyntaxRanges.typeBodies(parsed));
     }
 }

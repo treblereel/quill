@@ -269,4 +269,72 @@ class MethodLinesTest {
         assertNull(declaredIn(db, "p.Fixture$In", "run", "()I"));
         assertNull(declaredIn(db, "p.Fixture", "run", "()I"));
     }
+
+    @Test
+    void aNestedClassRangeStartsAtItsAnnotation() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n @Deprecated\n static class In\n {\n int run(){return 2;}\n }\n}");
+        String lines =
+                TestReads.read(
+                        db,
+                        scope ->
+                                new MethodLines(scope)
+                                        .classRange(
+                                                IndexReader.findClassByName(db, "p.Fixture$In")
+                                                        .orElseThrow())
+                                        .map(MethodLines::text)
+                                        .orElse(null));
+        assertEquals("2-6", lines);
+    }
+
+    @Test
+    void aLambdaOutsideAnyMethodIsNotRedirected() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n Runnable r = () -> b();\n int b(){ return 1; }\n}");
+        assertNull(declaredIn(db, "p.Fixture", "lambda$new$0", "()V"));
+    }
+
+    @Test
+    void linesInTwoMethodsAreNotRedirected() throws Exception {
+        var db = JavaEvidenceFixture.index(root, CALLS);
+        var declared =
+                TestReads.read(
+                        db,
+                        scope ->
+                                new MethodLines(scope)
+                                        .declaredIn(
+                                                IndexReader.findClassByName(db, "p.Fixture")
+                                                        .orElseThrow(),
+                                                "lambda$x$0",
+                                                null,
+                                                List.of(2, 4))
+                                        .orElse(null));
+        assertNull(declared);
+    }
+
+    @Test
+    void anAnonymousClassInANestedClassIsDeclaredInTheNestedMethod() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n static class In {\n Runnable make(){\n return new Runnable() {\n public void run(){ b(); }\n };\n }\n void b(){}\n }\n}");
+        assertEquals(
+                new MethodLines.Declared("p.Fixture$In", "make", "3-7"),
+                declaredIn(db, "p.Fixture$In$1", "run", "()V"));
+    }
+
+    @Test
+    void aLambdaInAConstructorIsDeclaredInTheConstructor() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n Fixture(){\n Runnable r = () -> b();\n r.run();\n }\n void b(){}\n}");
+        assertEquals(
+                new MethodLines.Declared("p.Fixture", "Fixture", "2-5"),
+                declaredIn(db, "p.Fixture", "lambda$new$0", "()V"));
+    }
 }

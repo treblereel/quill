@@ -201,8 +201,15 @@ public final class UsageToolQueries {
                             .ifPresent(range -> node.put("class_lines", MethodLines.text(range)));
                 appendEnclosingMethods(
                         node, null, ranges.enclosing(usage.caller(), usage.evidenceLines()));
-            } else
-                appendEnclosingMethods(node, named, ranges.enclosing(named, usage.evidenceLines()));
+            } else {
+                // Outside any named method (a field initializer or static block) the anonymous
+                // class's own method is the best place to read.
+                var outer = ranges.enclosing(named, usage.evidenceLines());
+                if (!outer.isEmpty()) appendEnclosingMethods(node, named, outer);
+                else
+                    appendEnclosingMethods(
+                            node, null, ranges.enclosing(usage.caller(), usage.evidenceLines()));
+            }
             appendOccurrences(node, occurrences.get(usage.caller().id()));
             naiveTokens += usage.caller().sourceTokens();
         }

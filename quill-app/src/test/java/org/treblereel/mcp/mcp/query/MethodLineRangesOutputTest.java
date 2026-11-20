@@ -185,4 +185,22 @@ class MethodLineRangesOutputTest {
                 "start", lambda.path("enclosing_method").path("name").asText(), lambda.toString());
         assertEquals("3-6", lambda.path("enclosing_method").path("lines").asText());
     }
+
+    @Test
+    void anAnonymousCallerOutsideAnyMethodKeepsItsOwnMethodRange() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        Map.of(
+                                "src/main/java/p/Fixture.java",
+                                CALLS,
+                                "src/main/java/p/User.java",
+                                "package p; class User {\n static Fixture f = new Fixture();\n static final Runnable R = new Runnable() {\n public void run() {\n f.b();\n }\n };\n}"));
+        JsonNode row = row(db, "p.User$1");
+        JsonNode enclosing = row.path("enclosing_methods");
+        assertEquals(1, enclosing.size(), row.toString());
+        assertEquals("run", enclosing.path(0).path("name").asText(), row.toString());
+        assertEquals("4-6", enclosing.path(0).path("lines").asText());
+        assertFalse(enclosing.path(0).has("class"), row.toString());
+    }
 }

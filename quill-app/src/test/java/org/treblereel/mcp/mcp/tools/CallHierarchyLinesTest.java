@@ -1,0 +1,68 @@
+package org.treblereel.mcp.mcp.tools;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.jdbi.v3.core.Jdbi;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.treblereel.mcp.mcp.JavaEvidenceFixture;
+import org.treblereel.mcp.mcp.TestReads;
+import org.treblereel.mcp.mcp.query.CallHierarchyQueries;
+
+/** Method line ranges on get_call_hierarchy output, after the tool's compaction. */
+class CallHierarchyLinesTest {
+    @TempDir Path root;
+
+    private static final String CALLS =
+            "package p; class Fixture {\n int a(){return b();}\n int b(){\n return 1;\n }\n}";
+
+    private JsonNode outbound(Jdbi db, String method) throws Exception {
+        String text =
+                TestReads.read(
+                                db,
+                                reader ->
+                                        CallHierarchyCompaction.compactAnswer(
+                                                new CallHierarchyQueries()
+                                                        .getCallHierarchy(
+                                                                reader,
+                                                                "p.Fixture",
+                                                                method,
+                                                                null,
+                                                                "outbound",
+                                                                false,
+                                                                1,
+                                                                "all",
+                                                                20,
+                                                                0)))
+                        .toString();
+        return new ObjectMapper().readTree(text);
+    }
+
+    @Test
+    void callHierarchyTargetLocationHasTheMethodRange() throws Exception {
+        var db = JavaEvidenceFixture.index(root, CALLS);
+        JsonNode answer = outbound(db, "a");
+        JsonNode location = answer.path("location");
+        assertEquals(2, location.path("line").asInt(), answer.toString());
+        assertEquals(2, location.path("end_line").asInt());
+        assertEquals("java_syntax", location.path("basis").asText());
+
+        Files.writeString(root.resolve("src/main/java/p/Fixture.java"), CALLS + "\n// edited\n");
+        JsonNode stale = outbound(db, "a").path("location");
+        assertTrue(stale.path("line").isNull(), stale.toString());
+        assertEquals("unknown", stale.path("basis").asText());
+    }
+
+    @Test
+    void callHierarchyEndpointsKeepLinesAfterCompaction() throws Exception {
+        var db = JavaEvidenceFixture.index(root, CALLS);
+        JsonNode answer = outbound(db, "a");
+        JsonNode edge = answer.path("calls").path(0);
+        assertEquals("3-5", edge.path("callee").path("lines").asText(), answer.toString());
+        assertEquals("2-2", edge.path("caller").path("lines").asText(), answer.toString());
+    }
+}

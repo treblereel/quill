@@ -217,7 +217,6 @@ public final class CallHierarchyQueries {
         List<TraversalEdge> page = page(filtered, offset, limit);
 
         ObjectNode root = JSON.createObjectNode();
-        MethodLines ranges = new MethodLines(reader);
         root.put("target", cls.className());
         if (normalizedMethod == null) root.putNull("method");
         else root.put("method", normalizedMethod);
@@ -230,16 +229,6 @@ public final class CallHierarchyQueries {
             root.put("descriptor", descriptor);
             root.put("member_kind", selected.kind().toLowerCase(Locale.ROOT));
             SymbolContract.appendMember(root, cls, selected, kotlinDeclarations);
-            if (root.get("location") instanceof ObjectNode location)
-                ranges.range(
-                                cls,
-                                "CONSTRUCTOR".equals(selected.kind()) ? "<init>" : selected.name(),
-                                descriptor)
-                        .ifPresent(
-                                range ->
-                                        location.put("line", range.startLine())
-                                                .put("end_line", range.endLine())
-                                                .put("basis", "java_syntax"));
             if (kotlinDeclaration != null) {
                 root.put("kotlin_name", kotlinDeclaration.name());
                 if (kotlinDeclaration.isSuspend()) root.put("suspend", true);
@@ -262,7 +251,6 @@ public final class CallHierarchyQueries {
                 var caller = callers.addObject();
                 var call = usage.call();
                 appendEndpoint(
-                        ranges,
                         caller.putObject("caller"),
                         call.fromClass(),
                         call.fromMethod(),
@@ -342,7 +330,6 @@ public final class CallHierarchyQueries {
             MethodCallView call = traversed.call();
             ObjectNode edge = edges.addObject();
             appendEndpoint(
-                    ranges,
                     edge.putObject("caller"),
                     call.fromClass(),
                     call.fromMethod(),
@@ -352,7 +339,6 @@ public final class CallHierarchyQueries {
                     call.fromOrigin(),
                     call.fromModule());
             appendEndpoint(
-                    ranges,
                     edge.putObject("callee"),
                     call.toClass(),
                     call.toMethod(),
@@ -614,7 +600,6 @@ public final class CallHierarchyQueries {
     }
 
     private static void appendEndpoint(
-            MethodLines ranges,
             ObjectNode node,
             String className,
             String method,
@@ -629,9 +614,6 @@ public final class CallHierarchyQueries {
         node.put("method", method);
         node.put("descriptor", descriptor);
         node.put("source", sourceLine > 0 ? source + ":" + sourceLine : source);
-        // No "lines" per edge: on Apollo they grew output more than they saved in reads
-        // (ranges-20261120); a lambda or anonymous endpoint still names its enclosing method.
-        ranges.appendDeclaredIn(node, className, method, descriptor, List.of());
         node.put("origin", origin);
         if (module == null) node.putNull("module");
         else node.put("module", module);

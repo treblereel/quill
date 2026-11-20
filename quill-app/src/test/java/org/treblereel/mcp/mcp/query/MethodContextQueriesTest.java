@@ -250,4 +250,20 @@ class MethodContextQueriesTest {
         assertEquals(-1, MethodContextQueries.offset(text, 4, 1));
         assertEquals(-1, MethodContextQueries.offset(text, 2, 999));
     }
+
+    @Test
+    void aLambdaCallIsNotADeclaration() throws Exception {
+        // In `() -> other();` the ">" of "->" passed for a generic return type, so the call was a
+        // second candidate and a method without indexed bytecode lines got no source.
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture {\n void start(){ Runnable r = () -> other(); r.run(); }\n void other(){ System.out.println(); }\n}");
+        var cls = org.treblereel.mcp.db.IndexReader.findClassByName(db, "p.Fixture").orElseThrow();
+        assertEquals(
+                "void other(){ System.out.println(); }",
+                TestReads.read(db, scope -> new MethodContextQueries().get(scope, cls, "other"))
+                        .path("source")
+                        .asText());
+    }
 }

@@ -29,25 +29,6 @@ import org.treblereel.mcp.model.DependencyRecord;
 /** Queries that explain where and how an indexed class is used. */
 public final class UsageToolQueries {
 
-    /**
-     * The caller's methods that hold the evidence lines, with their ranges, so an agent can read
-     * those methods instead of opening the whole file. A descriptor only tells overloads apart.
-     */
-    private static void appendEnclosingMethods(
-            ObjectNode node, String owner, List<MethodLines.Enclosing> enclosing) {
-        if (enclosing.isEmpty()) return;
-        Map<String, Integer> names = new LinkedHashMap<>();
-        enclosing.forEach(method -> names.merge(method.name(), 1, Integer::sum));
-        ArrayNode values = node.putArray("enclosing_methods");
-        for (var method : enclosing) {
-            ObjectNode value = values.addObject();
-            if (owner != null) value.put("class", owner);
-            value.put("name", method.name());
-            if (names.get(method.name()) > 1) value.put("descriptor", method.descriptor());
-            value.put("lines", method.lines());
-        }
-    }
-
     private static final ObjectMapper JSON = Json.MAPPER;
     private static final Set<String> USAGE_KINDS =
             Set.of(
@@ -155,7 +136,6 @@ public final class UsageToolQueries {
 
         ArrayNode values = root.putArray("usages");
         int naiveTokens = targetClass.sourceTokens();
-        MethodLines ranges = new MethodLines(reader);
         for (Usage usage : page) {
             ObjectNode node = values.addObject();
             node.put("class", usage.caller().className());
@@ -192,24 +172,6 @@ public final class UsageToolQueries {
             // Apollo AQ-043 (Codex): evidence_file always restated the row's source file.
             if (!usage.evidenceLines().isEmpty())
                 node.set("evidence_lines", JSON.valueToTree(usage.evidenceLines()));
-            // An anonymous or local caller class is written inside a named method of its outer
-            // class; a nested one sits in its outer file at class_lines.
-            String named = MethodLines.namedOwner(usage.caller().className());
-            if (named.equals(usage.caller().className())) {
-                if (named.contains("$"))
-                    ranges.classRange(usage.caller())
-                            .ifPresent(range -> node.put("class_lines", MethodLines.text(range)));
-                appendEnclosingMethods(
-                        node, null, ranges.enclosing(usage.caller(), usage.evidenceLines()));
-            } else {
-                // Outside any named method (a field initializer or static block) the anonymous
-                // class's own method is the best place to read.
-                var outer = ranges.enclosing(named, usage.evidenceLines());
-                if (!outer.isEmpty()) appendEnclosingMethods(node, named, outer);
-                else
-                    appendEnclosingMethods(
-                            node, null, ranges.enclosing(usage.caller(), usage.evidenceLines()));
-            }
             appendOccurrences(node, occurrences.get(usage.caller().id()));
             naiveTokens += usage.caller().sourceTokens();
         }

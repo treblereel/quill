@@ -21,7 +21,7 @@ public final class ProjectConfiguration {
     private static final String QUILL_CLAUDE_MD =
             """
             <!-- quill:managed:start -->
-            <!-- quill:instructions:v11 -->
+            <!-- quill:instructions:v10 -->
             ## Quill — Codebase Intelligence (MCP)
 
             Prefer Quill over broad search for project-wide questions: implementations, annotations,
@@ -42,14 +42,13 @@ public final class ProjectConfiguration {
     private static final String QUILL_AGENTS_MD_TEMPLATE =
             """
             <!-- quill:managed:start -->
-            <!-- quill:instructions:v11 -->
+            <!-- quill:instructions:v10 -->
             ## Quill MCP
 
             Prefer Quill over broad search for symbols, usages, hierarchies, DI, endpoints, affected
             tests, build problems, history and change risk. Use `rg` and source reads only for what
             the Quill facts you already have do not state, such as exact literals and method bodies,
-            and to verify evidence Quill reports as stale, partial or unknown. Read a `lines`
-            range `a-b` with `sed -n 'a,bp'`, not the whole file.
+            and to verify evidence Quill reports as stale, partial or unknown.
 
             Query the relevant tool directly. Make independent queries in one script turn
             (`tools.mcp__quill__*` calls awaited together). Search the catalog by exact

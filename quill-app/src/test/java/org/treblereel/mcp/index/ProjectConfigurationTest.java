@@ -120,9 +120,8 @@ class ProjectConfigurationTest {
         // place Codex
         // reads them: it defers MCP schemas and spent 206 of 547 V41 script cells filtering
         // ALL_TOOLS.
-        // 4100: the v11 sentence on reading a `lines` range took it past 4000.
         assertTrue(
-                installed.length() < 4100,
+                installed.length() < 4000,
                 "Instructions load into every session: " + installed.length());
         assertEquals(
                 ProjectConfiguration.InstructionsState.CURRENT,
@@ -156,7 +155,7 @@ class ProjectConfigurationTest {
                 ProjectConfiguration.InstructionsState.CURRENT,
                 ProjectConfiguration.inspectAgentsMd(root));
         assertTrue(refreshed.contains("# User instructions"));
-        assertTrue(refreshed.contains("<!-- quill:instructions:v11 -->"));
+        assertTrue(refreshed.contains("<!-- quill:instructions:v10 -->"));
         assertTrue(refreshed.contains("`list_beans({class_name?"), refreshed);
         assertFalse(refreshed.contains("Old guidance."));
     }
@@ -173,9 +172,6 @@ class ProjectConfigurationTest {
         assertFalse(text.contains("known files"), text);
         assertTrue(
                 text.contains("only for what the Quill facts you already have do not state"), text);
-        // A/B ranges-20261120: Codex used 12 of 1845 offered method ranges and kept reading
-        // 240-line windows.
-        assertTrue(text.contains("Read a `lines` range `a-b` with `sed -n 'a,bp'`"), text);
     }
 
     @Test
@@ -205,7 +201,7 @@ class ProjectConfigurationTest {
                 ProjectConfiguration.inspectClaudeMd(root));
         assertTrue(refreshed.startsWith("# User head\n"));
         assertTrue(refreshed.endsWith("# User tail\n"));
-        assertTrue(refreshed.contains("<!-- quill:instructions:v11 -->"));
+        assertTrue(refreshed.contains("<!-- quill:instructions:v10 -->"));
         assertFalse(refreshed.contains("<!-- quill:instructions:v6 -->"));
     }
 

@@ -31,28 +31,7 @@ public final class JavaSyntaxRanges {
      * class.
      */
     public static List<Range> declarations(String text, String name, int arity) {
-        return declarations(parse(text), name, arity);
-    }
-
-    /** A file tokenized once, for callers that look up several declarations in it. */
-    public static final class Parsed {
-        private final String text;
-        private final List<Token> tokens;
-
-        private Parsed(String text) {
-            this.text = text;
-            this.tokens = tokens(text);
-        }
-    }
-
-    public static Parsed parse(String text) {
-        return new Parsed(text);
-    }
-
-    /** {@link #declarations(String, String, int)} over an already tokenized file. */
-    public static List<Range> declarations(Parsed parsed, String name, int arity) {
-        String text = parsed.text;
-        List<Token> tokens = parsed.tokens;
+        List<Token> tokens = tokens(text);
         List<Range> found = new ArrayList<>();
         for (int i = 1; i + 1 < tokens.size(); i++) {
             if (!tokens.get(i).text().equals(name) || !tokens.get(i + 1).text().equals("("))
@@ -99,22 +78,14 @@ public final class JavaSyntaxRanges {
         return found;
     }
 
-    /**
-     * A named class, interface, enum, record or annotation type: its braces, and its whole
-     * declaration from the first modifier or annotation.
-     */
-    public record TypeBody(String name, Range body, Range declaration) {}
+    /** A named class, interface, enum, record or annotation type and its braces. */
+    public record TypeBody(String name, Range body) {}
 
     private static final Set<String> TYPE_KEYWORDS = Set.of("class", "interface", "enum", "record");
 
     /** Every named type declaration in the file, outer types before the types they contain. */
     public static List<TypeBody> typeBodies(String text) {
-        return typeBodies(parse(text));
-    }
-
-    public static List<TypeBody> typeBodies(Parsed parsed) {
-        String text = parsed.text;
-        List<Token> tokens = parsed.tokens;
+        List<Token> tokens = tokens(text);
         List<TypeBody> found = new ArrayList<>();
         for (int i = 0; i + 1 < tokens.size(); i++) {
             if (!TYPE_KEYWORDS.contains(tokens.get(i).text())) continue;
@@ -135,12 +106,9 @@ public final class JavaSyntaxRanges {
             int close = matching(tokens, open, "{", "}");
             if (close < 0) continue;
             int start = tokens.get(open).start(), end = tokens.get(close).end();
-            int header = tokens.get(headerStart(tokens, i)).start();
             found.add(
                     new TypeBody(
-                            name,
-                            new Range(start, end, line(text, start), line(text, end - 1)),
-                            new Range(header, end, line(text, header), line(text, end - 1))));
+                            name, new Range(start, end, line(text, start), line(text, end - 1))));
         }
         return found;
     }

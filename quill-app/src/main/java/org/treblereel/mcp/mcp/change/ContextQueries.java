@@ -37,7 +37,6 @@ public final class ContextQueries {
                     "superclass",
                     "interfaces",
                     "source",
-                    "lines",
                     "origin",
                     "lifecycle",
                     "module",

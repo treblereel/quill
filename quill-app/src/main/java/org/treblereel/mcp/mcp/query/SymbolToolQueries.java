@@ -73,10 +73,6 @@ public final class SymbolToolQueries {
                 (cls.sourceLine() > 0
                         ? cls.sourceFile() + ":" + cls.sourceLine()
                         : cls.sourceFile()));
-        // A nested class sits inside its outer class's file; the range saves reading all of it.
-        MethodLines ranges = new MethodLines(reader);
-        if (cls.className().contains("$"))
-            ranges.classRange(cls).ifPresent(range -> root.put("lines", MethodLines.text(range)));
         root.put("origin", cls.origin());
         root.put("lifecycle", cls.lifecycle());
         root.put("source_tokens", cls.sourceTokens());

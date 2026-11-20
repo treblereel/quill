@@ -40,15 +40,10 @@ class MethodLineRangesOutputTest {
     }
 
     @Test
-    void membersCarryMethodLineRanges() throws Exception {
+    void membersCarryNoLineRanges() throws Exception {
+        // A/B ranges-20261120: ranges on every member grew Quill output 15% and Codex used 12 of
+        // 1845; members list no ranges.
         var db = JavaEvidenceFixture.index(root, CALLS);
-        JsonNode members = members(db);
-        assertEquals("4-6", member(members, "b").path("lines").asText(), members.toString());
-        assertEquals("3-3", member(members, "a").path("lines").asText());
-        assertEquals("2-2", member(members, "Fixture").path("lines").asText());
-        assertFalse(member(members, "field").has("lines"));
-
-        Files.writeString(root.resolve("src/main/java/p/Fixture.java"), CALLS + "\n// edited\n");
         for (JsonNode member : members(db)) assertFalse(member.has("lines"), member.toString());
     }
 

@@ -629,8 +629,8 @@ public final class CallHierarchyQueries {
         node.put("method", method);
         node.put("descriptor", descriptor);
         node.put("source", sourceLine > 0 ? source + ":" + sourceLine : source);
-        ranges.range(className, method, descriptor)
-                .ifPresent(range -> node.put("lines", MethodLines.text(range)));
+        // No "lines" per edge: on Apollo they grew output more than they saved in reads
+        // (ranges-20261120); a lambda or anonymous endpoint still names its enclosing method.
         ranges.appendDeclaredIn(node, className, method, descriptor, List.of());
         node.put("origin", origin);
         if (module == null) node.putNull("module");

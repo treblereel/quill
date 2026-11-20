@@ -168,10 +168,6 @@ public final class SymbolToolQueries {
             if ("FIELD".equals(member.kind())) node.put("type", member.typeName());
             else node.put("signature", member.signature());
             node.put("descriptor", member.descriptor());
-            // Without a range, recorded agents read a 240-line window or the whole file.
-            if (!"FIELD".equals(member.kind()))
-                ranges.range(cls, member.name(), member.descriptor())
-                        .ifPresent(range -> node.put("lines", MethodLines.text(range)));
             if (member.modifiers() != null && !member.modifiers().isBlank())
                 node.put("modifiers", member.modifiers());
             if (!member.annotations().isEmpty())

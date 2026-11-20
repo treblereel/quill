@@ -58,12 +58,13 @@ class CallHierarchyLinesTest {
     }
 
     @Test
-    void callHierarchyEndpointsKeepLinesAfterCompaction() throws Exception {
+    void callHierarchyEdgeEndpointsCarryNoLineRanges() throws Exception {
+        // Ranges on every edge endpoint cost more output than the reads they saved.
         var db = JavaEvidenceFixture.index(root, CALLS);
         JsonNode answer = outbound(db, "a");
         JsonNode edge = answer.path("calls").path(0);
-        assertEquals("3-5", edge.path("callee").path("lines").asText(), answer.toString());
-        assertEquals("2-2", edge.path("caller").path("lines").asText(), answer.toString());
+        assertFalse(edge.path("callee").has("lines"), answer.toString());
+        assertFalse(edge.path("caller").has("lines"), answer.toString());
     }
 
     @Test

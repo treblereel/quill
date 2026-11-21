@@ -171,6 +171,50 @@ class SessionCaptureTest {
                 warnings);
     }
 
+    /** A getter that fails the way a native image without reflection metadata does. */
+    public static final class Unserializable {
+        public String getValue() {
+            throw new LinkageError("missing reflection registration");
+        }
+    }
+
+    @Test
+    void serializationErrorDisablesCaptureWithoutFailingTheRequest() {
+        PrintStream original = System.err;
+        var err = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(err, true, StandardCharsets.UTF_8));
+        try {
+            SessionCapture.configure(true, tempDir);
+            assertDoesNotThrow(() -> SessionCapture.incoming(
+                    new McpSchema.JSONRPCRequest("2.0", "tools/call", 1, new Unserializable())));
+            assertDoesNotThrow(() -> SessionCapture.outgoing(
+                    new McpSchema.JSONRPCResponse("2.0", 1, new Unserializable(), null)));
+        } finally {
+            System.setErr(original);
+        }
+        assertFalse(SessionCapture.enabled());
+        assertTrue(err.toString(StandardCharsets.UTF_8).contains("missing reflection registration"));
+    }
+
+    @Test
+    void envelopeMatchesTheWireShape() throws Exception {
+        var request = new McpSchema.JSONRPCRequest("2.0", "tools/call", "a-1",
+                Map.of("name", "get_overview"));
+        assertEquals(JSON.readTree(
+                "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"id\":\"a-1\","
+                        + "\"params\":{\"name\":\"get_overview\"}}"),
+                SessionCapture.envelope(request));
+        var failed = new McpSchema.JSONRPCResponse("2.0", 3, null,
+                new McpSchema.JSONRPCResponse.JSONRPCError(-32602, "bad", Map.of("field", "x")));
+        assertEquals(JSON.readTree(
+                "{\"jsonrpc\":\"2.0\",\"id\":3,"
+                        + "\"error\":{\"code\":-32602,\"message\":\"bad\",\"data\":{\"field\":\"x\"}}}"),
+                SessionCapture.envelope(failed));
+        assertEquals(JSON.readTree("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"),
+                SessionCapture.envelope(new McpSchema.JSONRPCNotification(
+                        "2.0", "notifications/initialized", null)));
+    }
+
     private static List<JsonNode> lines(Path file) throws Exception {
         return Files.readAllLines(file).stream()
                 .map(

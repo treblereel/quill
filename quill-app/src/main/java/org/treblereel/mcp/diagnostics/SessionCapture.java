@@ -69,6 +69,10 @@ public final class SessionCapture {
     public static void incoming(McpSchema.JSONRPCMessage message) {
         Sink current = current();
         if (current == null) return;
+        guard(current, () -> recordIncoming(current, message));
+    }
+
+    private static void recordIncoming(Sink current, McpSchema.JSONRPCMessage message) {
         ObjectNode line = JSON.createObjectNode();
         line.put("direction", "in");
         switch (message) {
@@ -95,6 +99,10 @@ public final class SessionCapture {
     public static void outgoing(McpSchema.JSONRPCMessage message) {
         Sink current = current();
         if (current == null) return;
+        guard(current, () -> recordOutgoing(current, message));
+    }
+
+    private static void recordOutgoing(Sink current, McpSchema.JSONRPCMessage message) {
         ObjectNode line = JSON.createObjectNode();
         line.put("direction", "out");
         switch (message) {
@@ -129,6 +137,10 @@ public final class SessionCapture {
     public static void cancelled(Object rpcId) {
         Sink current = current();
         if (current == null || rpcId == null) return;
+        guard(current, () -> recordCancelled(current, rpcId));
+    }
+
+    private static void recordCancelled(Sink current, Object rpcId) {
         ObjectNode line = JSON.createObjectNode();
         line.put("direction", "in");
         line.put("kind", "cancelled");
@@ -136,6 +148,57 @@ public final class SessionCapture {
         Call call = current.pending.remove(key(rpcId));
         if (call != null) call.finish(line);
         current.write(line, null);
+    }
+
+    /**
+     * Capture is diagnostics only: whatever it throws, including a native-image
+     * MissingReflectionRegistrationError, turns capture off instead of failing the request.
+     */
+    private static void guard(Sink current, Runnable action) {
+        try {
+            action.run();
+        } catch (VirtualMachineError fatal) {
+            throw fatal;
+        } catch (Throwable error) {
+            warn(current.file, error);
+            disable(current);
+        }
+    }
+
+    /**
+     * The JSON-RPC envelope built from record accessors. Jackson bean serialization of the SDK's
+     * message records needs reflection metadata the native image only has for types the
+     * transport itself writes; requests and notifications are only ever read.
+     */
+    static ObjectNode envelope(McpSchema.JSONRPCMessage message) {
+        ObjectNode tree = JSON.createObjectNode();
+        tree.put("jsonrpc", message.jsonrpc());
+        switch (message) {
+            case McpSchema.JSONRPCRequest request -> {
+                tree.put("method", request.method());
+                if (request.id() != null) tree.set("id", JSON.valueToTree(request.id()));
+                if (request.params() != null) tree.set("params", JSON.valueToTree(request.params()));
+            }
+            case McpSchema.JSONRPCNotification notification -> {
+                tree.put("method", notification.method());
+                if (notification.params() != null) {
+                    tree.set("params", JSON.valueToTree(notification.params()));
+                }
+            }
+            case McpSchema.JSONRPCResponse response -> {
+                if (response.id() != null) tree.set("id", JSON.valueToTree(response.id()));
+                if (response.result() != null) tree.set("result", JSON.valueToTree(response.result()));
+                if (response.error() != null) {
+                    McpSchema.JSONRPCResponse.JSONRPCError error = response.error();
+                    ObjectNode node = tree.putObject("error");
+                    node.put("code", error.code());
+                    node.put("message", error.message());
+                    if (error.data() != null) node.set("data", JSON.valueToTree(error.data()));
+                }
+            }
+            default -> { }
+        }
+        return tree;
     }
 
     private static Sink current() {
@@ -242,14 +305,16 @@ public final class SessionCapture {
                     ordered.put("seq", ++seq);
                     ordered.setAll(line);
                     if (message != null) {
-                        JsonNode tree = JSON.valueToTree(message);
+                        JsonNode tree = envelope(message);
                         ordered.put("chars", JSON.writeValueAsString(tree).length());
                         ordered.set("message", tree);
                     }
                     writer.write(JSON.writeValueAsString(ordered));
                     writer.newLine();
                     writer.flush();
-                } catch (IOException | RuntimeException error) {
+                } catch (VirtualMachineError fatal) {
+                    throw fatal;
+                } catch (Throwable error) {
                     failure = error;
                 }
             }

@@ -254,17 +254,34 @@ public final class McpToolCatalog {
                                     // while keeping
                                     // the actual tool work parallel.
                                     .map(McpToolCatalog::withErrorText)
-                                    .map(
-                                            result -> {
-                                                UxTelemetry.record(
-                                                        method.getName(),
-                                                        routedTool(method, request.arguments()),
-                                                        (System.nanoTime() - started) / 1_000_000L,
-                                                        result,
-                                                        clientOf(exchange),
-                                                        modelOf(request.meta()));
-                                                return result;
-                                            })
+                                    .transformDeferredContextual(
+                                            (answer, reactor) ->
+                                                    answer.map(
+                                                            result -> {
+                                                                UxTelemetry.record(
+                                                                        method.getName(),
+                                                                        routedTool(
+                                                                                method,
+                                                                                request
+                                                                                        .arguments()),
+                                                                        (System.nanoTime()
+                                                                                        - started)
+                                                                                / 1_000_000L,
+                                                                        result,
+                                                                        // The modern protocol has
+                                                                        // no initialize; its
+                                                                        // client comes per request.
+                                                                        exchange != null
+                                                                                ? clientOf(exchange)
+                                                                                : reactor
+                                                                                        .<String>
+                                                                                                getOrDefault(
+                                                                                                        ModernMcpServer
+                                                                                                                .CLIENT,
+                                                                                                        null),
+                                                                        modelOf(request.meta()));
+                                                                return result;
+                                                            }))
                                     .publishOn(responseScheduler);
                         })
                 .build();

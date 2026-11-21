@@ -48,7 +48,7 @@ one session of each; every other session only did the handshake and tools/list.
 
 ### Protocol and lifecycle
 
-- [ ] Answer `server/discover` (MCP draft 2026-07-28). Every session opens with it, gets -32601 and
+- [x] Answer `server/discover` (MCP draft 2026-07-28). Every session opens with it, gets -32601 and
   falls back to initialize: an error per session in the capture and an extra round trip.
   Checked 2026-11-21, not done: -32601 is the answer the draft expects from a legacy (2025-11-25 or
   earlier) server; the client then falls back to initialize. The round trip costs 1-2 ms. A real
@@ -56,6 +56,13 @@ one session of each; every other session only did the handshake and tools/list.
   requests with per-request `_meta` (no initialize); listing only legacy versions is a case the draft
   leaves undefined. mcp-core 2.0.1 knows versions up to 2025-11-25 and has no discover. Revisit when
   the SDK supports 2026-07-28; until then, analysis scripts should treat the probe error as expected.
+  Done 2026-11-21 after mcp-core 2.2.0: the stdio server speaks both eras. StdioProtocolRouter sends
+  requests whose `_meta` names a protocol version to the SDK's modern McpServer (server/discover,
+  tools/list, tools/call; ModernMcpServer adapts the same tool handlers), the rest to the legacy
+  server; both write whole lines to stdout. Codex and other 2025-11-25 clients are unchanged.
+  Not done: tools/list and discover are sent with ttlMs 0; the catalog is fixed per process, so a
+  longer TTL could spare clients the re-list. Watch the first real Claude Code sessions in the
+  `--debug` capture before relying on it.
 - [x] Measure what a workspace server costs per launch: time to ready, memory, and index loading for
   33 projects. Claude Code launched it 47 times in a day, often 3-4 within seconds (parallel sessions
   or subagents), for 2 tool calls in total. If the cost is real, load project indexes on first use.

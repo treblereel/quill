@@ -110,9 +110,15 @@ one session of each; every other session only did the handshake and tools/list.
   follower, native: repeat change_session 0.32-0.36 s and 1.3-1.5 s (was 3.2-3.5 s); the leader
   path is covered by ProjectPreparationTest but not yet timed on caseflows. Not done: the
   `git status` CLI for the walk itself.
-- [ ] After `wait_for_refresh` (INDEX_REFRESH_PENDING, stale module) the agent never called again.
+- [x] After `wait_for_refresh` (INDEX_REFRESH_PENDING, stale module) the agent never called again.
   Give the directive what an agent can act on: an expected wait (`retry_after_ms`), or wait briefly
   server-side for the refresh before answering.
+  Done (directive only): the capture shows the refresh was waiting for a running Maven build
+  (project_warnings reason build_running, compacted to same_as). RefreshWait fills the
+  wait_for_refresh action with waiting_for, stage, elapsed_ms and retry_after_ms (10 s for a running
+  build, with its pid and age and "do not start another build"; the issue's own retry otherwise;
+  5 s with no readiness issue). Single-project answers only; workspace fan-out answers do not get it
+  yet. No server-side wait: a build can outlast the request timeout.
 
 ### Capture coverage
 

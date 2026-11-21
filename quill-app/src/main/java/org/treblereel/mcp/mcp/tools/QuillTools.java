@@ -2016,6 +2016,8 @@ public final class QuillTools {
 
     private static ObjectNode appendProjectWarnings(
             ObjectNode root, List<ProjectRegistry.ProjectIssue> issues) {
+        // Before the warnings are compacted: the directive takes what it waits for from them.
+        org.treblereel.mcp.mcp.support.RefreshWait.describe(root, issues);
         if (!issues.isEmpty())
             ProjectAvailabilityResponses.append(root, "project_warnings", issues);
         return root;

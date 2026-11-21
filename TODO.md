@@ -31,10 +31,12 @@ one session of each; every other session only did the handshake and tools/list.
   Done: QuillTools.appendProjectResults collapses answers with `total: 0` into
   `projects_without_matches` {count, examples (5), has_more}; with no result anywhere one empty
   answer stays whole. ProjectFanOutTest.
-- [ ] Collapse `uninitialized` notices by reason: 314 lines (1324 more omitted) of "Worktree ...:
+- [x] Collapse `uninitialized` notices by reason: 314 lines (1324 more omitted) of "Worktree ...:
   linked checkout of ...; skipped". Give a count per reason, the repositories affected and up to 3
   examples; the full list belongs in get_overview/doctor, not in every query. Linked worktrees grow
   with agent use, so this noise grows on its own.
+  Done: past 5 notices, fan-out answers carry `uninitialized_summary` (reason, count, up to 10
+  repositories, 3 examples) and point to `quill workspace status` for the full list.
 - [ ] Apply the same three rules to every tool that fans out over workspace projects
   (find_workspace_usages, get_workspace_dependencies, resolve_workspace_entity, ...), with one shared
   composer rather than per-tool fixes.

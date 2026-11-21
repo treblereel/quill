@@ -1936,15 +1936,12 @@ public final class QuillTools {
         ObjectNode root = JSON.createObjectNode();
         appendProjectResults(root, batch.results());
         if (!errors.isEmpty()) {
-            ArrayNode uninitialized = root.putArray("uninitialized");
             Set<String> issueMessages =
                     resolution.issues().stream()
                             .map(ProjectRegistry.ProjectIssue::legacyMessage)
                             .collect(java.util.stream.Collectors.toSet());
-            errors.stream()
-                    .filter(error -> !issueMessages.contains(error))
-                    .forEach(uninitialized::add);
-            if (uninitialized.isEmpty()) root.remove("uninitialized");
+            WorkspaceNotices.append(
+                    root, errors.stream().filter(error -> !issueMessages.contains(error)).toList());
         }
         if (!resolution.issues().isEmpty()) {
             Set<String> queryable =

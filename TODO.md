@@ -9,6 +9,55 @@
 - [ ] После завершения интеграции измерить эффективность всего набора на независимых эталонах; платные прогоны ожидают отдельной команды пользователя.
 - [ ] Проверить доставку hook-контекста установленными CLI в сырых модельных запросах; сейчас проверены локальные stdin/stdout, конфигурация и жизненный цикл cache.
 
+## Real-use findings from the --debug captures (caseflows, casehub workspace; 2026-11-21)
+
+Source: `caseflows/.quill/debug` (project server, 27 sessions) and `casehub/.quill/debug`
+(workspace server over 33 projects, 47 sessions), Claude Code 2.1.319-2.1.330. Tools were called in
+one session of each; every other session only did the handshake and tools/list.
+
+### Workspace answers lose the result
+
+- [ ] The response budget must cut diagnostics before data. A workspace `search_classes` for
+  `*StepKeywords*` came back at the 64 KB cap (248 KB before), and `_response_budget.omitted_items`
+  shows the matches themselves were dropped (`projects[].data.classes: 4`) while notices stayed. Rule:
+  results first, then counts, then notices; never omit a match while any notice remains. Test: a
+  workspace fixture whose notices alone exceed the budget still returns every match.
+- [ ] Collapse projects without matches: 32 of 33 project entries were empty (`classes: []`, ~890
+  chars each). Report `projects_without_matches: N` with up to 5 names; full entries only for
+  projects with results or errors.
+- [ ] Collapse `uninitialized` notices by reason: 314 lines (1324 more omitted) of "Worktree ...:
+  linked checkout of ...; skipped". Give a count per reason, the repositories affected and up to 3
+  examples; the full list belongs in get_overview/doctor, not in every query. Linked worktrees grow
+  with agent use, so this noise grows on its own.
+- [ ] Apply the same three rules to every tool that fans out over workspace projects
+  (find_workspace_usages, get_workspace_dependencies, resolve_workspace_entity, ...), with one shared
+  composer rather than per-tool fixes.
+
+### Protocol and lifecycle
+
+- [ ] Answer `server/discover` (MCP draft 2026-07-28). Every session opens with it, gets -32601 and
+  falls back to initialize: an error per session in the capture and an extra round trip.
+- [ ] Measure what a workspace server costs per launch: time to ready, memory, and index loading for
+  33 projects. Claude Code launched it 47 times in a day, often 3-4 within seconds (parallel sessions
+  or subagents), for 2 tool calls in total. If the cost is real, load project indexes on first use.
+
+### change_session in use
+
+- [ ] change_session took 3.9 s and 5.1 s per call. Profile it and set a target for repeat calls.
+- [ ] After `wait_for_refresh` (INDEX_REFRESH_PENDING, stale module) the agent never called again.
+  Give the directive what an agent can act on: an expected wait (`retry_after_ms`), or wait briefly
+  server-side for the refresh before answering.
+
+### Capture coverage
+
+- [ ] Record session end and duration in the capture (shutdown, exit, or EOF), and why a session
+  ended with no request at all (7 empty session files across both projects).
+- [ ] Record prefetch hook deliveries in the same capture (status, packet size, facts), so real-use
+  analysis can tell whether agents got packets; today `.quill/prefetch` keeps only
+  `{"_index_id":""}`.
+- [ ] Explain the low use (1 of 22 and 1 of 45 sessions called a tool) once the captures above exist:
+  packets delivered and answered from, or Quill skipped. Decide changes only on that evidence.
+
 ## Spring profile resolution (tried and reverted 2026-11-20)
 
 - [ ] Revisit deciding which Spring bean candidate is active under given profiles. The attempt

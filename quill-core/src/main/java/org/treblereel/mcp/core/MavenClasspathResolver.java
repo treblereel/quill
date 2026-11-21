@@ -10,6 +10,7 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -173,8 +174,7 @@ final class MavenClasspathResolver {
 
     private static void writeSyntheticReactor(Path root, List<SyntheticModule> modules,
             List<EffectiveProject> projects) throws IOException {
-        Set<Repository> repositories = new LinkedHashSet<>();
-        for (EffectiveProject project : projects) repositories.addAll(project.repositories());
+        Collection<Repository> repositories = mergeRepositories(projects);
 
         StringBuilder parent = new StringBuilder(pomHeader())
                 .append("  <groupId>org.treblereel.quill.internal</groupId>\n")
@@ -252,8 +252,34 @@ final class MavenClasspathResolver {
         xml.append("    </dependency>\n");
     }
 
+    /**
+     * Maven rejects a POM that declares one repository id twice. Modules of one build can
+     * declare the same id with different release/snapshot policies (for example the super-POM
+     * {@code central} next to a redeclared one), so repositories merge by id: the first URL
+     * wins and a policy stays enabled when any declaration enables it.
+     */
+    static Collection<Repository> mergeRepositories(List<EffectiveProject> projects) {
+        Map<String, Repository> byId = new LinkedHashMap<>();
+        for (EffectiveProject project : projects) {
+            for (Repository repository : project.repositories()) {
+                byId.merge(repository.id(), repository, (first, next) -> new Repository(
+                        first.id(), first.url().isBlank() ? next.url() : first.url(),
+                        mergeEnabled(first.releasesEnabled(), next.releasesEnabled()),
+                        mergeEnabled(first.snapshotsEnabled(), next.snapshotsEnabled())));
+            }
+        }
+        return byId.values();
+    }
+
+    /** Blank means Maven's default (enabled), so only "false" on both sides stays disabled. */
+    private static String mergeEnabled(String first, String next) {
+        if (first.equals("false") && next.equals("false")) return "false";
+        if (first.equals("true") || next.equals("true")) return "true";
+        return "";
+    }
+
     private static void appendRepositories(
-            StringBuilder xml, Set<Repository> repositories, String indent) {
+            StringBuilder xml, Collection<Repository> repositories, String indent) {
         if (repositories.isEmpty()) return;
         xml.append(indent).append("<repositories>\n");
         for (Repository repository : repositories) {
@@ -483,10 +509,10 @@ final class MavenClasspathResolver {
         }
     }
 
-    private record Repository(String id, String url, String releasesEnabled,
+    record Repository(String id, String url, String releasesEnabled,
             String snapshotsEnabled) {}
 
-    private record EffectiveProject(String groupId, String artifactId, String version,
+    record EffectiveProject(String groupId, String artifactId, String version,
             Path moduleDirectory, List<Dependency> dependencies,
             List<Repository> repositories, List<Dependency> managed) {}
 

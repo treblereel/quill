@@ -18,6 +18,7 @@ public final class ResponseBudget {
 
     /** About 16k tokens per response; QUILL_MCP_MAX_RESPONSE_BYTES overrides it. */
     static final int DEFAULT_MAX_BYTES = 64 * 1024;
+
     private static final ObjectMapper JSON = Json.MAPPER;
 
     private ResponseBudget() {}
@@ -44,7 +45,8 @@ public final class ResponseBudget {
         return bytes(json) <= maxBytes ? json : truncate(root, json, maxBytes, tool, arguments);
     }
 
-    private static String apply(String json, int maxBytes, String tool, Map<String, Object> arguments) {
+    private static String apply(
+            String json, int maxBytes, String tool, Map<String, Object> arguments) {
         if (json == null || bytes(json) <= maxBytes) return json;
         try {
             JsonNode parsed = JSON.readTree(json);
@@ -56,7 +58,11 @@ public final class ResponseBudget {
         }
     }
 
-    private static String truncate(ObjectNode root, String json, int maxBytes, String tool,
+    private static String truncate(
+            ObjectNode root,
+            String json,
+            int maxBytes,
+            String tool,
             Map<String, Object> arguments) {
         try {
             int originalBytes = bytes(json);
@@ -66,7 +72,9 @@ public final class ResponseBudget {
             budget.put("max_bytes", maxBytes);
             budget.put("original_bytes", originalBytes);
             if ("get_build_status".equals(tool)) {
-                budget.put("continuation", "Retry get_build_status with a smaller limit at the same offset; module and source_set are exact evidence filters.");
+                budget.put(
+                        "continuation",
+                        "Retry get_build_status with a smaller limit at the same offset; module and source_set are exact evidence filters.");
                 var retry = budget.putObject("retry_request");
                 retry.put("tool", tool);
                 ObjectNode args = JSON.valueToTree(arguments);
@@ -74,18 +82,30 @@ public final class ResponseBudget {
                 args.put("limit", Math.max(1, root.path("limit").asInt(10) / 2));
                 retry.set("arguments", args);
             } else {
-                budget.put("continuation", "Reduce limit/depth or add a project, module, class, or library filter.");
+                budget.put(
+                        "continuation",
+                        "Reduce limit/depth or add a project, module, class, or library filter.");
             }
 
             int contentBudget = Math.max(256, maxBytes - 512);
             while (bytes(root.toString()) > contentBudget) {
                 List<ArrayRef> arrays = new ArrayList<>();
                 collectArrays(root, "", arrays);
-                ArrayRef selected = arrays.stream()
-                        .filter(ref -> ref.array().size() > 0)
-                        .filter(ref -> !ref.path().equals("projects"))
-                        .max(Comparator.comparingInt(ResponseBudget::lastItemBytes))
-                        .orElse(null);
+                // Diagnostics go before any result: in the casehub workspace search_classes
+                // (2026-11-21) 314 skipped-worktree notices stayed while every match was dropped,
+                // because one match entry was larger than one notice.
+                List<ArrayRef> trimmable =
+                        arrays.stream()
+                                .filter(ref -> ref.array().size() > 0)
+                                .filter(ref -> !ref.path().equals("projects"))
+                                .toList();
+                List<ArrayRef> diagnostics =
+                        trimmable.stream().filter(ResponseBudget::diagnostic).toList();
+                ArrayRef selected =
+                        (diagnostics.isEmpty() ? trimmable : diagnostics)
+                                .stream()
+                                        .max(Comparator.comparingInt(ResponseBudget::lastItemBytes))
+                                        .orElse(null);
                 if (selected == null) break;
                 selected.array().remove(selected.array().size() - 1);
                 omitted.merge(selected.path(), 1, Integer::sum);
@@ -101,17 +121,39 @@ public final class ResponseBudget {
 
     private static void collectArrays(JsonNode node, String path, List<ArrayRef> result) {
         if (node instanceof ObjectNode object) {
-            object.properties().forEach(entry -> {
-                if (!entry.getKey().equals("_response_budget")) {
-                    collectArrays(entry.getValue(), child(path, entry.getKey()), result);
-                }
-            });
+            object.properties()
+                    .forEach(
+                            entry -> {
+                                if (!entry.getKey().equals("_response_budget")) {
+                                    collectArrays(
+                                            entry.getValue(), child(path, entry.getKey()), result);
+                                }
+                            });
         } else if (node instanceof ArrayNode array) {
             result.add(new ArrayRef(path, array));
             for (int i = 0; i < array.size(); i++) {
                 collectArrays(array.get(i), path + "[]", result);
             }
         }
+    }
+
+    /** Arrays that describe the answer (notices, warnings, caveats) rather than carry results. */
+    private static final java.util.Set<String> DIAGNOSTICS =
+            java.util.Set.of(
+                    "uninitialized",
+                    "project_warnings",
+                    "unavailable_projects",
+                    "limitations",
+                    "warnings",
+                    "notices",
+                    "notes",
+                    "skipped",
+                    "unsupported_rules",
+                    "applied_rules");
+
+    private static boolean diagnostic(ArrayRef ref) {
+        String path = ref.path().replace("[]", "");
+        return DIAGNOSTICS.contains(path.substring(path.lastIndexOf('.') + 1));
     }
 
     private static int lastItemBytes(ArrayRef ref) {

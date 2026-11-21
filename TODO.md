@@ -17,11 +17,14 @@ one session of each; every other session only did the handshake and tools/list.
 
 ### Workspace answers lose the result
 
-- [ ] The response budget must cut diagnostics before data. A workspace `search_classes` for
+- [x] The response budget must cut diagnostics before data. A workspace `search_classes` for
   `*StepKeywords*` came back at the 64 KB cap (248 KB before), and `_response_budget.omitted_items`
   shows the matches themselves were dropped (`projects[].data.classes: 4`) while notices stayed. Rule:
   results first, then counts, then notices; never omit a match while any notice remains. Test: a
   workspace fixture whose notices alone exceed the budget still returns every match.
+  Done: ResponseBudget trims arrays named as diagnostics (uninitialized, project_warnings,
+  unavailable_projects, limitations, warnings, notices, notes, skipped, *_rules) before any other;
+  ResponseBudgetTest.diagnosticsAreTrimmedBeforeAnyResult.
 - [ ] Collapse projects without matches: 32 of 33 project entries were empty (`classes: []`, ~890
   chars each). Report `projects_without_matches: N` with up to 5 names; full entries only for
   projects with results or errors.

@@ -28,11 +28,21 @@
   },
   {
     "name": "org.treblereel.mcp.model.ResolutionReason",
-    "methods": [{"name": "values", "parameterTypes": []}]
+    "methods": [
+      {
+        "name": "values",
+        "parameterTypes": []
+      }
+    ]
   },
   {
     "name": "org.treblereel.mcp.model.ResolutionRule",
-    "methods": [{"name": "values", "parameterTypes": []}]
+    "methods": [
+      {
+        "name": "values",
+        "parameterTypes": []
+      }
+    ]
   },
   {
     "name": "org.treblereel.mcp.model.ExternalBeanRecord",
@@ -62,7 +72,12 @@
   },
   {
     "name": "org.eclipse.jgit.submodule.SubmoduleWalk$IgnoreSubmoduleMode",
-    "methods": [{"name": "values", "parameterTypes": []}]
+    "methods": [
+      {
+        "name": "values",
+        "parameterTypes": []
+      }
+    ]
   },
   {
     "name": "org.eclipse.jgit.dircache.DirCache$DirCacheVersion",
@@ -352,24 +367,63 @@
           "io.modelcontextprotocol.spec.McpSchema$ClientCapabilities$Sampling",
           "io.modelcontextprotocol.spec.McpSchema$ClientCapabilities$Elicitation"
         ]
+      },
+      {
+        "name": "<init>",
+        "parameterTypes": [
+          "java.util.Map",
+          "io.modelcontextprotocol.spec.McpSchema$ClientCapabilities$RootCapabilities",
+          "io.modelcontextprotocol.spec.McpSchema$ClientCapabilities$Sampling",
+          "io.modelcontextprotocol.spec.McpSchema$ClientCapabilities$Elicitation",
+          "java.util.Map"
+        ]
       }
     ]
   },
   {
     "name": "io.modelcontextprotocol.spec.McpSchema$ClientCapabilities$Elicitation",
-    "allDeclaredConstructors": true
+    "allDeclaredConstructors": true,
+    "methods": [
+      {
+        "name": "<init>",
+        "parameterTypes": [
+          "io.modelcontextprotocol.spec.McpSchema$ClientCapabilities$Elicitation$Form",
+          "io.modelcontextprotocol.spec.McpSchema$ClientCapabilities$Elicitation$Url"
+        ]
+      }
+    ]
   },
   {
     "name": "io.modelcontextprotocol.spec.McpSchema$ClientCapabilities$Elicitation$Form",
-    "allDeclaredConstructors": true
+    "allDeclaredConstructors": true,
+    "methods": [
+      {
+        "name": "<init>",
+        "parameterTypes": []
+      }
+    ]
   },
   {
     "name": "io.modelcontextprotocol.spec.McpSchema$ClientCapabilities$Elicitation$Url",
-    "allDeclaredConstructors": true
+    "allDeclaredConstructors": true,
+    "methods": [
+      {
+        "name": "<init>",
+        "parameterTypes": []
+      }
+    ]
   },
   {
     "name": "io.modelcontextprotocol.spec.McpSchema$ClientCapabilities$RootCapabilities",
-    "allDeclaredConstructors": true
+    "allDeclaredConstructors": true,
+    "methods": [
+      {
+        "name": "<init>",
+        "parameterTypes": [
+          "java.lang.Boolean"
+        ]
+      }
+    ]
   },
   {
     "name": "io.modelcontextprotocol.spec.McpSchema$ClientCapabilities$Sampling",
@@ -591,6 +645,10 @@
       {
         "name": "tools",
         "parameterTypes": []
+      },
+      {
+        "name": "extensions",
+        "parameterTypes": []
       }
     ]
   },
@@ -679,7 +737,33 @@
   {
     "name": "io.modelcontextprotocol.spec.McpSchema$ToolAnnotations",
     "allDeclaredConstructors": true,
-    "allDeclaredMethods": true
+    "allDeclaredMethods": true,
+    "methods": [
+      {
+        "name": "destructiveHint",
+        "parameterTypes": []
+      },
+      {
+        "name": "idempotentHint",
+        "parameterTypes": []
+      },
+      {
+        "name": "openWorldHint",
+        "parameterTypes": []
+      },
+      {
+        "name": "readOnlyHint",
+        "parameterTypes": []
+      },
+      {
+        "name": "returnDirect",
+        "parameterTypes": []
+      },
+      {
+        "name": "title",
+        "parameterTypes": []
+      }
+    ]
   },
   {
     "name": "[Lio.modelcontextprotocol.spec.McpSchema$Tool;"

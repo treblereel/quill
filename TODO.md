@@ -50,6 +50,12 @@ one session of each; every other session only did the handshake and tools/list.
 
 - [ ] Answer `server/discover` (MCP draft 2026-07-28). Every session opens with it, gets -32601 and
   falls back to initialize: an error per session in the capture and an extra round trip.
+  Checked 2026-11-21, not done: -32601 is the answer the draft expects from a legacy (2025-11-25 or
+  earlier) server; the client then falls back to initialize. The round trip costs 1-2 ms. A real
+  answer must list `supportedVersions`, and listing 2026-07-28 obliges Quill to serve stateless
+  requests with per-request `_meta` (no initialize); listing only legacy versions is a case the draft
+  leaves undefined. mcp-core 2.0.1 knows versions up to 2025-11-25 and has no discover. Revisit when
+  the SDK supports 2026-07-28; until then, analysis scripts should treat the probe error as expected.
 - [ ] Measure what a workspace server costs per launch: time to ready, memory, and index loading for
   33 projects. Claude Code launched it 47 times in a day, often 3-4 within seconds (parallel sessions
   or subagents), for 2 tool calls in total. If the cost is real, load project indexes on first use.

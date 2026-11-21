@@ -56,9 +56,30 @@ one session of each; every other session only did the handshake and tools/list.
   requests with per-request `_meta` (no initialize); listing only legacy versions is a case the draft
   leaves undefined. mcp-core 2.0.1 knows versions up to 2025-11-25 and has no discover. Revisit when
   the SDK supports 2026-07-28; until then, analysis scripts should treat the probe error as expected.
-- [ ] Measure what a workspace server costs per launch: time to ready, memory, and index loading for
+- [x] Measure what a workspace server costs per launch: time to ready, memory, and index loading for
   33 projects. Claude Code launched it 47 times in a day, often 3-4 within seconds (parallel sessions
   or subagents), for 2 tool calls in total. If the cost is real, load project indexes on first use.
+  Measured 2026-11-21 (native from 90e91956, stdio probe: initialize, tools/list, search_classes x2):
+  - Launch is cheap: initialize answers in 0.1-0.4 s, tools/list right after; 90 MB at that point.
+  - A workspace server (casehub, 33 projects) grows to 250 MB within 3 s idle, peaks at 1.1 GB on
+    the first fan-out and settles near 650 MB.
+  - The first call is the cost: with another server already leading the project, the new one is a
+    follower and its first query waited on preparation until the 30 s request timeout (casehub
+    workspace, and caseflows as a single project; caseflows builds were running at the time). A
+    leader with no build running answered the first call in 2.6 s (joker), repeats in 0.1 s.
+  - Each first call after a refresh_pending result runs the tool twice (two traces per rpc_id).
+  Lazy index loading would not fix this: the wait is preparation, not loading. Follow-ups below.
+- [ ] Idle servers burn CPU. Eleven dev servers were running at once (old sessions never exit): the
+  caseflows leader at 65-98% CPU for 3 h (2.7 GB, 5.7 GB peak) while builds ran, and six casehub
+  workspace servers at 20-40% CPU each with no tool calls (about 650 MB each). Profile an idle
+  workspace server (the native image has no symbols; use a JVM run) and find the polling cost per
+  project; a follower polls controls every 100 ms per project.
+- [ ] A follower's first query should not wait for the leader: serve the last published generation
+  at once and mark it stale, or answer refresh_pending within a second, instead of hitting the 30 s
+  request timeout.
+- [ ] Orphaned `.db.<uuid>.tmp` files and journals from interrupted refreshes are never removed:
+  3.9 GB in caseflows/.quill, dating from October. Clean them up at startup when no other server
+  holds the leader lock.
 
 ### change_session in use
 

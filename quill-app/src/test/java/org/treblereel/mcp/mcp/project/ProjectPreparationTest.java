@@ -686,6 +686,85 @@ class ProjectPreparationTest {
         }
     }
 
+    /**
+     * caseflows (2026-11-21): every query walked the worktree again (1.5-3 s with JGit), although
+     * the leader's watcher reports every change. Its snapshot now serves until something changes.
+     */
+    @Test
+    void aLeaderReusesItsWorktreeSnapshotUntilSomethingChanges() throws Exception {
+        fixture();
+        var cache = org.treblereel.mcp.core.WorktreeSnapshotCache.shared();
+        try (var registry = registry()) {
+            registry.prewarm();
+            available(registry);
+            assertTrue(registry.leads(root));
+            // Past the 500 ms cache lifetime, the same snapshot answers: no walk per query.
+            stableBeyondTtl(cache);
+
+            Files.writeString(root.resolve("README.md"), "A change the watcher reports");
+            await(
+                    () -> {
+                        var snapshot = cache.get(root);
+                        return snapshot.changes().stream()
+                                        .anyMatch(
+                                                change -> change.projectPath().equals("README.md"))
+                                ? snapshot
+                                : null;
+                    });
+            var after = stableBeyondTtl(cache);
+            assertTrue(
+                    after.changes().stream()
+                            .anyMatch(change -> change.projectPath().equals("README.md")),
+                    after.toString());
+        }
+    }
+
+    @Test
+    void aFollowerLearnsOfWorktreeEditsFromTheLeader() throws Exception {
+        fixture();
+        var leader = registry();
+        try (var follower = registry()) {
+            leader.prewarm();
+            available(leader);
+            follower.prewarm();
+            available(follower);
+            assertFalse(follower.leads(root));
+
+            // Not an index input: only the worktree state changes, which the follower cannot see.
+            Files.writeString(root.resolve("README.md"), "An edit the follower must learn of");
+            await(
+                    () ->
+                            follower.resolve().projects().stream()
+                                    .filter(
+                                            project ->
+                                                    project.observations()
+                                                            .worktree()
+                                                            .path("changes")
+                                                            .valueStream()
+                                                            .anyMatch(
+                                                                    change ->
+                                                                            change.path("path")
+                                                                                    .asText()
+                                                                                    .equals(
+                                                                                            "README.md")))
+                                    .findFirst()
+                                    .orElse(null));
+        } finally {
+            leader.close();
+        }
+    }
+
+    private org.treblereel.mcp.core.WorktreeInspector.Snapshot stableBeyondTtl(
+            org.treblereel.mcp.core.WorktreeSnapshotCache cache) throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        while (System.nanoTime() < deadline) {
+            var before = cache.get(root);
+            Thread.sleep(700);
+            if (before == cache.get(root)) return before;
+        }
+        throw new AssertionError("Every read after the cache lifetime walked the worktree again");
+    }
+
     @Test
     void aFollowerServesTheLeadersPreparationsAndTakesOverWhenItStops() throws Exception {
         fixture();

@@ -90,7 +90,7 @@ one session of each; every other session only did the handshake and tools/list.
 
 ### change_session in use
 
-- [ ] change_session took 3.9 s and 5.1 s per call. Profile it and set a target for repeat calls.
+- [x] change_session took 3.9 s and 5.1 s per call. Profile it and set a target for repeat calls.
   Profiled 2026-11-21. On joker it takes 50-90 ms; on caseflows 3.2-3.5 s per call in the native
   image (1.5 s on the JVM), repeats included. A wall-clock profile (thread dumps every 100 ms) put
   20 of 27 samples in WorktreeSnapshotCache.refresh -> WorktreeInspector.inspect, the JGit status
@@ -101,6 +101,15 @@ one session of each; every other session only did the handshake and tools/list.
   Target: a repeat change_session on caseflows under 0.5 s in the native image when nothing changed.
   Options: reuse the snapshot preparation took for this request instead of walking again; and/or
   take worktree status from `git status --porcelain -z` when git is on PATH.
+  Done (snapshot reuse only): queries take the worktree snapshot through the cache instead of a
+  forced walk. A leader whose watcher is up pins the snapshot its preparation took and unpins on
+  every reported change; it announces each change in `.quill/leader-vN.worktree` once per tick,
+  and a follower that finds a live, trusted announcement pins too and re-walks in the background
+  when it moves. A leader of an older build writes no announcement, so its followers keep walking
+  (once per 500 ms cache lifetime, no longer twice per request). Measured on caseflows as such a
+  follower, native: repeat change_session 0.32-0.36 s and 1.3-1.5 s (was 3.2-3.5 s); the leader
+  path is covered by ProjectPreparationTest but not yet timed on caseflows. Not done: the
+  `git status` CLI for the walk itself.
 - [ ] After `wait_for_refresh` (INDEX_REFRESH_PENDING, stale module) the agent never called again.
   Give the directive what an agent can act on: an expected wait (`retry_after_ms`), or wait briefly
   server-side for the refresh before answering.

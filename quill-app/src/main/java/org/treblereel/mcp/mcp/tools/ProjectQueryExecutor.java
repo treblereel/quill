@@ -125,7 +125,9 @@ final class ProjectQueryExecutor {
                 QUERY_SLOTS.acquire();
                 admitted = true;
             }
-            org.treblereel.mcp.core.WorktreeSnapshotCache.shared().refresh(project.root());
+            // The snapshot preparation took serves while its watcher or leader reports no change;
+            // otherwise this walks once per cache lifetime instead of on every query.
+            org.treblereel.mcp.core.WorktreeSnapshotCache.shared().get(project.root());
             ObjectNode response =
                     withGraph
                             ? project.readWithGraph(context -> query.apply(project, context))

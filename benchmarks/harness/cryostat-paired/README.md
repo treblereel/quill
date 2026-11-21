@@ -16,6 +16,13 @@ Then, from the new run directory, `python3.14 run.py prepare`, `preflight`,
 `python3.14 base/test-runner.py`. `start` is the paid step, and `continue` runs only the
 never-started part of a stopped schedule.
 
+`prepare` restores the shared fixture, runs `quill init`, then builds once offline with the Maven
+extension (`./mvnw -B -o test-compile`), runs `quill update`, warms the MCP server and requires a
+`quill doctor` without warnings before it snapshots `ready-target/` and `ready-index/`. The
+extension records the test classpath and javac settings only on a build that runs after it is
+installed; runs prepared before 2026-11-21 skipped that build, so their test index was partial
+and every impacted-tests answer reported itself incomplete.
+
 `template/run.py` overrides functions of `template/base_run.py`, which is copied to
 `<run>/base/run.py`. The disposable fixture and client binaries are expected under
 `/tmp/quill-cryostat-full-paired-v7`, and `mitmdump` under `~/.cache/quill`.

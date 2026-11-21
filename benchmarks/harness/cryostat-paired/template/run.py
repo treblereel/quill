@@ -93,6 +93,28 @@ def prepare():
     env['MAVEN_ARGS']='--settings /tmp/quill-cryostat-full-paired-v7/build-settings/settings.xml --toolchains /tmp/quill-cryostat-full-paired-v7/build-settings/toolchains.xml'
     with (O/'init.log').open('w') as log:
         subprocess.run([str(NATIVE),'init','--project',str(ROOT)],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+    # The restored target/ was compiled before the build extension existed in this fixture, and the
+    # extension records the test classpath and javac settings only on a build that runs after it is
+    # installed. Without this build the test index stays partial ("missing runtime classpaths: .")
+    # and every impacted-tests answer reports itself incomplete. Same steps as Apollo's fixture.
+    env['MAVEN_CONFIG']=env['MAVEN_ARGS']  # mvnw reads MAVEN_CONFIG, not MAVEN_ARGS
+    for name, command, cwd in [('build-with-extension', ['./mvnw','-B','-o','test-compile'], ROOT),
+                               ('update', [str(NATIVE),'update','--project',str(ROOT)], None)]:
+        with (O/f'{name}.log').open('w') as log:
+            subprocess.run(command,cwd=cwd,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+    # Build events are consumed only by the MCP server, not by `quill update`.
+    sys.path.insert(0, str(REPO/'benchmarks/harness/apollo-paired'))
+    from mcp_warm import warm
+    os.environ['JAVA_HOME']=env['JAVA_HOME']
+    warm(str(NATIVE), str(ROOT), 600)
+    doctor = subprocess.run([str(NATIVE),'doctor','--project',str(ROOT)],env=env,capture_output=True,text=True).stdout
+    (O/'doctor.log').write_text(doctor)
+    problems = [l for l in doctor.splitlines() if l.startswith(('[WARN]','[FAIL]'))]
+    assert not problems, 'Quill index not ready:\n' + '\n'.join(problems)
+    for name in ['quill-classpath.txt','quill-test-classpath.txt','quill-java-main.properties','quill-java-test.properties']:
+        assert (ROOT/'target'/name).is_file(), f'Build extension did not write target/{name}'
+    for path in (ROOT/'.quill/prefetch').glob('*') if (ROOT/'.quill/prefetch').exists() else []:
+        if path.is_file(): path.unlink()
     ref = load(BASE/'protocol.json')
     assert all(sha(ROOT/n)==h for n,h in ref['source_files'].items())
     configs={n:(ROOT/n).read_text() for n in [*r.CONFIG,'.gitignore'] if (ROOT/n).is_file()}

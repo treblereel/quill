@@ -1933,30 +1933,8 @@ public final class QuillTools {
                     : errorResponse("Project '" + result.project() + "': " + result.error());
         }
 
-        List<ProjectQueryExecutor.QueryResult> projectResults = batch.results();
-
-        List<ProjectQueryExecutor.QueryResult> hits = new ArrayList<>();
-        List<ProjectQueryExecutor.QueryResult> misses = new ArrayList<>();
-        for (ProjectQueryExecutor.QueryResult result : projectResults) {
-            if (result.error() != null || isNotFoundError(result.json())) misses.add(result);
-            else hits.add(result);
-        }
-        if (hits.isEmpty() && !misses.isEmpty()) hits = misses;
-
         ObjectNode root = JSON.createObjectNode();
-        ArrayNode results = root.putArray("projects");
-        for (ProjectQueryExecutor.QueryResult result : hits) {
-            ObjectNode wrapper = results.addObject().put("project", result.project());
-            try {
-                if (result.error() != null) wrapper.put("error", result.error());
-                else wrapper.set("data", result.json());
-            } catch (Exception error) {
-                wrapper.put("error", error.getMessage());
-            }
-        }
-        if (!misses.isEmpty() && !hits.isEmpty() && hits != misses) {
-            root.put("skipped_projects", misses.size());
-        }
+        appendProjectResults(root, batch.results());
         if (!errors.isEmpty()) {
             ArrayNode uninitialized = root.putArray("uninitialized");
             Set<String> issueMessages =
@@ -1985,6 +1963,58 @@ public final class QuillTools {
             ProjectAvailabilityResponses.append(root, unavailable);
         }
         return root;
+    }
+
+    private static final int EMPTY_PROJECT_EXAMPLES = 5;
+
+    /**
+     * Combines per-project answers: projects with results in full; failures and not-found answers
+     * counted in skipped_projects; answers with nothing found ({@code total: 0}) collapsed into
+     * projects_without_matches. casehub workspace search_classes (2026-11-21): 32 of 33 entries
+     * were empty, about 890 characters each. With no result anywhere one empty answer stays whole,
+     * as it may explain the empty result.
+     */
+    static void appendProjectResults(
+            ObjectNode root, List<ProjectQueryExecutor.QueryResult> projectResults) {
+        List<ProjectQueryExecutor.QueryResult> hits = new ArrayList<>();
+        List<ProjectQueryExecutor.QueryResult> empty = new ArrayList<>();
+        List<ProjectQueryExecutor.QueryResult> misses = new ArrayList<>();
+        for (ProjectQueryExecutor.QueryResult result : projectResults) {
+            if (result.error() != null || isNotFoundError(result.json())) misses.add(result);
+            else if (emptyResult(result.json())) empty.add(result);
+            else hits.add(result);
+        }
+        List<ProjectQueryExecutor.QueryResult> shown = hits;
+        if (shown.isEmpty() && !empty.isEmpty()) shown = List.of(empty.getFirst());
+        else if (shown.isEmpty()) shown = misses;
+
+        ArrayNode results = root.putArray("projects");
+        for (ProjectQueryExecutor.QueryResult result : shown) {
+            ObjectNode wrapper = results.addObject().put("project", result.project());
+            try {
+                if (result.error() != null) wrapper.put("error", result.error());
+                else wrapper.set("data", result.json());
+            } catch (Exception error) {
+                wrapper.put("error", error.getMessage());
+            }
+        }
+        if (!empty.isEmpty()) {
+            ObjectNode collapsed = root.putObject("projects_without_matches");
+            collapsed.put("count", empty.size());
+            ArrayNode examples = collapsed.putArray("examples");
+            empty.stream()
+                    .limit(EMPTY_PROJECT_EXAMPLES)
+                    .forEach(result -> examples.add(result.project()));
+            collapsed.put("has_more", empty.size() > EMPTY_PROJECT_EXAMPLES);
+        }
+        if (!misses.isEmpty() && shown != misses) root.put("skipped_projects", misses.size());
+    }
+
+    /** An answer that found nothing: a list tool's {@code total} of 0. */
+    private static boolean emptyResult(ObjectNode answer) {
+        return answer != null
+                && answer.path("total").isNumber()
+                && answer.path("total").asInt() == 0;
     }
 
     private static ObjectNode appendProjectWarnings(

@@ -25,9 +25,12 @@ one session of each; every other session only did the handshake and tools/list.
   Done: ResponseBudget trims arrays named as diagnostics (uninitialized, project_warnings,
   unavailable_projects, limitations, warnings, notices, notes, skipped, *_rules) before any other;
   ResponseBudgetTest.diagnosticsAreTrimmedBeforeAnyResult.
-- [ ] Collapse projects without matches: 32 of 33 project entries were empty (`classes: []`, ~890
+- [x] Collapse projects without matches: 32 of 33 project entries were empty (`classes: []`, ~890
   chars each). Report `projects_without_matches: N` with up to 5 names; full entries only for
   projects with results or errors.
+  Done: QuillTools.appendProjectResults collapses answers with `total: 0` into
+  `projects_without_matches` {count, examples (5), has_more}; with no result anywhere one empty
+  answer stays whole. ProjectFanOutTest.
 - [ ] Collapse `uninitialized` notices by reason: 314 lines (1324 more omitted) of "Worktree ...:
   linked checkout of ...; skipped". Give a count per reason, the repositories affected and up to 3
   examples; the full list belongs in get_overview/doctor, not in every query. Linked worktrees grow

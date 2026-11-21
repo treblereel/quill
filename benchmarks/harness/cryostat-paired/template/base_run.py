@@ -107,6 +107,19 @@ def isolated(entry,d):
    # Patches are captured above; each clone is about 100k files that nothing reads afterwards.
    shutil.rmtree(d/'build-env',ignore_errors=True)
   os.environ.clear();os.environ.update(old);active_arm=None
+ tool_runtime_check(d)
+
+# Client-side tool runtime failures leave a "completed" session whose agent could run nothing
+# (base-20261120: 120 of 132 Codex sessions, every call "timed out negotiating with the code-mode
+# host", answered from memory). Such a session measures the environment, not the agent, so it fails
+# here and, being neither a behaviour nor an external error, stops the run at the first one.
+TOOL_RUNTIME_FAILURES=['timed out negotiating with the code-mode host','code-mode host exited','failed to start code-mode host']
+def tool_runtime_check(d):
+ log=d/'stderr.log'
+ if not log.is_file():return
+ text=log.read_text(errors='replace')
+ hits=[x for x in TOOL_RUNTIME_FAILURES if x in text]
+ if hits:raise RuntimeError('Client tool runtime unavailable ('+'; '.join(hits)+'); environment failure, rerun after fixing it')
 
 
 def freeze():

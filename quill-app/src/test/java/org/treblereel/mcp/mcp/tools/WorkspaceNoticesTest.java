@@ -20,7 +20,11 @@ class WorkspaceNoticesTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private static JsonNode summary(ObjectNode root, String reason) {
-        for (JsonNode entry : root.path("uninitialized_summary"))
+        return summary(root, "uninitialized_summary", reason);
+    }
+
+    private static JsonNode summary(ObjectNode root, String key, String reason) {
+        for (JsonNode entry : root.path(key))
             if (reason.equals(entry.path("reason").asText())) return entry;
         throw new AssertionError(reason + " not in " + root);
     }
@@ -43,15 +47,40 @@ class WorkspaceNoticesTest {
         ObjectNode root = JSON.createObjectNode();
         WorkspaceNotices.append(root, notices);
 
-        assertFalse(root.has("uninitialized"), root.toString());
+        // A notice of no known reason may be a real failure: it stays listed in full.
+        assertEquals(
+                "[\"Could not inspect /work/tmp: permission denied\"]",
+                root.path("uninitialized").toString());
         JsonNode worktrees = summary(root, "linked_worktree_skipped");
         assertEquals(320, worktrees.path("count").asInt(), root.toString());
         assertEquals(
                 "[\"/work/engine\",\"/work/platform\"]", worktrees.path("repositories").toString());
         assertEquals(3, worktrees.path("examples").size());
         assertEquals(1, summary(root, "submodule_not_initialized").path("count").asInt());
-        assertEquals(1, summary(root, "other").path("count").asInt());
         assertTrue(root.toString().length() < 2_000, root.toString().length() + "");
+    }
+
+    @Test
+    void workspaceDiagnosticsKeepFailuresVisibleBehindManySkippedWorktrees() {
+        List<String> diagnostics = new ArrayList<>();
+        for (int i = 0; i < 40; i++)
+            diagnostics.add(
+                    "Worktree /work/engine-"
+                            + i
+                            + ": linked checkout of /work/engine; skipped, its main repository is indexed");
+        diagnostics.add("Repository 'agency' query failed: index missing");
+        ObjectNode root = JSON.createObjectNode();
+        WorkspaceResponses.appendDiagnostics(root, diagnostics);
+
+        assertEquals(41, root.path("diagnostic_count").asInt(), root.toString());
+        assertEquals(
+                "[\"Repository 'agency' query failed: index missing\"]",
+                root.path("diagnostics").toString());
+        assertEquals(
+                40,
+                summary(root, "diagnostics_summary", "linked_worktree_skipped")
+                        .path("count")
+                        .asInt());
     }
 
     @Test

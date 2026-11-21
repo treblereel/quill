@@ -14,10 +14,12 @@ final class WorkspaceResponses {
     private static final ObjectMapper JSON = Json.MAPPER;
 
     static void appendDiagnostics(ObjectNode root, List<String> diagnostics) {
-        int limit = Math.min(10, diagnostics.size());
         root.put("diagnostic_count", diagnostics.size());
-        root.set("diagnostics", JSON.valueToTree(diagnostics.subList(0, limit)));
-        root.put("diagnostics_truncated", limit < diagnostics.size());
+        boolean truncated =
+                WorkspaceNotices.append(
+                        root, "diagnostics", "diagnostics_summary", diagnostics, 10);
+        if (!root.has("diagnostics")) root.putArray("diagnostics");
+        root.put("diagnostics_truncated", truncated);
     }
 
     static ObjectNode providerJson(ProviderClass provider) {

@@ -31,15 +31,29 @@ final class WorkspaceNotices {
     private record Group(List<String> notices, Set<String> repositories) {}
 
     static void append(ObjectNode root, List<String> notices) {
-        if (notices.isEmpty()) return;
+        append(root, "uninitialized", "uninitialized_summary", notices, LIST_LIMIT);
+    }
+
+    /**
+     * Shared by every workspace fan-out answer. Up to {@link #LIST_LIMIT} notices are listed as
+     * they are. Past that, notices of a known bulk reason (skipped linked worktrees, submodules)
+     * become {@code summaryKey} entries; any other notice may be a real failure and stays listed
+     * under {@code listKey}, up to {@code listCap}.
+     *
+     * @return whether the listed notices were cut at {@code listCap}
+     */
+    static boolean append(
+            ObjectNode root, String listKey, String summaryKey, List<String> notices, int listCap) {
+        if (notices.isEmpty()) return false;
         if (notices.size() <= LIST_LIMIT) {
-            ArrayNode list = root.putArray("uninitialized");
+            ArrayNode list = root.putArray(listKey);
             notices.forEach(list::add);
-            return;
+            return false;
         }
         Map<String, Group> groups = new LinkedHashMap<>();
+        List<String> unclassified = new ArrayList<>();
         for (String notice : notices) {
-            String reason = "other";
+            String reason = null;
             String repository = null;
             Matcher matcher;
             if ((matcher = WORKTREE.matcher(notice)).find()) {
@@ -52,29 +66,37 @@ final class WorkspaceNotices {
                 reason = "submodule_not_initialized";
                 repository = matcher.group(1);
             }
+            if (reason == null) {
+                unclassified.add(notice);
+                continue;
+            }
             Group group =
                     groups.computeIfAbsent(
                             reason, key -> new Group(new ArrayList<>(), new LinkedHashSet<>()));
             group.notices().add(notice);
-            if (repository != null) group.repositories().add(repository);
+            group.repositories().add(repository);
         }
-        ArrayNode summary = root.putArray("uninitialized_summary");
+        if (!unclassified.isEmpty()) {
+            ArrayNode list = root.putArray(listKey);
+            unclassified.stream().limit(listCap).forEach(list::add);
+        }
+        if (groups.isEmpty()) return unclassified.size() > listCap;
+        ArrayNode summary = root.putArray(summaryKey);
         groups.forEach(
                 (reason, group) -> {
                     ObjectNode entry = summary.addObject();
                     entry.put("reason", reason);
                     entry.put("count", group.notices().size());
-                    if (!group.repositories().isEmpty()) {
-                        ArrayNode repositories = entry.putArray("repositories");
-                        group.repositories().stream().limit(10).forEach(repositories::add);
-                        if (group.repositories().size() > 10)
-                            entry.put("repositories_total", group.repositories().size());
-                    }
+                    ArrayNode repositories = entry.putArray("repositories");
+                    group.repositories().stream().limit(10).forEach(repositories::add);
+                    if (group.repositories().size() > 10)
+                        entry.put("repositories_total", group.repositories().size());
                     ArrayNode examples = entry.putArray("examples");
                     group.notices().stream().limit(EXAMPLES).forEach(examples::add);
                 });
         root.put(
-                "uninitialized_full_list",
+                summaryKey + "_full_list",
                 "quill workspace status --project <workspace root> lists every notice");
+        return unclassified.size() > listCap;
     }
 }

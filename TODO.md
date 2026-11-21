@@ -37,9 +37,14 @@ one session of each; every other session only did the handshake and tools/list.
   with agent use, so this noise grows on its own.
   Done: past 5 notices, fan-out answers carry `uninitialized_summary` (reason, count, up to 10
   repositories, 3 examples) and point to `quill workspace status` for the full list.
-- [ ] Apply the same three rules to every tool that fans out over workspace projects
+- [x] Apply the same three rules to every tool that fans out over workspace projects
   (find_workspace_usages, get_workspace_dependencies, resolve_workspace_entity, ...), with one shared
   composer rather than per-tool fixes.
+  Done: WorkspaceNotices is the shared composer. Workspace tools (WorkspaceResponses.appendDiagnostics)
+  used to keep the first 10 diagnostics, which skipped worktrees filled; now known bulk reasons go to
+  `diagnostics_summary` and any other notice (a real failure) stays listed. Fan-out answers list
+  unclassified `uninitialized` notices the same way. Workspace consumer lists already held only
+  repositories with usages, so the empty-answer rule needed no change there.
 
 ### Protocol and lifecycle
 

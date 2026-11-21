@@ -91,6 +91,16 @@ one session of each; every other session only did the handshake and tools/list.
 ### change_session in use
 
 - [ ] change_session took 3.9 s and 5.1 s per call. Profile it and set a target for repeat calls.
+  Profiled 2026-11-21. On joker it takes 50-90 ms; on caseflows 3.2-3.5 s per call in the native
+  image (1.5 s on the JVM), repeats included. A wall-clock profile (thread dumps every 100 ms) put
+  20 of 27 samples in WorktreeSnapshotCache.refresh -> WorktreeInspector.inspect, the JGit status
+  walk, and 7 in the change_session queries. ProjectQueryExecutor.executeProject calls refresh(),
+  which bypasses the 500 ms cache, before every query on every project (added in 53bffa9f so
+  answers see uncommitted edits), after preparation may already have walked for the same request.
+  One JGit walk of caseflows (9.5k files) costs 1.5-3 s; `git status -uall` takes 0.3 s.
+  Target: a repeat change_session on caseflows under 0.5 s in the native image when nothing changed.
+  Options: reuse the snapshot preparation took for this request instead of walking again; and/or
+  take worktree status from `git status --porcelain -z` when git is on PATH.
 - [ ] After `wait_for_refresh` (INDEX_REFRESH_PENDING, stale module) the agent never called again.
   Give the directive what an agent can act on: an expected wait (`retry_after_ms`), or wait briefly
   server-side for the refresh before answering.

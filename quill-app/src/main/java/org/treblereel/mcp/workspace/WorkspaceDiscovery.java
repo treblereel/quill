@@ -71,6 +71,8 @@ public final class WorkspaceDiscovery {
                     + safeMessage(failure));
         }
 
+        dropLinkedWorktrees(roots, diagnostics);
+
         // Explicit Git links are independent repositories even beyond ordinary directory discovery depth.
         Set<Path> visited=new HashSet<>();List<Path> queue=new ArrayList<>(roots);
         if(isGitRepository(workspaceRoot) && !queue.contains(workspaceRoot))queue.add(workspaceRoot);
@@ -100,6 +102,51 @@ public final class WorkspaceDiscovery {
                     normalize(workspaceRoot.relativize(root))));
         }
         return new Result(repositories, fingerprint(workspaceRoot, repositories), diagnostics);
+    }
+
+    /**
+     * A linked worktree (`git worktree add`) is another checkout of a repository, not a separate
+     * one. When its main working tree is discovered too, indexing it would duplicate every class
+     * and write instruction files into a feature or review branch, so only the main tree stays.
+     */
+    private static void dropLinkedWorktrees(List<Path> roots, List<String> diagnostics) {
+        Set<Path> realRoots = new HashSet<>();
+        for (Path root : roots) {
+            try {
+                realRoots.add(root.toRealPath());
+            } catch (IOException ignored) {
+                // An unreadable root cannot be the main tree of another discovered root.
+            }
+        }
+        roots.removeIf(root -> {
+            Path main = mainWorkingTree(root);
+            if (main == null || !realRoots.contains(main)) return false;
+            diagnostics.add("Worktree " + root + ": linked checkout of " + main
+                    + "; skipped, its main repository is indexed");
+            return true;
+        });
+    }
+
+    /** Real path of the main working tree when {@code directory} is a linked worktree, else null. */
+    static Path mainWorkingTree(Path directory) {
+        Path marker = directory.resolve(".git");
+        if (!Files.isRegularFile(marker)) return null;
+        try {
+            String content = Files.readString(marker).trim();
+            if (!content.startsWith("gitdir:")) return null;
+            Path gitDir = directory.resolve(content.substring("gitdir:".length()).trim()).normalize();
+            Path commonDirFile = gitDir.resolve("commondir");
+            // Submodule git dirs (.git/modules/<name>) have no commondir; worktree git dirs do.
+            if (!Files.isRegularFile(commonDirFile)) return null;
+            Path commonDir = gitDir.resolve(Files.readString(commonDirFile).trim()).normalize();
+            if (commonDir.getFileName() == null || !commonDir.getFileName().toString().equals(".git")) {
+                return null; // worktree of a bare repository: no main working tree to index instead
+            }
+            Path main = commonDir.getParent();
+            return main == null || !Files.isDirectory(main) ? null : main.toRealPath();
+        } catch (IOException | RuntimeException unreadable) {
+            return null;
+        }
     }
 
     private static boolean isGitRepository(Path directory) {

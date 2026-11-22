@@ -152,7 +152,10 @@ one session of each; every other session only did the handshake and tools/list.
   - The joker check with the new record showed the same bare index_stale packet while its index
     lagged one commit.
   Next: run the rebuilt binary in real sessions for a day and read prefetch.jsonl and the
-  session_start/session_end lines. Candidate change, only if index_stale dominates: under a stale
+  session_start/session_end lines with `python3 benchmarks/harness/real-use/report.py <root>
+  --since <time>`. First two real caseflows prompts on the new binary (2026-11-21 evening): both
+  index_stale, no facts. Real Claude Code sessions already speak 2026-07-28 (discover, tools/list,
+  no initialize, no errors). Candidate change, only if index_stale dominates: under a stale
   structure, deliver facts whose classes lie outside the changed files, with the stale note MCP
   answers carry, instead of refusing the whole packet.
 

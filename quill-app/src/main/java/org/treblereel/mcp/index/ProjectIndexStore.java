@@ -359,6 +359,9 @@ public final class ProjectIndexStore {
         }
     }
 
+    private static final java.util.regex.Pattern STAGED_SIDECAR =
+            java.util.regex.Pattern.compile(
+                    "\\..+\\.db\\.validated\\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.tmp");
     private static final java.util.regex.Pattern STAGED_DATABASE =
             java.util.regex.Pattern.compile(
                     "\\..+\\.db\\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.tmp(-journal|-wal|-shm)?");
@@ -375,7 +378,19 @@ public final class ProjectIndexStore {
         long freed = 0;
         try (var files = Files.list(quill)) {
             for (Path file : files.toList()) {
-                if (!STAGED_DATABASE.matcher(file.getFileName().toString()).matches()
+                String name = file.getFileName().toString();
+                boolean abandoned =
+                        STAGED_DATABASE.matcher(name).matches()
+                                || STAGED_SIDECAR.matcher(name).matches()
+                                // A sidecar outlives its database when an older Quill deleted it.
+                                || name.endsWith(".db.validated")
+                                        && !Files.exists(
+                                                file.resolveSibling(
+                                                        name.substring(
+                                                                0,
+                                                                name.length()
+                                                                        - ".validated".length())));
+                if (!abandoned
                         || !Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS))
                     continue;
                 try {
@@ -399,7 +414,8 @@ public final class ProjectIndexStore {
                         dbPath,
                         Path.of(dbPath + "-wal"),
                         Path.of(dbPath + "-shm"),
-                        Path.of(dbPath + "-journal"))) {
+                        Path.of(dbPath + "-journal"),
+                        sidecar(dbPath))) {
             try {
                 Files.deleteIfExists(path);
             } catch (IOException ignored) {
@@ -633,6 +649,88 @@ public final class ProjectIndexStore {
         }
     }
 
+    /** quick_check runs, for tests: the check reads the whole database file. */
+    static final java.util.concurrent.atomic.AtomicInteger QUICK_CHECKS =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Forgets this process's validations, as a newly started process would not have them. */
+    static void forgetValidations() {
+        VALID_DATABASES.clear();
+    }
+
+    /** A published index (not a staged one) may carry its last check in a sidecar file. */
+    private static boolean published(Path database) {
+        String name = database.getFileName().toString();
+        return name.endsWith(".db") && !name.startsWith(".");
+    }
+
+    private static Path sidecar(Path database) {
+        return Path.of(database + ".validated");
+    }
+
+    /**
+     * The identity a check covers, comparable across processes; {@code null} without a change time,
+     * which is what makes any write to the file visible.
+     */
+    private static String identityText(FileIdentity identity) {
+        if (identity.key() == null
+                || !(identity.changed() instanceof java.nio.file.attribute.FileTime changed))
+            return null;
+        return identity.key()
+                + "|"
+                + identity.size()
+                + "|"
+                + identity.modified().to(java.util.concurrent.TimeUnit.NANOSECONDS)
+                + "|"
+                + changed.to(java.util.concurrent.TimeUnit.NANOSECONDS);
+    }
+
+    private static ValidatedDatabase readSidecar(Path database, FileIdentity identity) {
+        String expected = identityText(identity);
+        if (expected == null) return null;
+        try {
+            java.util.Properties values = new java.util.Properties();
+            try (var reader = Files.newBufferedReader(sidecar(database))) {
+                values.load(reader);
+            }
+            String indexId = values.getProperty("index_id", "");
+            if (!expected.equals(values.getProperty("identity")) || indexId.isBlank()) return null;
+            return new ValidatedDatabase(
+                    identity, indexId, values.getProperty("last_commit", "unknown"));
+        } catch (IOException | RuntimeException absent) {
+            return null;
+        }
+    }
+
+    private static void writeSidecar(Path database, ValidatedDatabase validated) {
+        String identity = identityText(validated.identity());
+        if (identity == null) return;
+        Path temporary =
+                database.resolveSibling(
+                        "." + database.getFileName() + ".validated." + UUID.randomUUID() + ".tmp");
+        try {
+            java.util.Properties values = new java.util.Properties();
+            values.setProperty("identity", identity);
+            values.setProperty("index_id", validated.indexId());
+            values.setProperty("last_commit", validated.lastCommit());
+            try (var writer = Files.newBufferedWriter(temporary)) {
+                values.store(writer, "PRAGMA quick_check passed");
+            }
+            Files.move(
+                    temporary,
+                    sidecar(database),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException | RuntimeException unavailable) {
+            QuillLog.swallowed(unavailable);
+        } finally {
+            try {
+                Files.deleteIfExists(temporary);
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
     private static Optional<ValidatedDatabase> validatedDatabase(Path database) {
         Path normalized = database.toAbsolutePath().normalize();
         FileIdentity identity;
@@ -650,7 +748,15 @@ public final class ProjectIndexStore {
         synchronized (VALIDATION_LOCKS.computeIfAbsent(normalized, ignored -> new Object())) {
             cached = VALID_DATABASES.get(normalized);
             if (cached != null && cached.identity().equals(identity)) return Optional.of(cached);
+            // Another Quill process checked this very file (same inode, size, mtime and ctime).
+            ValidatedDatabase carried =
+                    published(normalized) ? readSidecar(normalized, identity) : null;
+            if (carried != null) {
+                VALID_DATABASES.put(normalized, carried);
+                return Optional.of(carried);
+            }
             ValidatedDatabase validated = validate(normalized, identity);
+            if (validated != null && published(normalized)) writeSidecar(normalized, validated);
             if (validated == null) VALID_DATABASES.remove(normalized);
             else VALID_DATABASES.put(normalized, validated);
             forgetMissingDatabases();
@@ -660,6 +766,7 @@ public final class ProjectIndexStore {
 
     private static ValidatedDatabase validate(Path path, FileIdentity identity) {
         try {
+            QUICK_CHECKS.incrementAndGet();
             Jdbi jdbi = QuillDatabase.open(path);
             boolean healthy =
                     jdbi.withHandle(

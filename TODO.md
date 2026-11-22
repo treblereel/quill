@@ -115,6 +115,14 @@ one session of each; every other session only did the handshake and tools/list.
   Native first query on caseflows under load average 7-13: without the file 18.9 s and one 30 s
   timeout; with it 11.0, 11.7 and 20.6 s. Still open: the rest of the first preparation (worktree
   walk, resolveHead, source hashes) and (b) for projects whose first preparation stays long.
+  Stage timing of a warm first preparation on caseflows (JVM, load 5): State setup 0.5-1.2 s, slot
+  plus index resolution 3.8-7.9 s, type graph 0.1 s, worktree walk 0.8-1.8 s, source hashes 1.0 s,
+  build inputs 2.8-3.0 s, verification plan 0.3 s. Index resolution ran PRAGMA quick_check over the
+  593 MB published index in every new process; a `<db>.validated` sidecar (inode, size, mtime,
+  ctime ns, index id) now carries a passed check to the next process, never for a staged database;
+  resolution 2.7-5.2 s after. Next candidate: the same compiler-settings trees are walked twice
+  per preparation (index resolution via buildRequiredIssue, then build inputs via
+  BuildStatusInspector), each walk a stat per file even with hashes cached.
 - [x] Orphaned `.db.<uuid>.tmp` files and journals from interrupted refreshes are never removed:
   3.9 GB in caseflows/.quill, dating from October. Clean them up at startup when no other server
   holds the leader lock.

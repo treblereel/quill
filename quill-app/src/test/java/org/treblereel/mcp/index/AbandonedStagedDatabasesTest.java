@@ -46,6 +46,21 @@ class AbandonedStagedDatabasesTest {
     }
 
     @Test
+    void validationSidecarsWithoutTheirDatabaseGoToo() throws Exception {
+        Path quill = Files.createDirectories(root.resolve(".quill"));
+        Path kept = Files.write(quill.resolve("a.db"), new byte[10]);
+        Path keptSidecar = Files.writeString(quill.resolve("a.db.validated"), "x");
+        Files.writeString(quill.resolve("gone.db.validated"), "x");
+        Files.writeString(quill.resolve(".a.db.validated." + UUID.randomUUID() + ".tmp"), "x");
+        ProjectIndexStore.removeAbandonedStagedDatabases(root);
+        try (var left = Files.list(quill)) {
+            assertEquals(2, left.count());
+        }
+        assertTrue(Files.exists(kept));
+        assertTrue(Files.exists(keptSidecar));
+    }
+
+    @Test
     void aProjectWithoutQuillDataIsLeftAlone() throws Exception {
         assertEquals(0, ProjectIndexStore.removeAbandonedStagedDatabases(root));
         assertFalse(Files.exists(root.resolve(".quill")));

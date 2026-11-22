@@ -82,10 +82,20 @@ public final class ContentHashes {
 
     private static String treeHash(Path root, boolean cached) throws IOException {
         if (!Files.exists(root)) return "absent";
-        if (Files.isRegularFile(root)) return fileHash(root.toRealPath(), cached);
+        if (Files.isRegularFile(root)) {
+            Path file = root.toRealPath();
+            return fileHash(
+                    file,
+                    cached
+                            ? SourceContentCache.volume(
+                                    file.getParent() == null ? file : file.getParent())
+                            : null);
+        }
         try {
             var digest = MessageDigest.getInstance("SHA-256");
             Path directory = root.toRealPath();
+            // One volume probe per tree, not per file.
+            var volume = cached ? SourceContentCache.volume(directory) : null;
             try (var files = Files.walk(directory, FileVisitOption.FOLLOW_LINKS)) {
                 for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
                     digest.update(
@@ -95,7 +105,7 @@ public final class ContentHashes {
                                     .replace('\\', '/')
                                     .getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     digest.update((byte) 0);
-                    digest.update(HexFormat.of().parseHex(fileHash(file, cached)));
+                    digest.update(HexFormat.of().parseHex(fileHash(file, volume)));
                     digest.update((byte) 0);
                 }
             }
@@ -105,14 +115,10 @@ public final class ContentHashes {
         }
     }
 
-    private static String fileHash(Path file, boolean cached) throws IOException {
-        if (!cached) return SourceFileHashes.hash(file);
-        Path parent = file.getParent();
+    private static String fileHash(Path file, SourceContentCache.Volume volume) throws IOException {
+        if (volume == null) return SourceFileHashes.hash(file);
         return SourceContentCache.hash(
-                file,
-                SourceContentCache.volume(parent == null ? file : parent),
-                SourceFileHashes::hash,
-                SourceContentCache.TREES);
+                file, volume, SourceFileHashes::hash, SourceContentCache.TREES);
     }
 
     private static Path real(Path project) {

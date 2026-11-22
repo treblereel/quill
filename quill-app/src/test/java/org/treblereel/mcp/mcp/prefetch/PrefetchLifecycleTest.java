@@ -130,6 +130,66 @@ class PrefetchLifecycleTest {
         assertFalse(Files.exists(root.resolve(".quill/debug/prefetch.jsonl")));
     }
 
+    /**
+     * Real use (2026-11-21): every caseflows prompt got a bare {"status":"index_stale"} while its
+     * index lagged the commits after it, which is most of the time during active work. A target
+     * whose own source is unchanged is still described, with the files its relations may miss.
+     */
+    @Test
+    void aStaleIndexStillDescribesUnchangedTargetsAndNamesTheChangedFiles() throws Exception {
+        var db = JavaEvidenceFixture.index(root, "package p; class Fixture {int value;}");
+        try (var git = org.eclipse.jgit.api.Git.init().setDirectory(root.toFile()).call()) {
+            git.add().addFilepattern("src").call();
+            var indexed = git.commit().setMessage("indexed").setSign(false).call();
+            db.useHandle(
+                    handle -> {
+                        handle.execute(
+                                "DELETE FROM metadata WHERE key IN ('last_commit', 'project_root')");
+                        handle.execute(
+                                "INSERT INTO metadata(key, value) VALUES ('last_commit', ?), ('project_root', ?)",
+                                indexed.getName(),
+                                root.toString());
+                    });
+            Files.writeString(
+                    root.resolve("src/main/java/p/Other.java"),
+                    "package p; class Other extends Fixture {}");
+            git.add().addFilepattern("src").call();
+            git.commit().setMessage("after indexing").setSign(false).call();
+        }
+        Files.createDirectories(root.resolve(".quill"));
+        Files.copy(root.resolve("index.db"), root.resolve(".quill/fixture.db"));
+        Files.writeString(root.resolve(".quill/refs.json"), "{\"@worktree\":\"fixture\"}");
+
+        var mapper = new ObjectMapper();
+        var output = hook("UserPromptSubmit", "stale", "Explain Fixture");
+        var data =
+                mapper.readTree(
+                        mapper.readTree(output)
+                                .path("hookSpecificOutput")
+                                .path("additionalContext")
+                                .asText());
+        assertEquals("stale", data.path("status").asText(), data.toString());
+        assertFalse(data.path("facts").isEmpty(), data.toString());
+        assertTrue(
+                data.path("stale_scope")
+                        .path("reasons")
+                        .toString()
+                        .contains("commit_changed_after_index"),
+                data.toString());
+        assertTrue(
+                data.path("stale_scope")
+                        .path("changed_files")
+                        .toString()
+                        .contains("src/main/java/p/Other.java"),
+                data.toString());
+        assertTrue(data.path("instructions").asText().contains("changed"), data.toString());
+
+        assertEquals(
+                "",
+                hook("UserPromptSubmit", "stale-nothing", "What does this project do?"),
+                "No target, no packet: a bare stale status helps nobody");
+    }
+
     @Test
     void oversizedFactIsNeverMarkedDeliveredOrSilentlySuppressed() throws Exception {
         var db = JavaEvidenceFixture.index(root, "package p; class Fixture {}");

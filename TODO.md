@@ -204,6 +204,13 @@ one session of each; every other session only did the handshake and tools/list.
   no initialize, no errors). Candidate change, only if index_stale dominates: under a stale
   structure, deliver facts whose classes lie outside the changed files, with the stale note MCP
   answers carry, instead of refusing the whole packet.
+  Done 2026-11-21 at the user's call, before the day of data: under a structurally stale index the
+  hook still collects facts (each target's own source is checked by hash as before) and sends them
+  with status "stale", stale_scope (reasons, up to 10 structural files changed since indexing,
+  committed ones via GitAnalyzer.changedPaths plus uncommitted ones) and its own instruction to
+  re-check relations involving those files; nothing at all when no target is named. The fresh-index
+  instruction text is unchanged. Real caseflows prompt: 2 facts, 7.7k characters, where it got the
+  73-character index_stale before. Whether agents use these packets is what prefetch.jsonl will show.
 
 ## Spring profile resolution (tried and reverted 2026-11-20)
 

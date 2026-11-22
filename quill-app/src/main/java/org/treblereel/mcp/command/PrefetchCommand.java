@@ -152,12 +152,16 @@ public final class PrefetchCommand implements Callable<Integer> {
                     if (!delivered.has(id)) fresh.add(fact);
                 }
                 data.set("facts", fresh);
-                if (!fresh.isEmpty() && "ready".equals(data.path("status").asText()))
+                boolean stale = "stale".equals(data.path("status").asText());
+                if (!fresh.isEmpty() && (stale || "ready".equals(data.path("status").asText())))
                     data.put("producer", "quill.prefetch")
                             .put(
                                     "instructions",
-                                    org.treblereel.mcp.mcp.prefetch.PrefetchRestatements
-                                            .instructions(fresh));
+                                    stale
+                                            ? org.treblereel.mcp.mcp.prefetch.PrefetchRestatements
+                                                    .staleInstructions(fresh)
+                                            : org.treblereel.mcp.mcp.prefetch.PrefetchRestatements
+                                                    .instructions(fresh));
                 PrefetchContext.boundContext(data, hook.path("prompt").asText(""));
                 // An omitted context was not acknowledged: a prompt naming the same target gets it
                 // again. The session and its operation anchor go on, though (Apollo AQ-050: a reset
@@ -200,7 +204,7 @@ public final class PrefetchCommand implements Callable<Integer> {
                 if (fresh.isEmpty()
                         && data.path("unavailable").isEmpty()
                         && data.path("ambiguities").isEmpty()
-                        && "ready".equals(data.path("status").asText())) {
+                        && ("ready".equals(data.path("status").asText()) || stale)) {
                     skip(record, "nothing_new");
                     return;
                 }

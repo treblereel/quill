@@ -233,6 +233,19 @@ public final class PrefetchRestatements {
         return text;
     }
 
+    /**
+     * For a packet read from an index older than the changes in stale_scope. The fresh-index
+     * wording above stays as it is: benchmarks measured how much its exact text limits re-checks.
+     */
+    public static String staleInstructions(JsonNode facts) {
+        return "These Quill reads come from an index taken before the changes in stale_scope; each target's own"
+                + " source is unchanged. Re-check relations that involve the changed files; reuse the rest without"
+                + " repeating."
+                + (instructions(facts).contains("Source declarations do not prove deployed values")
+                        ? " Source declarations do not prove deployed values."
+                        : "");
+    }
+
     private static boolean allZero(JsonNode node, String ignored) {
         if (node.isNumber()) return node.asLong() == 0;
         if (!node.isObject()) return true;

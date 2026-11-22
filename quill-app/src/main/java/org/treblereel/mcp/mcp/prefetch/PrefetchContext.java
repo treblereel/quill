@@ -51,9 +51,54 @@ public final class PrefetchContext {
             boolean deliveredCurrentIndex)
             throws Exception {
         WorktreeSnapshotCache.shared().invalidate(root);
+        var freshness = org.treblereel.mcp.index.BuildStatusInspector.freshness(db, 0, 0);
+        ObjectNode result = facts(db, root, prompt, previousEndpoint, deliveredCurrentIndex);
+        // Real use (2026-11-21): a stale index sent only {"status":"index_stale"}, and an active
+        // project's index lags its commits most of the time. Each target's own source is still
+        // checked by hash; its relations may miss what the changed files did.
+        if (freshness.structureStale() && "ready".equals(result.path("status").asText()))
+            result.put("status", "stale")
+                    .set("stale_scope", staleScope(root, db.index.getMetadata(), freshness));
+        return result;
+    }
+
+    /**
+     * The changes a stale index does not reflect: its reasons and the structural files involved.
+     */
+    static ObjectNode staleScope(
+            Path root,
+            Map<String, String> metadata,
+            org.treblereel.mcp.model.MetaEnvelope freshness) {
+        ObjectNode scope = JSON.createObjectNode();
+        var reasons = scope.putArray("reasons");
+        freshness.staleReasons().forEach(reasons::add);
+        java.util.TreeSet<String> changed = new java.util.TreeSet<>();
+        var worktree = WorktreeSnapshotCache.shared().get(root);
+        worktree.structuralChanges().forEach(change -> changed.add(change.projectPath()));
+        if (freshness.commitStale()) {
+            var committed =
+                    org.treblereel.mcp.core.GitAnalyzer.changedPaths(
+                            root, metadata.get("last_commit"), freshness.currentCommit(), 500);
+            if (committed == null) scope.put("committed_changes", "unknown");
+            else
+                committed.stream()
+                        .filter(org.treblereel.mcp.core.WorktreeInspector::isStructuralPath)
+                        .forEach(changed::add);
+        }
+        var files = scope.putArray("changed_files");
+        changed.stream().limit(10).forEach(files::add);
+        if (changed.size() > 10) scope.put("changed_files_total", changed.size());
+        return scope;
+    }
+
+    private static ObjectNode facts(
+            ReadQueryContext db,
+            Path root,
+            String prompt,
+            String previousEndpoint,
+            boolean deliveredCurrentIndex)
+            throws Exception {
         ObjectNode result = JSON.createObjectNode().put("basis", "literal indexed identifiers");
-        if (org.treblereel.mcp.index.BuildStatusInspector.freshness(db, 0, 0).structureStale())
-            return result.put("status", "index_stale");
         var metadata = db.index.getMetadata();
         if (EndpointPrefetch.hasRoute(prompt)) return EndpointPrefetch.collect(db, root, prompt);
         JsonNode hashes = JSON.readTree(metadata.getOrDefault("java_source_hashes", "{}"));

@@ -4,10 +4,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.diff.DiffEntry;
 import org.eclipse.jgit.diff.DiffFormatter;
 import org.eclipse.jgit.lib.ObjectId;
@@ -36,8 +34,7 @@ public final class GitAnalyzer {
             String headHash,
             String headShortHash,
             int scannedCommits,
-            int repositoryCommits
-    ) {
+            int repositoryCommits) {
         public static GitAnalysisResult empty() {
             return new GitAnalysisResult(List.of(), List.of(), List.of(), null, null, 0, 0);
         }
@@ -47,16 +44,15 @@ public final class GitAnalyzer {
         }
     }
 
-    public static GitAnalysisResult analyze(Path projectRoot, int maxCommits, Map<String, Integer> sourceFileToClassId) {
+    public static GitAnalysisResult analyze(
+            Path projectRoot, int maxCommits, Map<String, Integer> sourceFileToClassId) {
         Path gitDir = findGitDir(projectRoot);
         if (gitDir == null) {
             return GitAnalysisResult.empty();
         }
 
-        try (Repository repo = new FileRepositoryBuilder()
-                .setGitDir(gitDir.toFile())
-                .readEnvironment()
-                .build()) {
+        try (Repository repo =
+                new FileRepositoryBuilder().setGitDir(gitDir.toFile()).readEnvironment().build()) {
 
             ObjectId head = repo.resolve("HEAD");
             if (head == null) {
@@ -80,7 +76,8 @@ public final class GitAnalyzer {
             Path realProjectRoot = projectRoot.toRealPath();
             String projectPrefix = "";
             if (!realProjectRoot.equals(gitWorkTree)) {
-                projectPrefix = gitWorkTree.relativize(realProjectRoot).toString().replace('\\', '/');
+                projectPrefix =
+                        gitWorkTree.relativize(realProjectRoot).toString().replace('\\', '/');
                 if (!projectPrefix.endsWith("/")) projectPrefix += "/";
             }
 
@@ -117,8 +114,10 @@ public final class GitAnalyzer {
 
                     List<DiffEntry> diffs = df.scan(parentIter, commitIter);
                     for (DiffEntry diff : diffs) {
-                        String filePath = diff.getChangeType() == DiffEntry.ChangeType.DELETE
-                                ? diff.getOldPath() : diff.getNewPath();
+                        String filePath =
+                                diff.getChangeType() == DiffEntry.ChangeType.DELETE
+                                        ? diff.getOldPath()
+                                        : diff.getNewPath();
                         String changeType = diff.getChangeType().name();
 
                         String localPath = filePath;
@@ -127,8 +126,10 @@ public final class GitAnalyzer {
                             localPath = filePath.substring(projectPrefix.length());
                         }
 
-                        Integer classId = sourceFileToClassId != null
-                                ? sourceFileToClassId.get(localPath) : null;
+                        Integer classId =
+                                sourceFileToClassId != null
+                                        ? sourceFileToClassId.get(localPath)
+                                        : null;
 
                         commitFiles.add(new GitCommitFile(commitId, classId, filePath, changeType));
 
@@ -137,15 +138,15 @@ public final class GitAnalyzer {
                     }
 
                     if (commitFiles.size() > filesBeforeCommit) {
-                        commitRecords.add(new GitCommitRecord(
-                                commitId,
-                                commit.getName(),
-                                commit.getName().substring(0, 7),
-                                author.getName(),
-                                author.getEmailAddress(),
-                                formatInstant(author.getWhenAsInstant()),
-                                commit.getShortMessage()
-                        ));
+                        commitRecords.add(
+                                new GitCommitRecord(
+                                        commitId,
+                                        commit.getName(),
+                                        commit.getName().substring(0, 7),
+                                        author.getName(),
+                                        author.getEmailAddress(),
+                                        formatInstant(author.getWhenAsInstant()),
+                                        commit.getShortMessage()));
                     }
                 }
             }
@@ -154,20 +155,26 @@ public final class GitAnalyzer {
             int fsId = 1;
             for (var entry : fileAggs.entrySet()) {
                 FileAgg agg = entry.getValue();
-                fileStats.add(new GitFileStats(
-                        fsId++,
-                        entry.getKey(),
-                        agg.classId,
-                        agg.commitCount,
-                        agg.lastModified,
-                        agg.lastAuthor,
-                        agg.firstCommit,
-                        agg.authors.size()
-                ));
+                fileStats.add(
+                        new GitFileStats(
+                                fsId++,
+                                entry.getKey(),
+                                agg.classId,
+                                agg.commitCount,
+                                agg.lastModified,
+                                agg.lastAuthor,
+                                agg.firstCommit,
+                                agg.authors.size()));
             }
 
-            return new GitAnalysisResult(fileStats, commitRecords, commitFiles, headHash,
-                    headShortHash, revCommits.size(), repositoryCommits);
+            return new GitAnalysisResult(
+                    fileStats,
+                    commitRecords,
+                    commitFiles,
+                    headHash,
+                    headShortHash,
+                    revCommits.size(),
+                    repositoryCommits);
 
         } catch (IOException e) {
             throw new RuntimeException("Git analysis failed", e);
@@ -181,13 +188,44 @@ public final class GitAnalyzer {
     public static String resolveHead(Path projectRoot) {
         Path gitDir = findGitDir(projectRoot);
         if (gitDir == null) return null;
-        try (Repository repo = new FileRepositoryBuilder()
-                .setGitDir(gitDir.toFile())
-                .readEnvironment()
-                .build()) {
+        try (Repository repo =
+                new FileRepositoryBuilder().setGitDir(gitDir.toFile()).readEnvironment().build()) {
             ObjectId head = repo.resolve("HEAD");
             return head != null ? head.getName() : null;
         } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Paths (relative to the repository root) that differ between two commits, at most {@code
+     * limit} of them; {@code null} when either commit or the repository cannot be read.
+     */
+    public static List<String> changedPaths(
+            Path projectRoot, String fromCommit, String toCommit, int limit) {
+        Path gitDir = findGitDir(projectRoot);
+        if (gitDir == null || fromCommit == null || toCommit == null) return null;
+        try (Repository repo =
+                        new FileRepositoryBuilder()
+                                .setGitDir(gitDir.toFile())
+                                .readEnvironment()
+                                .build();
+                var walk = new org.eclipse.jgit.revwalk.RevWalk(repo);
+                DiffFormatter diff = new DiffFormatter(DisabledOutputStream.INSTANCE)) {
+            ObjectId from = repo.resolve(fromCommit), to = repo.resolve(toCommit);
+            if (from == null || to == null) return null;
+            diff.setRepository(repo);
+            List<String> paths = new java.util.ArrayList<>();
+            for (DiffEntry entry :
+                    diff.scan(walk.parseCommit(from).getTree(), walk.parseCommit(to).getTree())) {
+                paths.add(
+                        entry.getChangeType() == DiffEntry.ChangeType.DELETE
+                                ? entry.getOldPath()
+                                : entry.getNewPath());
+                if (paths.size() >= limit) break;
+            }
+            return paths;
+        } catch (IOException | RuntimeException unreadable) {
             return null;
         }
     }
@@ -196,8 +234,8 @@ public final class GitAnalyzer {
     public static String resolveBranch(Path projectRoot) {
         Path gitDir = findGitDir(projectRoot);
         if (gitDir == null) return null;
-        try (Repository repository = new FileRepositoryBuilder()
-                .setGitDir(gitDir.toFile()).readEnvironment().build()) {
+        try (Repository repository =
+                new FileRepositoryBuilder().setGitDir(gitDir.toFile()).readEnvironment().build()) {
             return repository.getBranch();
         } catch (IOException error) {
             return null;
@@ -207,10 +245,8 @@ public final class GitAnalyzer {
     public static String resolveCurrentBranch(Path projectRoot) {
         Path gitDir = findGitDir(projectRoot);
         if (gitDir == null) return null;
-        try (Repository repo = new FileRepositoryBuilder()
-                .setGitDir(gitDir.toFile())
-                .readEnvironment()
-                .build()) {
+        try (Repository repo =
+                new FileRepositoryBuilder().setGitDir(gitDir.toFile()).readEnvironment().build()) {
             String branch = repo.getBranch();
             if (branch != null && branch.length() == 40) return null;
             return branch;
@@ -228,7 +264,9 @@ public final class GitAnalyzer {
                 try {
                     String content = Files.readString(gitPath).trim();
                     if (content.startsWith("gitdir:")) {
-                        Path resolved = dir.resolve(content.substring("gitdir:".length()).trim()).normalize();
+                        Path resolved =
+                                dir.resolve(content.substring("gitdir:".length()).trim())
+                                        .normalize();
                         if (Files.isDirectory(resolved)) return resolved;
                     }
                 } catch (IOException e) {

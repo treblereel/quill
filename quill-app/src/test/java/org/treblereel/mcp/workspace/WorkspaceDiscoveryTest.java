@@ -23,8 +23,12 @@ class WorkspaceDiscoveryTest {
         var discovery = discover(workspace);
 
         assertEquals(List.of("platform"), names(discovery));
-        assertTrue(discovery.diagnostics().stream().anyMatch(message ->
-                message.contains(worktree.toString()) && message.contains("linked checkout")),
+        assertTrue(
+                discovery.diagnostics().stream()
+                        .anyMatch(
+                                message ->
+                                        message.contains(worktree.toString())
+                                                && message.contains("linked checkout")),
                 discovery.diagnostics().toString());
     }
 
@@ -70,8 +74,8 @@ class WorkspaceDiscoveryTest {
     }
 
     private static WorkspaceDiscovery.Result discover(Path workspace) {
-        return WorkspaceDiscovery.discover(new WorkspaceManifest(1, workspace, 1,
-                List.of(".git", ".quill"), "fixture"));
+        return WorkspaceDiscovery.discover(
+                new WorkspaceManifest(1, workspace, 1, List.of(".git", ".quill"), "fixture"));
     }
 
     private static List<String> names(WorkspaceDiscovery.Result discovery) {

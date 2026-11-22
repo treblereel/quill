@@ -25,7 +25,9 @@ and every impacted-tests answer reported itself incomplete.
 
 `template/run.py` overrides functions of `template/base_run.py`, which is copied to
 `<run>/base/run.py`. The disposable fixture and client binaries are expected under
-`/tmp/quill-cryostat-full-paired-v7`, and `mitmdump` under `~/.cache/quill`.
+`~/.cache/quill-bench/cryostat-v8`, and `mitmdump` under `~/.cache/quill`. Each run copies what it
+changes into `~/.cache/quill-bench/cryostat-runs/<run>`; `prepare` deletes the copies of earlier runs
+first, so only the newest run can `continue`. Their evidence under `benchmarks/results` is kept.
 
 `data/capture-preflight/results.json` is the capture transparency test from run V14, on
 synthetic traffic. `new_run.py` reuses it only while `mitmdump --version` still matches.
@@ -49,4 +51,6 @@ python3.14 benchmarks/bench.py compare SUITE RUN [RUN ...] [--cases]
 per session), `sessions/<case>-<client>-<arm>-r<N>/` and `summary.json` (tokens, cost, Quill calls,
 rubric verdict and missed facts per session). Runs kept in an older layout stay where they are;
 `bench.py import SUITE NAME PATH` writes their `summary.json` so they compare with new ones.
-Both suites run on disposable fixtures under `/tmp`, never on the original checkouts.
+Both suites run on disposable fixtures under `~/.cache/quill-bench`, never on the original checkouts.
+They used to live under `/tmp`, which macOS sweeps every midnight of files untouched for 3 days;
+that took most of the shared Cryostat fixture's `.git` on 2026-11-17 and again mid-run on 2026-11-22.

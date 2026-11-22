@@ -8,9 +8,9 @@ from quill_cli_hooks import trust_reviewed_hooks
 from rpc import RPC
 from vertex_capture import VertexCapture,adc_token
 from isolation import profile,probe
-ROOT=Path('/tmp/quill-cryostat-full-paired-v7/project')
-RUNTIME=Path('/tmp/quill-cryostat-full-paired-v7/runtime')
-INDEX=Path('/tmp/quill-cryostat-full-paired-v7/ready-index')
+ROOT=Path.home()/'.cache/quill-bench/cryostat-v8/project'
+RUNTIME=Path.home()/'.cache/quill-bench/cryostat-v8/runtime'
+INDEX=Path.home()/'.cache/quill-bench/cryostat-v8/ready-index'
 CONFIG=['.claude/settings.local.json','.claude/quill-permissions.json','AGENTS.md','CLAUDE.md','.mcp.json','.codex/config.toml','.codex/hooks.json','.claude/settings.json','.mvn/extensions.xml']
 def load(p):return json.loads(Path(p).read_text())
 def write(p,v):Path(p).parent.mkdir(parents=True,exist_ok=True);Path(p).write_text(json.dumps(v,ensure_ascii=False,indent=2)+'\n')

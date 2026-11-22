@@ -7,8 +7,10 @@ O = Path(__file__).resolve().parent
 BASE = O / 'base'
 # The repository root at any depth: runs live in results/<suite>/<run>/ (and older ones in results/<run>/).
 REPO = next(p for p in O.parents if (p / 'quill-app').is_dir())
-# The suite in the name keeps runs of other suites and older runs apart under /tmp.
-F = Path('/tmp/quill-cryostat-@RUN@')
+# Fixtures live outside /tmp: macOS deletes /tmp files untouched for 3 days every midnight, which on
+# 2026-11-17 and 2026-11-22 took most of the shared fixture's .git in the middle of a run.
+BENCH = Path.home() / '.cache/quill-bench'
+F = BENCH / 'cryostat-runs' / '@RUN@'
 CASES = @CASES@  # None runs every applicable case; a list makes a targeted run.
 ARM = @ARM@  # A single arm or repeat gives up the pairing: diagnostics only, never acceptance.
 REPEAT = @REPEAT@
@@ -27,9 +29,8 @@ NATIVE = F / 'native/quill'
 INDEX = F / 'ready-index'
 RUNTIME = F / 'runtime'
 put, load, sha = m.put, m.load, m.sha
-# /tmp is swept of files with old timestamps; on 2026-11-11 that took the shared CLIs mid-series.
-# Paths stay as the protocol records them; a vault outside /tmp restores them, hash-checked.
-SHARED = Path('/tmp/quill-cryostat-full-paired-v7')
+# The vault restores the shared CLIs and settings, hash-checked, if they are ever lost or changed.
+SHARED = BENCH / 'cryostat-v8'
 VAULT = Path.home() / '.cache/quill-cryostat-paired-v7'
 VAULTED = ['runtime/claude', 'runtime/codex', 'runtime/codex-code-mode-host',
            'build-settings/settings.xml', 'build-settings/toolchains.xml']
@@ -47,6 +48,16 @@ def heal(*roots):
                 print(f'Restored {target} from {VAULT}', flush=True)
             os.utime(target)
 
+def clear_previous_runs():
+    """Deletes the fixture copies of earlier runs (about 0.8 GB each) before this run makes its own.
+    Their evidence stays under benchmarks/results; a run whose copy is gone can no longer continue.
+    prepare holds the suite lock, so no run is using a copy."""
+    runs = BENCH / 'cryostat-runs'
+    for old in sorted(runs.iterdir()) if runs.exists() else []:
+        if old != F:
+            shutil.rmtree(old)
+            print(f'Removed the fixture copy of an earlier run: {old}', flush=True)
+
 def configure():
     m.O, m.F, m.NATIVE, m.INDEX, m.RUNTIME = O, F, NATIVE, INDEX, RUNTIME
     m.recorder.O = O
@@ -54,7 +65,7 @@ def configure():
     r.OUT, r.INDEX, r.RUNTIME = O, INDEX, RUNTIME
     def profile(paths):
         # Compiler receipts reference these unchanged private settings from fixture preparation.
-        text = original_profile([*paths, Path('/tmp/quill-cryostat-full-paired-v7/build-settings')])
+        text = original_profile([*paths, SHARED / 'build-settings'])
         # Group historical task helpers under stricter prefix denials; keep all other rules.
         pattern = r'\(subpath ("/private/tmp/quill-p[0-9]+-[^"\n]+")\)'
         entries = re.findall(pattern, text)
@@ -83,14 +94,15 @@ def prepare():
     m.setup({'case':'preparation','client':'codex','arm':'without_quill'}, O/'restore', original_parameter('without_quill'))
     assert MITM.is_file() and os.access(MITM,os.X_OK), 'Capture prerequisite unavailable'
     heal(SHARED)
-    F.mkdir(); (F/'native').mkdir()
+    clear_previous_runs()
+    F.mkdir(parents=True); (F/'native').mkdir()
     shutil.copy2(REPO/'quill-app/target/quill', NATIVE)
     # Fresh timestamps: copy2 would keep the sources' old ones and invite the /tmp sweep mid-run.
     shutil.copytree(SHARED/'runtime', RUNTIME, copy_function=shutil.copy)
     shutil.copytree(SHARED/'build-settings', F/'build-settings', copy_function=shutil.copy)
     configure()
     env = dict(os.environ, JAVA_HOME='/Users/treblereel/.sdkman/candidates/java/25.0.1-graalce')
-    env['MAVEN_ARGS']='--settings /tmp/quill-cryostat-full-paired-v7/build-settings/settings.xml --toolchains /tmp/quill-cryostat-full-paired-v7/build-settings/toolchains.xml'
+    env['MAVEN_ARGS']=f'--settings {SHARED}/build-settings/settings.xml --toolchains {SHARED}/build-settings/toolchains.xml'
     with (O/'init.log').open('w') as log:
         subprocess.run([str(NATIVE),'init','--project',str(ROOT)],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
     # The restored target/ was compiled before the build extension existed in this fixture, and the
@@ -165,7 +177,7 @@ def main(mode):
     if mode != 'prepare':heal(SHARED, F)
     if mode in ('start','continue','plan'):
         configure();m.main(mode);return
-    lock=Path('/tmp/quill-cryostat-full-suite.lock').open('a')
+    lock=(Path.home()/'.cache/quill-bench/cryostat-suite.lock').open('a')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     if mode=='prepare':prepare();return
     configure()

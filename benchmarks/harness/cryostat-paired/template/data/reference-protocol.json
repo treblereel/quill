@@ -5890,13 +5890,13 @@
     "codex": "codex-cli 0.162.1",
     "claude": "2.1.312 (Claude Code)"
   },
-  "native_binary": "/tmp/quill-cryostat-full-paired-v7/native/quill",
+  "native_binary": "/Users/treblereel/.cache/quill-bench/cryostat-v8/native/quill",
   "native_sha256": "8d480378425be54891b62764ba060c6949dac0b2438d15c4f60b6f6c1bd2c988",
-  "codex_binary": "/tmp/quill-cryostat-full-paired-v7/runtime/codex",
-  "claude_binary": "/tmp/quill-cryostat-full-paired-v7/runtime/claude",
+  "codex_binary": "/Users/treblereel/.cache/quill-bench/cryostat-v8/runtime/codex",
+  "claude_binary": "/Users/treblereel/.cache/quill-bench/cryostat-v8/runtime/claude",
   "fixture_revision": "b19ddcfadf44a880550751a594fabd1769704dd4",
   "source_commit": "a438a11e1c07813de59fa34748745917f67c2569",
-  "index": "/tmp/quill-cryostat-full-paired-v7/ready-index",
+  "index": "/Users/treblereel/.cache/quill-bench/cryostat-v8/ready-index",
   "classfiles": {
     "classes/db/migration/V4_1_0__Cryostat.class": "12487df0bb64baebd6d855ccbd170d31701f03cab5909a545e597aa5f6587dfa",
     "classes/io/cryostat/Health.class": "315dd3064f680475a8c94a67aa6a4ceeace015cf2d4d50c01ead85f60f48aba0",

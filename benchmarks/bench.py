@@ -16,7 +16,7 @@ Every new run lives in benchmarks/results/<suite>/<run>/:
   python3.14 benchmarks/bench.py compare SUITE RUN [RUN ...] [--cases]   first run is the reference
 
 The suites differ only inside: Cryostat freezes a copy of its harness into the run (new_run.py, run.py),
-Apollo runs arm.py per session. Both work on disposable fixtures under /tmp and never on the original
+Apollo runs arm.py per session. Both work on disposable fixtures under ~/.cache/quill-bench and never on the original
 checkouts. Results are never deleted or reused: a new name is a new run.
 """
 import argparse, json, re, subprocess, sys, time
@@ -70,7 +70,7 @@ def new(suite, name, cases, clients, arm, repeats, seed):
         if d.exists():
             sys.exit(f'{d} exists; a run is never reused')
         (d / 'sessions').mkdir(parents=True)
-        fixture = Path('/tmp/quill-apollo-paired-v1/fixture.json')
+        fixture = Path.home() / '.cache/quill-bench/apollo-v2/fixture.json'
         (d / 'run.json').write_text(json.dumps({
             'suite': suite, 'cases': cases, 'clients': clients or ['codex', 'claude'], 'arm': arm,
             'repeats': repeats, 'created': time.strftime('%Y-%m-%dT%H:%M:%S'),

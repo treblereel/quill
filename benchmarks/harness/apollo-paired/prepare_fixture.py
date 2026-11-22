@@ -17,7 +17,7 @@ from pathlib import Path
 
 ORIGINAL = Path('/Users/treblereel/workspace/llm/apollo')
 REV = 'e31c48097be6b679fc91ea3a2c67640afc512d31'
-F = Path('/tmp/quill-apollo-paired-v1')
+F = Path.home() / '.cache/quill-bench/apollo-v2'
 ROOT = F / 'project'
 REPO = Path(__file__).resolve().parents[3]
 VAULT = Path.home() / '.cache/quill-cryostat-paired-v7'

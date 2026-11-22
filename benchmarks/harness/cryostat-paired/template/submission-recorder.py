@@ -4,7 +4,7 @@ Never starts a CLI/model, changes a checkout, or feeds observations back to an a
 import fcntl,hashlib,json,os,re,subprocess,time
 from pathlib import Path
 O=Path(__file__).resolve().parent
-ROOT=Path('/tmp/quill-cryostat-full-paired-v7/project')
+ROOT=Path.home()/'.cache/quill-bench/cryostat-v8/project'
 BASE='b19ddcfadf44a880550751a594fabd1769704dd4'
 SOURCE=Path('src/main/java/io/cryostat/security/rbac/PermissionMapper.java')
 

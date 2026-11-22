@@ -20,7 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 RESULTS = REPO / 'benchmarks/results/apollo-paired'
-F = Path('/tmp/quill-apollo-paired-v1')
+F = Path.home() / '.cache/quill-bench/apollo-v2'
 sys.path.insert(0, str(HERE))
 import prepare_fixture as p  # noqa: E402
 

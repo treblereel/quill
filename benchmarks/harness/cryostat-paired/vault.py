@@ -6,7 +6,7 @@ With --expect, every file must match the hash a finished run recorded for it, so
 import hashlib, json, shutil, sys
 from pathlib import Path
 
-SHARED = Path('/tmp/quill-cryostat-full-paired-v7')
+SHARED = Path.home() / '.cache/quill-bench/cryostat-v8'
 VAULT = Path.home() / '.cache/quill-cryostat-paired-v7'
 VAULTED = ['runtime/claude', 'runtime/codex', 'runtime/codex-code-mode-host',
            'build-settings/settings.xml', 'build-settings/toolchains.xml']

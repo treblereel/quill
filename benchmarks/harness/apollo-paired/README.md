@@ -15,7 +15,7 @@ python3 benchmarks/harness/apollo-paired/prepare_fixture.py [--force]
 ```
 
 Clones `/Users/treblereel/workspace/llm/apollo` at the pinned revision into the disposable
-`/tmp/quill-apollo-paired-v1/project` (the original is only read), builds it online once so
+`~/.cache/quill-bench/apollo-v2/project` (the original is only read), builds it online once so
 `~/.m2` is complete, proves an offline `test-compile`, runs `quill init`, and snapshots
 `ready-target/` (every module's `target/`) and `ready-index/`. Codex and Claude CLIs come
 from the Cryostat vault (`~/.cache/quill-cryostat-paired-v7`), so versions match that run.
@@ -84,17 +84,21 @@ python3.14 benchmarks/bench.py compare SUITE RUN [RUN ...] [--cases]
 per session), `sessions/<case>-<client>-<arm>-r<N>/` and `summary.json` (tokens, cost, Quill calls,
 rubric verdict and missed facts per session). Runs kept in an older layout stay where they are;
 `bench.py import SUITE NAME PATH` writes their `summary.json` so they compare with new ones.
-Both suites run on disposable fixtures under `/tmp`, never on the original checkouts.
+Both suites run on disposable fixtures under `~/.cache/quill-bench`, never on the original checkouts.
+They used to live under `/tmp`, which macOS sweeps every midnight of files untouched for 3 days;
+that took most of the shared Cryostat fixture's `.git` on 2026-11-17 and again mid-run on 2026-11-22.
 
-## Surviving a reboot
+## Pinned baseline fixture
 
-macOS clears `/tmp` on restart. `python3 vault.py save` APFS-clones the prepared fixture into
-`~/.cache/quill-apollo-paired-v1` (no extra disk space) with a hash manifest of the Quill binary,
+`refresh_quill.py` rebuilds the live fixture for each new Quill binary, so the without_quill
+baseline needs a pinned copy. `python3 vault.py save` APFS-clones the prepared fixture into
+`~/.cache/quill-apollo-paired-v2` (no extra disk space) with a hash manifest of the Quill binary,
 client CLIs, index, build output and file times; `arm.py` runs `vault.py restore` whenever
-`/tmp/quill-apollo-paired-v1/fixture.json` is missing, and `vault.py check` compares the live fixture
+`~/.cache/quill-bench/apollo-v2/fixture.json` is missing, and `vault.py check` compares the live fixture
 with the vault. Re-running `prepare_fixture.py` instead would rebuild with whatever Quill and CLIs
-are installed then, which no longer compares with the recorded baseline
-(`benchmarks/analysis/apollo-baseline-v1/`).
+are installed then, which no longer compares with the recorded baseline. The v1 fixture and its
+vault `~/.cache/quill-apollo-paired-v1` (baseline `benchmarks/analysis/apollo-baseline-v1/`) named
+`/tmp/quill-apollo-paired-v1` in every path, so they do not compare with v2 runs either.
 
 Two fixture details the Quill readiness gate depends on:
 

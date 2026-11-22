@@ -1,7 +1,7 @@
 """Frozen paired Cryostat acquisition; no model hints, rerolls or answer repairs."""
 import fcntl,hashlib,importlib.util,json,os,re,shutil,subprocess,sys,threading,time
 from pathlib import Path
-O=Path(__file__).resolve().parent;REPO=next(p for p in O.parents if (p/'quill-app').is_dir());F=Path('/tmp/quill-cryostat-full-paired-v7');ROOT=F/'project';NATIVE=F/'native/quill';INDEX=F/'ready-index';RUNTIME=F/'runtime';MITM=Path('/tmp/quill-codex-wire-tools-v1/bin/mitmdump')
+O=Path(__file__).resolve().parent;REPO=next(p for p in O.parents if (p/'quill-app').is_dir());F=Path.home()/'.cache/quill-bench/cryostat-v8';ROOT=F/'project';NATIVE=F/'native/quill';INDEX=F/'ready-index';RUNTIME=F/'runtime';MITM=Path('/tmp/quill-codex-wire-tools-v1/bin/mitmdump')
 sys.path.insert(0,str(O/'frozen-scripts'));sys.path.insert(0,str(O/'runtime'))
 import session as r
 import quill_codex_capture as capture
@@ -168,7 +168,7 @@ def prepare():
 
 def main(mode):
  lock=(O/'runner.lock').open('w');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
- global_lock=Path('/tmp/quill-cryostat-full-suite.lock').open('a');fcntl.flock(global_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+ global_lock=(Path.home()/'.cache/quill-bench/cryostat-suite.lock').open('a');fcntl.flock(global_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
  if mode=='prepare':prepare();return
  p=check()
  if mode=='plan':print(json.dumps({'sessions':p['sessions'],'answers':p['answers'],'N/A':6,'provider_calls':0}));return

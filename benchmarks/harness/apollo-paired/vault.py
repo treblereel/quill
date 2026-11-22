@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""Keeps the Apollo fixture outside /tmp so a reboot does not change what later arms run against.
+"""Pins the Apollo fixture the without_quill baseline runs against.
 
-  python3 vault.py save      # APFS-clone /tmp/quill-apollo-paired-v1 into the vault, record hashes
-  python3 vault.py restore   # recreate /tmp/quill-apollo-paired-v1 from the vault (arm.py does this
+  python3 vault.py save      # APFS-clone the fixture into the vault, record hashes
+  python3 vault.py restore   # recreate the fixture from the vault (arm.py does this
                              # automatically when the fixture is missing)
   python3 vault.py check     # compare the live fixture with the vault manifest
 
-The fixture keeps its /tmp path because sandbox profiles, managed configs, the Quill index and
-recorded answers all name it. The vault pins the exact Quill binary, client CLIs, index and
+refresh_quill.py rebuilds the live fixture for each new Quill binary, so the baseline needs its
+own pinned copy. The vault pins the exact Quill binary, client CLIs, index and
 build output of the baseline run; prepare_fixture.py --force would rebuild them with whatever
 is installed at that time, which is a different experiment. No model is called.
 """
 import hashlib, json, shutil, subprocess, sys
 from pathlib import Path
 
-F = Path('/tmp/quill-apollo-paired-v1')
-VAULT = Path.home() / '.cache/quill-apollo-paired-v1'
+F = Path.home() / '.cache/quill-bench/apollo-v2'
+VAULT = Path.home() / '.cache/quill-apollo-paired-v2'
 PINNED = ['native/quill', 'runtime/codex', 'runtime/claude', 'fixture.json', 'managed-configs.json',
           'source-files.json', 'file-times.json', 'build-settings/settings.xml', 'build-settings/toolchains.xml']
 TREES = ['ready-index', 'ready-target', 'ready-extra']
@@ -43,7 +43,7 @@ def manifest(root):
 
 
 def clone(src, dst):
-    # cp -c makes APFS clones (no extra space, nanosecond mtimes kept); /tmp and ~ share the volume.
+    # cp -c makes APFS clones (no extra space, nanosecond mtimes kept); both live on the same volume.
     subprocess.run(['/bin/cp', '-cRp', str(src), str(dst)], check=True)
 
 

@@ -22,48 +22,47 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import org.jdbi.v3.core.Jdbi;
 import org.jboss.jandex.CompositeIndex;
-import org.jboss.jandex.Index;
 import org.jboss.jandex.IndexView;
+import org.jdbi.v3.core.Jdbi;
 import org.treblereel.mcp.core.ApplicationContextResolver;
 import org.treblereel.mcp.core.BeanResolver;
 import org.treblereel.mcp.core.BuildSystem;
 import org.treblereel.mcp.core.BytecodeDependencyScanner;
 import org.treblereel.mcp.core.ClassFileSnapshot;
-import org.treblereel.mcp.core.JvmApiScanner;
 import org.treblereel.mcp.core.ClassOccurrenceScanner;
 import org.treblereel.mcp.core.ConfigurationScanner;
 import org.treblereel.mcp.core.DependencyIndexer;
-import org.treblereel.mcp.core.FileInventory;
 import org.treblereel.mcp.core.ExternalBeanScanner;
+import org.treblereel.mcp.core.FileInventory;
 import org.treblereel.mcp.core.GitAnalyzer;
 import org.treblereel.mcp.core.JandexScanner;
+import org.treblereel.mcp.core.Json;
+import org.treblereel.mcp.core.JvmApiScanner;
 import org.treblereel.mcp.core.KotlinMetadataReader;
 import org.treblereel.mcp.core.ModuleClasspathResolver;
 import org.treblereel.mcp.core.ServiceProviderScanner;
 import org.treblereel.mcp.core.SpringResolver;
 import org.treblereel.mcp.core.WorktreeInspector;
-import org.treblereel.mcp.db.IndexWriter;
 import org.treblereel.mcp.db.IndexSnapshot;
+import org.treblereel.mcp.db.IndexWriter;
 import org.treblereel.mcp.db.QuillDatabase;
+import org.treblereel.mcp.diagnostics.QuillLog;
 import org.treblereel.mcp.model.BeanRecord;
 import org.treblereel.mcp.model.CdiProblem;
 import org.treblereel.mcp.model.ClassAnnotationRecord;
 import org.treblereel.mcp.model.ClassMemberRecord;
-import org.treblereel.mcp.model.ClassRecord;
 import org.treblereel.mcp.model.ClassOccurrenceRecord;
+import org.treblereel.mcp.model.ClassRecord;
 import org.treblereel.mcp.model.DependencyRecord;
-import org.treblereel.mcp.model.ExternalDepRecord;
 import org.treblereel.mcp.model.ExternalBeanRecord;
+import org.treblereel.mcp.model.ExternalDepRecord;
 import org.treblereel.mcp.model.FieldAccessRecord;
 import org.treblereel.mcp.model.FrameworkEndpointRecord;
 import org.treblereel.mcp.model.InjectionPointRecord;
 import org.treblereel.mcp.model.KotlinDeclarationRecord;
-import org.treblereel.mcp.model.ModuleClasspathRecord;
 import org.treblereel.mcp.model.MethodCallRecord;
-import org.treblereel.mcp.core.Json;
-import org.treblereel.mcp.diagnostics.QuillLog;
+import org.treblereel.mcp.model.ModuleClasspathRecord;
 
 public class ProjectInitializer {
     private static final int MAX_GIT_COMMITS = 5_000;
@@ -81,7 +80,10 @@ public class ProjectInitializer {
     }
 
     public record InitializationResult(
-            boolean successful, FailureReason reason, String message, long elapsedMillis,
+            boolean successful,
+            FailureReason reason,
+            String message,
+            long elapsedMillis,
             Map<String, Long> phaseMillis) {
 
         public InitializationResult(
@@ -94,8 +96,8 @@ public class ProjectInitializer {
         }
 
         static InitializationResult success(long startedAtNanos) {
-            return new InitializationResult(true, null, "Index created successfully",
-                    elapsedMillis(startedAtNanos));
+            return new InitializationResult(
+                    true, null, "Index created successfully", elapsedMillis(startedAtNanos));
         }
 
         static InitializationResult failure(
@@ -109,8 +111,7 @@ public class ProjectInitializer {
         }
 
         InitializationResult withPhaseMillis(Map<String, Long> phases) {
-            return new InitializationResult(
-                    successful, reason, message, elapsedMillis, phases);
+            return new InitializationResult(successful, reason, message, elapsedMillis, phases);
         }
 
         public String timingsDiagnostic() {
@@ -160,20 +161,24 @@ public class ProjectInitializer {
 
         private BackgroundTask(String threadName, Callable<T> operation) {
             this.threadName = threadName;
-            executor = Executors.newSingleThreadExecutor(task -> {
-                Thread thread = new Thread(task, threadName);
-                thread.setDaemon(true);
-                return thread;
-            });
-            future = executor.submit(() -> {
-                long startedAt = System.nanoTime();
-                try {
-                    return operation.call();
-                } finally {
-                    elapsedNanos = System.nanoTime() - startedAt;
-                    executor.shutdown();
-                }
-            });
+            executor =
+                    Executors.newSingleThreadExecutor(
+                            task -> {
+                                Thread thread = new Thread(task, threadName);
+                                thread.setDaemon(true);
+                                return thread;
+                            });
+            future =
+                    executor.submit(
+                            () -> {
+                                long startedAt = System.nanoTime();
+                                try {
+                                    return operation.call();
+                                } finally {
+                                    elapsedNanos = System.nanoTime() - startedAt;
+                                    executor.shutdown();
+                                }
+                            });
         }
 
         static <T> BackgroundTask<T> start(String threadName, Callable<T> operation) {
@@ -226,37 +231,59 @@ public class ProjectInitializer {
         long startedAtNanos = System.nanoTime();
         PhaseTimings timings = new PhaseTimings();
         try {
-            InitializationResult result = ProjectIndexLock.withLock(normalizedRoot, () -> {
-                timings.finish("lock_wait");
-                return initializeLockedDetailed(normalizedRoot, indexOnly, false,
-                        null, startedAtNanos, timings);
-            });
+            InitializationResult result =
+                    ProjectIndexLock.withLock(
+                            normalizedRoot,
+                            () -> {
+                                timings.finish("lock_wait");
+                                return initializeLockedDetailed(
+                                        normalizedRoot,
+                                        indexOnly,
+                                        false,
+                                        null,
+                                        startedAtNanos,
+                                        timings);
+                            });
             return result.withPhaseMillis(timings.snapshot());
         } catch (IOException e) {
-            return InitializationResult.failure(FailureReason.LOCK_FAILED,
-                    "Could not lock index for " + normalizedRoot + ": " + rootMessage(e),
-                    startedAtNanos).withPhaseMillis(timings.snapshot());
+            return InitializationResult.failure(
+                            FailureReason.LOCK_FAILED,
+                            "Could not lock index for " + normalizedRoot + ": " + rootMessage(e),
+                            startedAtNanos)
+                    .withPhaseMillis(timings.snapshot());
         } catch (RuntimeException e) {
-            return InitializationResult.failure(FailureReason.INDEXING_FAILED,
-                    "Unexpected indexing error for " + normalizedRoot + ": " + rootMessage(e),
-                    startedAtNanos).withPhaseMillis(timings.snapshot());
+            return InitializationResult.failure(
+                            FailureReason.INDEXING_FAILED,
+                            "Unexpected indexing error for "
+                                    + normalizedRoot
+                                    + ": "
+                                    + rootMessage(e),
+                            startedAtNanos)
+                    .withPhaseMillis(timings.snapshot());
         }
     }
 
-    static Map<String, String> quarkusRestScopes(Path root, List<Path> modules, BuildSystem buildSystem,
-            IndexView lookup, List<ClassOccurrenceRecord> occurrences) {
+    static Map<String, String> quarkusRestScopes(
+            Path root,
+            List<Path> modules,
+            BuildSystem buildSystem,
+            IndexView lookup,
+            List<ClassOccurrenceRecord> occurrences) {
         Set<Path> confirmed = new HashSet<>();
         Set<Path> arc = new HashSet<>();
         Set<Path> captured = new HashSet<>();
         for (var capture : JavaCompilerSettings.inspect(modules, buildSystem)) {
-            if ("main".equals(capture.path("source_set").asText()) && capture.path("compiled_settings_confirmed").asBoolean())
+            if ("main".equals(capture.path("source_set").asText())
+                    && capture.path("compiled_settings_confirmed").asBoolean())
                 captured.add(Path.of(capture.path("module").asText()).toAbsolutePath().normalize());
             if ("main".equals(capture.path("source_set").asText())
                     && capture.path("compiled_settings_confirmed").asBoolean()
                     && "true".equals(capture.path("settings").path("quarkusRest").asText())) {
-                confirmed.add(Path.of(capture.path("module").asText()).toAbsolutePath().normalize());
+                confirmed.add(
+                        Path.of(capture.path("module").asText()).toAbsolutePath().normalize());
             }
-            if ("main".equals(capture.path("source_set").asText()) && capture.path("compiled_settings_confirmed").asBoolean()
+            if ("main".equals(capture.path("source_set").asText())
+                    && capture.path("compiled_settings_confirmed").asBoolean()
                     && "true".equals(capture.path("settings").path("quarkusArc").asText()))
                 arc.add(Path.of(capture.path("module").asText()).toAbsolutePath().normalize());
         }
@@ -268,23 +295,35 @@ public class ProjectInitializer {
         }
         // As for ArC below: without a fresh capture, Quarkus REST on the indexed classpath decides
         // that resource classes are beans (@Singleton unless annotated otherwise).
-        boolean restRuntime = lookup.getClassByName(org.jboss.jandex.DotName.createSimple(
-                "io.quarkus.resteasy.reactive.server.runtime.ResteasyReactiveRecorder")) != null;
+        boolean restRuntime =
+                lookup.getClassByName(
+                                org.jboss.jandex.DotName.createSimple(
+                                        "io.quarkus.resteasy.reactive.server.runtime.ResteasyReactiveRecorder"))
+                        != null;
         Set<String> eligible = new HashSet<>();
-        owners.forEach((name, directories) -> {
-            if (!directories.isEmpty() && (confirmed.containsAll(directories)
-                    || restRuntime && directories.stream().noneMatch(captured::contains))) eligible.add(name);
-        });
-        Map<String,String> scopes = new HashMap<>(org.treblereel.mcp.core.QuarkusRestDiscovery.scopes(lookup, eligible));
+        owners.forEach(
+                (name, directories) -> {
+                    if (!directories.isEmpty()
+                            && (confirmed.containsAll(directories)
+                                    || restRuntime
+                                            && directories.stream().noneMatch(captured::contains)))
+                        eligible.add(name);
+                });
+        Map<String, String> scopes =
+                new HashMap<>(
+                        org.treblereel.mcp.core.QuarkusRestDiscovery.scopes(lookup, eligible));
         arc.addAll(confirmed);
         // Without a fresh capture (stale build inputs, no Quill extension) the ArC runtime on the
         // indexed classpath still decides: ArC makes a class that only declares producers a
         // @Dependent bean (quarkus.arc.auto-producer-methods), and calling it NOT_A_BEAN is false.
-        boolean arcRuntime = lookup.getClassByName(org.jboss.jandex.DotName.createSimple("io.quarkus.arc.Arc")) != null;
+        boolean arcRuntime =
+                lookup.getClassByName(org.jboss.jandex.DotName.createSimple("io.quarkus.arc.Arc"))
+                        != null;
         for (var c : lookup.getKnownClasses()) {
             Set<Path> directories = owners.getOrDefault(c.name().toString(), Set.of());
-            boolean arcModule = arc.containsAll(directories)
-                    || arcRuntime && directories.stream().noneMatch(captured::contains);
+            boolean arcModule =
+                    arc.containsAll(directories)
+                            || arcRuntime && directories.stream().noneMatch(captured::contains);
             if (!directories.isEmpty() && arcModule && BeanResolver.quarkusProducerClass(c, lookup))
                 scopes.putIfAbsent(c.name().toString(), "@Dependent");
         }
@@ -292,13 +331,21 @@ public class ProjectInitializer {
     }
 
     public static boolean initializeLocked(Path root, boolean indexOnly) {
-        return initializeLockedDetailed(root, indexOnly, false, null, System.nanoTime(),
-                new PhaseTimings()).successful();
+        return initializeLockedDetailed(
+                        root, indexOnly, false, null, System.nanoTime(), new PhaseTimings())
+                .successful();
     }
 
-    public static boolean initializeLocked(Path root, boolean indexOnly, boolean compiledBeforeIndex) {
-        return initializeLockedDetailed(root, indexOnly, compiledBeforeIndex, null,
-                System.nanoTime(), new PhaseTimings()).successful();
+    public static boolean initializeLocked(
+            Path root, boolean indexOnly, boolean compiledBeforeIndex) {
+        return initializeLockedDetailed(
+                        root,
+                        indexOnly,
+                        compiledBeforeIndex,
+                        null,
+                        System.nanoTime(),
+                        new PhaseTimings())
+                .successful();
     }
 
     public static InitializationResult initializeLockedDetailed(
@@ -307,76 +354,148 @@ public class ProjectInitializer {
         PhaseTimings timings = new PhaseTimings();
         try {
             return initializeLockedDetailed(
-                    root, indexOnly, compiledBeforeIndex, null, startedAtNanos, timings)
+                            root, indexOnly, compiledBeforeIndex, null, startedAtNanos, timings)
                     .withPhaseMillis(timings.snapshot());
         } catch (RuntimeException e) {
-            return InitializationResult.failure(FailureReason.INDEXING_FAILED,
-                    "Unexpected indexing error for " + root + ": " + rootMessage(e),
-                    startedAtNanos).withPhaseMillis(timings.snapshot());
+            return InitializationResult.failure(
+                            FailureReason.INDEXING_FAILED,
+                            "Unexpected indexing error for " + root + ": " + rootMessage(e),
+                            startedAtNanos)
+                    .withPhaseMillis(timings.snapshot());
         }
     }
 
     public static InitializationResult initializeLockedDetailed(
             Path root, boolean indexOnly, boolean compiledBeforeIndex, Path incrementalBase) {
-        return initializeLockedDetailed(root, indexOnly, compiledBeforeIndex, incrementalBase, false);
+        return initializeLockedDetailed(
+                root, indexOnly, compiledBeforeIndex, incrementalBase, false);
     }
 
-    static InitializationResult initializeLockedDetailed(Path root, boolean indexOnly,
-            boolean compiledBeforeIndex, Path incrementalBase, boolean commitOnly) {
+    static InitializationResult initializeLockedDetailed(
+            Path root,
+            boolean indexOnly,
+            boolean compiledBeforeIndex,
+            Path incrementalBase,
+            boolean commitOnly) {
         long startedAtNanos = System.nanoTime();
         PhaseTimings timings = new PhaseTimings();
         try {
-            return initializeLockedDetailed(root, indexOnly, compiledBeforeIndex, incrementalBase,
-                    startedAtNanos, timings, commitOnly).withPhaseMillis(timings.snapshot());
+            return initializeLockedDetailed(
+                            root,
+                            indexOnly,
+                            compiledBeforeIndex,
+                            incrementalBase,
+                            startedAtNanos,
+                            timings,
+                            commitOnly)
+                    .withPhaseMillis(timings.snapshot());
         } catch (RuntimeException e) {
-            return InitializationResult.failure(FailureReason.INDEXING_FAILED,
-                    "Unexpected indexing error for " + root + ": " + rootMessage(e),
-                    startedAtNanos).withPhaseMillis(timings.snapshot());
+            return InitializationResult.failure(
+                            FailureReason.INDEXING_FAILED,
+                            "Unexpected indexing error for " + root + ": " + rootMessage(e),
+                            startedAtNanos)
+                    .withPhaseMillis(timings.snapshot());
         }
     }
 
-    static List<ProjectLayout.CompiledOutput> independentOutputs(Path root,List<ProjectLayout.CompiledOutput> outputs) {
-        Path owner=repositoryBoundary(root);
-        return outputs.stream().filter(output -> java.util.Objects.equals(owner,repositoryBoundary(output.moduleDirectory()))).toList();
+    static List<ProjectLayout.CompiledOutput> independentOutputs(
+            Path root, List<ProjectLayout.CompiledOutput> outputs) {
+        Path owner = repositoryBoundary(root);
+        return outputs.stream()
+                .filter(
+                        output ->
+                                java.util.Objects.equals(
+                                        owner, repositoryBoundary(output.moduleDirectory())))
+                .toList();
     }
+
     private static Path repositoryBoundary(Path path) {
-        try {path=path.toRealPath();}catch(java.io.IOException unavailable){path=path.toAbsolutePath().normalize();}
-        for(Path at=path;at!=null;at=at.getParent())
-            if(Files.isDirectory(at.resolve(".git")) || Files.isRegularFile(at.resolve(".git")))return at;
+        try {
+            path = path.toRealPath();
+        } catch (java.io.IOException unavailable) {
+            path = path.toAbsolutePath().normalize();
+        }
+        for (Path at = path; at != null; at = at.getParent())
+            if (Files.isDirectory(at.resolve(".git")) || Files.isRegularFile(at.resolve(".git")))
+                return at;
         return null;
     }
 
     private static InitializationResult initializeLockedDetailed(
-            Path root, boolean indexOnly, boolean compiledBeforeIndex, Path incrementalBase,
-            long startedAtNanos, PhaseTimings timings) {
-        return initializeLockedDetailed(root, indexOnly, compiledBeforeIndex, incrementalBase, startedAtNanos, timings, false);
+            Path root,
+            boolean indexOnly,
+            boolean compiledBeforeIndex,
+            Path incrementalBase,
+            long startedAtNanos,
+            PhaseTimings timings) {
+        return initializeLockedDetailed(
+                root,
+                indexOnly,
+                compiledBeforeIndex,
+                incrementalBase,
+                startedAtNanos,
+                timings,
+                false);
     }
 
-    private static InitializationResult initializeLockedDetailed(Path root, boolean indexOnly,
-            boolean compiledBeforeIndex, Path incrementalBase, long startedAtNanos, PhaseTimings timings,
+    private static InitializationResult initializeLockedDetailed(
+            Path root,
+            boolean indexOnly,
+            boolean compiledBeforeIndex,
+            Path incrementalBase,
+            long startedAtNanos,
+            PhaseTimings timings,
             boolean commitOnly) {
         try {
-            return indexLocked(root, indexOnly, compiledBeforeIndex, incrementalBase, startedAtNanos,
-                    timings, commitOnly);
+            return indexLocked(
+                    root,
+                    indexOnly,
+                    compiledBeforeIndex,
+                    incrementalBase,
+                    startedAtNanos,
+                    timings,
+                    commitOnly);
         } finally {
-            // The dependency cache is written beside indexing; finish it before the lock is released
+            // The dependency cache is written beside indexing; finish it before the lock is
+            // released
             // and before a CLI exit can kill the daemon writer mid-file.
-            timings.record("dependency_cache_write_wait", DependencyIndexer.awaitPendingCacheWrites());
+            timings.record(
+                    "dependency_cache_write_wait", DependencyIndexer.awaitPendingCacheWrites());
         }
     }
 
-    private static InitializationResult indexLocked(Path root, boolean indexOnly,
-            boolean compiledBeforeIndex, Path incrementalBase, long startedAtNanos, PhaseTimings timings,
+    private static InitializationResult indexLocked(
+            Path root,
+            boolean indexOnly,
+            boolean compiledBeforeIndex,
+            Path incrementalBase,
+            long startedAtNanos,
+            PhaseTimings timings,
             boolean commitOnly) {
+        // The caller holds the index lock, so a staged database found now belongs to a killed run.
+        long freed = ProjectIndexStore.removeAbandonedStagedDatabases(root);
+        if (freed > 0)
+            QuillLog.info(
+                    "Removed "
+                            + freed / (1024 * 1024)
+                            + " MB of abandoned staged index databases in "
+                            + root);
         ProjectLayout.ClassesDiscovery classesDiscovery =
                 ProjectLayout.discoverClassesDirs(root, true);
-        List<ProjectLayout.CompiledOutput> compiledOutputs = independentOutputs(root,classesDiscovery.outputs());
-        List<Path> classesDirs = compiledOutputs.stream().map(ProjectLayout.CompiledOutput::directory).distinct().toList();
+        List<ProjectLayout.CompiledOutput> compiledOutputs =
+                independentOutputs(root, classesDiscovery.outputs());
+        List<Path> classesDirs =
+                compiledOutputs.stream()
+                        .map(ProjectLayout.CompiledOutput::directory)
+                        .distinct()
+                        .toList();
         timings.finish("class_discovery");
 
         if (compiledOutputs.stream().allMatch(output -> output.sourceSet().equals("test"))) {
-            return InitializationResult.failure(FailureReason.NO_COMPILED_CLASSES,
-                    "No main .class files or additional JVM source-set outputs were found under " + root
+            return InitializationResult.failure(
+                    FailureReason.NO_COMPILED_CLASSES,
+                    "No main .class files or additional JVM source-set outputs were found under "
+                            + root
                             + ". Build the project with Maven or Gradle, then run `quill init` again.",
                     startedAtNanos);
         }
@@ -394,28 +513,40 @@ public class ProjectInitializer {
         String initialInputFingerprint = initialWorktree.indexInputFingerprint();
         timings.finish("worktree_snapshot");
 
-        QuillLog.info("Indexing " + root.getFileName() + " (" + classesDirs.size() + " class dirs)...");
+        QuillLog.info(
+                "Indexing " + root.getFileName() + " (" + classesDirs.size() + " class dirs)...");
         BuildSystem buildSystem = BuildSystem.detect(root);
-        Map<Path, Path> classDirectoryOwners = compiledOutputs.stream()
-                .collect(java.util.stream.Collectors.toMap(
-                        ProjectLayout.CompiledOutput::directory,
-                        ProjectLayout.CompiledOutput::moduleDirectory,
-                        (left, right) -> left, LinkedHashMap::new));
-        Map<Path, String> classDirectorySourceSets = compiledOutputs.stream()
-                .collect(java.util.stream.Collectors.toMap(
-                        ProjectLayout.CompiledOutput::directory,
-                        ProjectLayout.CompiledOutput::sourceSet,
-                        (left, right) -> left, LinkedHashMap::new));
+        Map<Path, Path> classDirectoryOwners =
+                compiledOutputs.stream()
+                        .collect(
+                                java.util.stream.Collectors.toMap(
+                                        ProjectLayout.CompiledOutput::directory,
+                                        ProjectLayout.CompiledOutput::moduleDirectory,
+                                        (left, right) -> left,
+                                        LinkedHashMap::new));
+        Map<Path, String> classDirectorySourceSets =
+                compiledOutputs.stream()
+                        .collect(
+                                java.util.stream.Collectors.toMap(
+                                        ProjectLayout.CompiledOutput::directory,
+                                        ProjectLayout.CompiledOutput::sourceSet,
+                                        (left, right) -> left,
+                                        LinkedHashMap::new));
         List<Path> moduleDirectories = classDirectoryOwners.values().stream().distinct().toList();
-        List<ModuleClasspathRecord> moduleClasspath = ModuleClasspathResolver.resolve(
-                root, buildSystem, moduleDirectories);
+        List<ModuleClasspathRecord> moduleClasspath =
+                ModuleClasspathResolver.resolve(root, buildSystem, moduleDirectories);
         List<Path> sourceRoots = ProjectLayout.findSourceRoots(root, moduleDirectories);
-        Map<String, String> jvmSourceHashes = org.treblereel.mcp.core.SourceFileHashes.captureJvmCached(root, sourceRoots);
+        Map<String, String> jvmSourceHashes =
+                org.treblereel.mcp.core.SourceFileHashes.captureJvmCached(root, sourceRoots);
         List<Path> inputRoots = ProjectLayout.findIndexInputRoots(root, compiledOutputs);
-        Map<String, String> inputHashes = org.treblereel.mcp.core.SourceFileHashes.captureInputsCached(root, inputRoots);
-        Map<String, String> javaSourceHashes = jvmSourceHashes.entrySet().stream()
-                .filter(entry -> entry.getKey().endsWith(".java"))
-                .collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        Map<String, String> inputHashes =
+                org.treblereel.mcp.core.SourceFileHashes.captureInputsCached(root, inputRoots);
+        Map<String, String> javaSourceHashes =
+                jvmSourceHashes.entrySet().stream()
+                        .filter(entry -> entry.getKey().endsWith(".java"))
+                        .collect(
+                                java.util.stream.Collectors.toMap(
+                                        Map.Entry::getKey, Map.Entry::getValue));
         List<Path> indexingClassDirs = List.copyOf(classesDirs);
         timings.finish("index_setup");
         ClassFileSnapshot classFiles;
@@ -425,24 +556,42 @@ public class ProjectInitializer {
         boolean isCdi;
         DependencyIndexer.DependencyIndexResult depResult;
         try (BackgroundTask<DependencyIndexer.DependencyIndexResult> dependencyTask =
-                BackgroundTask.start("quill-dependency-index",
-                        () -> DependencyIndexer.buildDependencyIndex(
-                                root, indexingClassDirs, classDirectorySourceSets))) {
+                BackgroundTask.start(
+                        "quill-dependency-index",
+                        () ->
+                                DependencyIndexer.buildDependencyIndex(
+                                        root, indexingClassDirs, classDirectorySourceSets))) {
             classFiles = ClassFileSnapshot.capture(indexingClassDirs);
-            if (commitOnly && !ProjectUpdater.compiledInputsMatch(root, incrementalBase, classesDirs,
-                    classFiles.fingerprint(), inputHashes))
-                return InitializationResult.failure(FailureReason.WORKTREE_CHANGED,
-                        "Compiled inputs changed during commit refresh; previous generation retained", startedAtNanos);
-            scanResult = sourceRoots.isEmpty()
-                    ? JandexScanner.scan(classFiles, List.of(),
-                            ProjectIndexStore.sourceTokenCache(root),
-                            ProjectIndexStore.applicationIndexCache(root))
-                    : JandexScanner.scan(classFiles, sourceRoots,
-                            ProjectIndexStore.sourceTokenCache(root),
-                            ProjectIndexStore.applicationIndexCache(root));
+            if (commitOnly
+                    && !ProjectUpdater.compiledInputsMatch(
+                            root,
+                            incrementalBase,
+                            classesDirs,
+                            classFiles.fingerprint(),
+                            inputHashes))
+                return InitializationResult.failure(
+                        FailureReason.WORKTREE_CHANGED,
+                        "Compiled inputs changed during commit refresh; previous generation retained",
+                        startedAtNanos);
+            scanResult =
+                    sourceRoots.isEmpty()
+                            ? JandexScanner.scan(
+                                    classFiles,
+                                    List.of(),
+                                    ProjectIndexStore.sourceTokenCache(root),
+                                    ProjectIndexStore.applicationIndexCache(root))
+                            : JandexScanner.scan(
+                                    classFiles,
+                                    sourceRoots,
+                                    ProjectIndexStore.sourceTokenCache(root),
+                                    ProjectIndexStore.applicationIndexCache(root));
             if (scanResult.cacheHits() > 0) {
-                QuillLog.info("Reusing application index shards "
-                        + scanResult.cacheHits() + "/" + scanResult.cacheShards() + "...");
+                QuillLog.info(
+                        "Reusing application index shards "
+                                + scanResult.cacheHits()
+                                + "/"
+                                + scanResult.cacheShards()
+                                + "...");
             }
 
             isSpring = SpringResolver.isSpringProject(scanResult.index());
@@ -455,8 +604,12 @@ public class ProjectInitializer {
         }
         timings.restart();
         if (depResult.status() != DependencyIndexer.Status.COMPLETE) {
-            QuillLog.warn("dependency index "
-                    + depResult.status().name().toLowerCase() + " (" + depResult.detail() + ")");
+            QuillLog.warn(
+                    "dependency index "
+                            + depResult.status().name().toLowerCase()
+                            + " ("
+                            + depResult.detail()
+                            + ")");
         }
 
         List<ClassRecord> classes = new ArrayList<>(scanResult.classes().size());
@@ -466,20 +619,28 @@ public class ProjectInitializer {
         for (int i = 0; i < classes.size(); i++) {
             classNameToSqliteId.put(classes.get(i).className(), classes.get(i).id());
         }
-        IndexView annotationLookup = depResult.index() == null
-                ? scanResult.index()
-                : CompositeIndex.create(scanResult.index(), depResult.index());
+        IndexView annotationLookup =
+                depResult.index() == null
+                        ? scanResult.index()
+                        : CompositeIndex.create(scanResult.index(), depResult.index());
         List<ClassAnnotationRecord> classAnnotations =
                 JandexScanner.extractClassAnnotations(
                         scanResult.index(), annotationLookup, classNameToSqliteId);
         List<ClassMemberRecord> classMembers =
-                JandexScanner.extractClassMembers(scanResult.index(), annotationLookup, classNameToSqliteId);
+                JandexScanner.extractClassMembers(
+                        scanResult.index(), annotationLookup, classNameToSqliteId);
         List<FrameworkEndpointRecord> frameworkEndpoints =
                 JandexScanner.extractFrameworkEndpoints(
                         scanResult.index(), annotationLookup, classNameToSqliteId);
-        List<ClassOccurrenceRecord> classOccurrences = ClassOccurrenceScanner.scan(
-                root, classFiles, classDirectoryOwners, classDirectorySourceSets,
-                classNameToSqliteId, sourceRoots, scanResult.sourceMappings());
+        List<ClassOccurrenceRecord> classOccurrences =
+                ClassOccurrenceScanner.scan(
+                        root,
+                        classFiles,
+                        classDirectoryOwners,
+                        classDirectorySourceSets,
+                        classNameToSqliteId,
+                        sourceRoots,
+                        scanResult.sourceMappings());
 
         Map<String, Integer> sourceFileToClassId = new HashMap<>();
         for (int i = 0; i < classes.size(); i++) {
@@ -499,8 +660,16 @@ public class ProjectInitializer {
             resolutions.add(SpringResolver.resolve(scanResult.index(), depResult.index()));
         }
         if (isCdi || !isSpring) {
-            resolutions.add(BeanResolver.resolve(scanResult.index(), depResult.index(),
-                    quarkusRestScopes(root, moduleDirectories, buildSystem, annotationLookup, classOccurrences)));
+            resolutions.add(
+                    BeanResolver.resolve(
+                            scanResult.index(),
+                            depResult.index(),
+                            quarkusRestScopes(
+                                    root,
+                                    moduleDirectories,
+                                    buildSystem,
+                                    annotationLookup,
+                                    classOccurrences)));
         }
 
         List<PersistedResolution> persistedParts = new ArrayList<>();
@@ -514,16 +683,17 @@ public class ProjectInitializer {
             }
             persistedParts.add(remapForPersistence(resolution, brToSqlite));
         }
-        PersistedResolution persisted = mergePersistedResolutions(
-                persistedParts, isSpring && isCdi);
+        PersistedResolution persisted =
+                mergePersistedResolutions(persistedParts, isSpring && isCdi);
         List<BeanRecord> remappedBeans = persisted.beans();
-        List<ExternalBeanRecord> externalBeans = ExternalBeanScanner.scan(
-                depResult.index(), depResult.jars());
+        List<ExternalBeanRecord> externalBeans =
+                ExternalBeanScanner.scan(depResult.index(), depResult.jars());
 
         classes = markBeanClasses(classes, remappedBeans);
         timings.finish("bean_resolution");
 
-        Map<Integer, org.treblereel.mcp.core.KotlinSourceDebug.Info> kotlinSourceDebug = new LinkedHashMap<>();
+        Map<Integer, org.treblereel.mcp.core.KotlinSourceDebug.Info> kotlinSourceDebug =
+                new LinkedHashMap<>();
         for (var info : org.treblereel.mcp.core.KotlinSourceDebug.scan(classFiles)) {
             Integer id = classNameToSqliteId.get(info.className());
             if (id != null) kotlinSourceDebug.put(id, info);
@@ -538,11 +708,19 @@ public class ProjectInitializer {
         List<FieldAccessRecord> fieldAccesses = new ArrayList<>();
         GitAnalyzer.GitAnalysisResult gitResult;
         try (BackgroundTask<GitAnalyzer.GitAnalysisResult> gitTask =
-                BackgroundTask.start("quill-git-analysis", () -> GitAnalyzer.hasGitRepo(root)
-                        ? GitAnalyzer.analyze(root, MAX_GIT_COMMITS, sourceFileToClassId)
-                        : GitAnalyzer.GitAnalysisResult.empty())) {
-            remapBytecode(BytecodeDependencyScanner.analyze(classFiles, classNameToSqliteId.keySet()),
-                    classNameToSqliteId, remappedDeps, bytecodeServiceExternalDeps, methodCalls,
+                BackgroundTask.start(
+                        "quill-git-analysis",
+                        () ->
+                                GitAnalyzer.hasGitRepo(root)
+                                        ? GitAnalyzer.analyze(
+                                                root, MAX_GIT_COMMITS, sourceFileToClassId)
+                                        : GitAnalyzer.GitAnalysisResult.empty())) {
+            remapBytecode(
+                    BytecodeDependencyScanner.analyze(classFiles, classNameToSqliteId.keySet()),
+                    classNameToSqliteId,
+                    remappedDeps,
+                    bytecodeServiceExternalDeps,
+                    methodCalls,
                     fieldAccesses);
             timings.finish("bytecode_analysis");
 
@@ -556,8 +734,10 @@ public class ProjectInitializer {
             remappedDeps.addAll(serviceDependencies.internal());
             timings.finish("service_analysis");
 
-            externalDeps = new ArrayList<>(JandexScanner.extractExternalDeps(
-                    scanResult.index(), classNameToSqliteId));
+            externalDeps =
+                    new ArrayList<>(
+                            JandexScanner.extractExternalDeps(
+                                    scanResult.index(), classNameToSqliteId));
             externalDeps.addAll(bytecodeServiceExternalDeps);
             externalDeps.addAll(serviceDependencies.external());
             timings.finish("external_dependency_analysis");
@@ -567,94 +747,147 @@ public class ProjectInitializer {
         }
         timings.restart();
 
-        initialStateFingerprint = ProjectLayout.computeStateFingerprint(root, classesDirs, classFiles.fingerprint());
+        initialStateFingerprint =
+                ProjectLayout.computeStateFingerprint(root, classesDirs, classFiles.fingerprint());
         String lastCommit = gitResult.headHash();
 
         if (!headMatches(root, initialHead)
                 || (initialHead != null && !initialHead.equals(lastCommit))) {
-            return InitializationResult.failure(FailureReason.HEAD_CHANGED,
-                    headChangedMessage("during indexing", initialHead,
-                            GitAnalyzer.resolveHead(root)), startedAtNanos);
+            return InitializationResult.failure(
+                    FailureReason.HEAD_CHANGED,
+                    headChangedMessage(
+                            "during indexing", initialHead, GitAnalyzer.resolveHead(root)),
+                    startedAtNanos);
         }
 
-        List<CdiProblem> problems = resolutions.stream()
-                .flatMap(resolution -> resolution.problems().stream())
-                .toList();
-        List<CdiProblem> remappedProblems = problems.stream()
-                .map(p -> new CdiProblem(p.id(),
-                        classNameToSqliteId.get(p.className()),
-                        p.className(), p.problemType(), p.message()))
-                .toList();
+        List<CdiProblem> problems =
+                resolutions.stream().flatMap(resolution -> resolution.problems().stream()).toList();
+        List<CdiProblem> remappedProblems =
+                problems.stream()
+                        .map(
+                                p ->
+                                        new CdiProblem(
+                                                p.id(),
+                                                classNameToSqliteId.get(p.className()),
+                                                p.className(),
+                                                p.problemType(),
+                                                p.message()))
+                        .toList();
 
-        FileInventory.Result inventory = FileInventory.build(root, moduleDirectories, sourceRoots,
-                classes, gitResult.fileStats(), initialWorktree, classOccurrences);
+        FileInventory.Result inventory =
+                FileInventory.build(
+                        root,
+                        moduleDirectories,
+                        sourceRoots,
+                        classes,
+                        gitResult.fileStats(),
+                        initialWorktree,
+                        classOccurrences);
         classes = inventory.classes();
-        ConfigurationScanner.ScanResult references = ConfigurationScanner.scan(
-                root, moduleDirectories, scanResult.index(), classNameToSqliteId, classes,
-                classFiles);
+        ConfigurationScanner.ScanResult references =
+                ConfigurationScanner.scan(
+                        root,
+                        moduleDirectories,
+                        scanResult.index(),
+                        classNameToSqliteId,
+                        classes,
+                        classFiles);
         ConfigurationScanner.Result configuration = references.configuration();
-        List<InjectionPointRecord> contextualInjectionPoints = ApplicationContextResolver.refine(
-                persisted.injectionPoints(), remappedBeans, classes, classOccurrences,
-                moduleClasspath);
+        List<InjectionPointRecord> contextualInjectionPoints =
+                ApplicationContextResolver.refine(
+                        persisted.injectionPoints(),
+                        remappedBeans,
+                        classes,
+                        classOccurrences,
+                        moduleClasspath);
         replaceInjectionDependencies(remappedDeps, contextualInjectionPoints, remappedBeans);
         keepCurrentClassDependencies(remappedDeps, classes);
         timings.finish("file_inventory");
 
         String indexId = ProjectIndexStore.createIndexId(lastCommit);
         Path dbPath = ProjectIndexStore.resolveDbPath(root, indexId);
-        Path stagedDb = dbPath.resolveSibling("." + dbPath.getFileName() + "."
-                + UUID.randomUUID() + ".tmp");
+        Path stagedDb =
+                dbPath.resolveSibling(
+                        "." + dbPath.getFileName() + "." + UUID.randomUUID() + ".tmp");
         Map<String, String> metadata = new LinkedHashMap<>();
         metadata.put("indexed_at", Instant.now().toString());
         metadata.put("index_id", indexId);
         Set<String> applicationClassNames = new HashSet<>();
-        classes.forEach(cls -> { if (cls.lifecycle().equals("current")) applicationClassNames.add(cls.className()); });
-        String generated = org.treblereel.mcp.core.GeneratedBytecodeScanner.scan(root, applicationClassNames);
-        if (generated != null) metadata.put(org.treblereel.mcp.core.GeneratedBytecodeScanner.METADATA_KEY, generated);
+        classes.forEach(
+                cls -> {
+                    if (cls.lifecycle().equals("current"))
+                        applicationClassNames.add(cls.className());
+                });
+        String generated =
+                org.treblereel.mcp.core.GeneratedBytecodeScanner.scan(root, applicationClassNames);
+        if (generated != null)
+            metadata.put(org.treblereel.mcp.core.GeneratedBytecodeScanner.METADATA_KEY, generated);
         metadata.put("project_root", root.toString());
         metadata.put("last_commit", lastCommit != null ? lastCommit : "unknown");
         metadata.put("git_scanned_commits", Integer.toString(gitResult.scannedCommits()));
         metadata.put("git_repository_commits", Integer.toString(gitResult.repositoryCommits()));
-        metadata.put("git_history_complete", Boolean.toString(
-                gitResult.scannedCommits() == gitResult.repositoryCommits()));
+        metadata.put(
+                "git_history_complete",
+                Boolean.toString(gitResult.scannedCommits() == gitResult.repositoryCommits()));
         metadata.put("indexed_worktree_dirty", Boolean.toString(initialWorktree.dirty()));
-        metadata.put("indexed_worktree_changed_files",
+        metadata.put(
+                "indexed_worktree_changed_files",
                 Integer.toString(initialWorktree.changes().size()));
         metadata.put("indexed_structure_fingerprint", initialWorktree.structuralFingerprint());
         metadata.put("indexed_input_fingerprint", initialInputFingerprint);
-        metadata.put("indexed_structural_changed_files",
+        metadata.put(
+                "indexed_structural_changed_files",
                 Integer.toString(initialWorktree.structuralChanges().size()));
         metadata.put("compiled_before_index", Boolean.toString(compiledBeforeIndex));
         metadata.put("structure_scope", "compiled_snapshot");
         metadata.put("java_source_hashes", toJson(javaSourceHashes));
         metadata.put("source_input_hashes", toJson(inputHashes));
-        metadata.put("source_input_roots", toJson(inputRoots.stream().map(root::relativize).map(Path::toString).toList()));
-        metadata.put("java_source_roots", toJson(sourceRoots.stream().map(path -> root.relativize(path.toAbsolutePath().normalize()).toString()).sorted().toList()));
+        metadata.put(
+                "source_input_roots",
+                toJson(inputRoots.stream().map(root::relativize).map(Path::toString).toList()));
+        metadata.put(
+                "java_source_roots",
+                toJson(
+                        sourceRoots.stream()
+                                .map(
+                                        path ->
+                                                root.relativize(path.toAbsolutePath().normalize())
+                                                        .toString())
+                                .sorted()
+                                .toList()));
         metadata.put("module_discovery_scope", classesDiscovery.moduleScope());
-        metadata.put("module_discovery_complete",
-                Boolean.toString(classesDiscovery.complete()));
+        metadata.put("module_discovery_complete", Boolean.toString(classesDiscovery.complete()));
         putCompiledOutputMetadata(metadata, root, compiledOutputs, buildSystem);
-        metadata.put("application_index_cache_hits",
-                Integer.toString(scanResult.cacheHits()));
-        metadata.put("application_index_cache_shards",
-                Integer.toString(scanResult.cacheShards()));
-        metadata.put("kotlin_metadata_classes",
-                Integer.toString(scanResult.kotlinMetadata().size()));
-        metadata.put("kotlin_metadata_fallbacks", Long.toString(
-                scanResult.kotlinMetadata().values().stream()
-                        .filter(value -> value.status() != KotlinMetadataReader.Status.PARSED)
-                        .count()));
-        List<KotlinDeclarationRecord> kotlinDeclarations = kotlinDeclarations(
-                scanResult.kotlinMetadata(), classNameToSqliteId);
+        metadata.put("application_index_cache_hits", Integer.toString(scanResult.cacheHits()));
+        metadata.put("application_index_cache_shards", Integer.toString(scanResult.cacheShards()));
+        metadata.put(
+                "kotlin_metadata_classes", Integer.toString(scanResult.kotlinMetadata().size()));
+        metadata.put(
+                "kotlin_metadata_fallbacks",
+                Long.toString(
+                        scanResult.kotlinMetadata().values().stream()
+                                .filter(
+                                        value ->
+                                                value.status()
+                                                        != KotlinMetadataReader.Status.PARSED)
+                                .count()));
+        List<KotlinDeclarationRecord> kotlinDeclarations =
+                kotlinDeclarations(scanResult.kotlinMetadata(), classNameToSqliteId);
         metadata.put("kotlin_declarations", Integer.toString(kotlinDeclarations.size()));
-        if (!indexOnly && (!kotlinDeclarations.isEmpty() || inventory.files().stream()
-                .anyMatch(file -> file.kind().equals("kotlin") && file.lifecycle().equals("current")))) {
+        if (!indexOnly
+                && (!kotlinDeclarations.isEmpty()
+                        || inventory.files().stream()
+                                .anyMatch(
+                                        file ->
+                                                file.kind().equals("kotlin")
+                                                        && file.lifecycle().equals("current")))) {
             prepareKotlinRuntimes(moduleDirectories, buildSystem);
             timings.finish("kotlin_runtime");
         }
         metadata.put("class_occurrences", Integer.toString(classOccurrences.size()));
         metadata.put("module_contexts", Integer.toString(moduleDirectories.size()));
-        metadata.put("discovered_module_count",
+        metadata.put(
+                "discovered_module_count",
                 Integer.toString(classesDiscovery.moduleDirectories().size()));
         metadata.put("module_classpath_entries", Integer.toString(moduleClasspath.size()));
         metadata.put("service_descriptors", Integer.toString(serviceDescriptorCount));
@@ -664,15 +897,16 @@ public class ProjectInitializer {
         metadata.put("quarkus_rest_discovery_protocol", "2");
         metadata.put("field_accesses", Integer.toString(fieldAccesses.size()));
         metadata.put("framework_endpoints", Integer.toString(frameworkEndpoints.size()));
-        metadata.put("configuration_definitions",
-                Integer.toString(configuration.definitions().size()));
+        metadata.put(
+                "configuration_definitions", Integer.toString(configuration.definitions().size()));
         metadata.put("configuration_usages", Integer.toString(configuration.usages().size()));
-        metadata.put("resource_usages",
-                Integer.toString(references.resourceUsages().size()));
+        metadata.put("resource_usages", Integer.toString(references.resourceUsages().size()));
         metadata.put("framework_endpoints_detail", frameworkEndpointsJson(frameworkEndpoints));
-        metadata.put("service_registrations_detail", serviceRegistrationsJson(serviceRegistrations));
-        metadata.put("framework", isSpring && isCdi ? "Mixed"
-                : isSpring ? "Spring" : isCdi ? "CDI" : "Plain");
+        metadata.put(
+                "service_registrations_detail", serviceRegistrationsJson(serviceRegistrations));
+        metadata.put(
+                "framework",
+                isSpring && isCdi ? "Mixed" : isSpring ? "Spring" : isCdi ? "CDI" : "Plain");
         metadata.put("dependency_index", depResult.status().name().toLowerCase());
         metadata.put("dependency_index_detail", depResult.detail());
         metadata.put("external_beans", Integer.toString(externalBeans.size()));
@@ -680,13 +914,31 @@ public class ProjectInitializer {
         metadata.put("state_fingerprint", initialStateFingerprint);
         timings.finish("index_metadata");
 
-        IndexSnapshot snapshot = new IndexSnapshot(classes, remappedBeans,
-                contextualInjectionPoints, remappedDeps, metadata, externalDeps,
-                remappedProblems, gitResult.fileStats(), gitResult.commits(),
-                gitResult.commitFiles(), inventory.files(), classOccurrences,
-                classAnnotations, classMembers, methodCalls, fieldAccesses, configuration,
-                references.resourceUsages(),JvmApiScanner.capture(classFiles,classNameToSqliteId),
-                externalBeans, moduleClasspath, kotlinDeclarations, kotlinSourceDebug);
+        IndexSnapshot snapshot =
+                new IndexSnapshot(
+                        classes,
+                        remappedBeans,
+                        contextualInjectionPoints,
+                        remappedDeps,
+                        metadata,
+                        externalDeps,
+                        remappedProblems,
+                        gitResult.fileStats(),
+                        gitResult.commits(),
+                        gitResult.commitFiles(),
+                        inventory.files(),
+                        classOccurrences,
+                        classAnnotations,
+                        classMembers,
+                        methodCalls,
+                        fieldAccesses,
+                        configuration,
+                        references.resourceUsages(),
+                        JvmApiScanner.capture(classFiles, classNameToSqliteId),
+                        externalBeans,
+                        moduleClasspath,
+                        kotlinDeclarations,
+                        kotlinSourceDebug);
 
         long databaseStartedAt = System.nanoTime();
         try {
@@ -697,8 +949,8 @@ public class ProjectInitializer {
                 IndexWriter.WriteTimings writeTimings = IndexWriter.writeFresh(jdbi, snapshot);
                 timings.record("database_inserts", writeTimings.insertsMillis());
                 timings.record("database_indexes", writeTimings.indexesMillis());
-                timings.record("database_transaction_overhead",
-                        writeTimings.transactionOverheadMillis());
+                timings.record(
+                        "database_transaction_overhead", writeTimings.transactionOverheadMillis());
             } else {
                 long cloneStartedAt = System.nanoTime();
                 Files.copy(incrementalBase, stagedDb, StandardCopyOption.COPY_ATTRIBUTES);
@@ -707,29 +959,46 @@ public class ProjectInitializer {
                 IndexWriter.IncrementalWriteTimings writeTimings =
                         IndexWriter.writeIncremental(jdbi, snapshot);
                 timings.record("database_delta", writeTimings.deltaMillis());
-                timings.record("database_transaction_overhead",
-                        writeTimings.transactionOverheadMillis());
-                QuillLog.info("SQLite delta: " + writeTimings.rowsInserted()
-                        + " inserted, " + writeTimings.rowsDeleted() + " deleted, "
-                        + writeTimings.rowsUnchanged() + " unchanged.");
+                timings.record(
+                        "database_transaction_overhead", writeTimings.transactionOverheadMillis());
+                QuillLog.info(
+                        "SQLite delta: "
+                                + writeTimings.rowsInserted()
+                                + " inserted, "
+                                + writeTimings.rowsDeleted()
+                                + " deleted, "
+                                + writeTimings.rowsUnchanged()
+                                + " unchanged.");
             }
             long validationStartedAt = System.nanoTime();
             ProjectIndexStore.validateForPublication(stagedDb);
             boolean headChanged = !headMatches(root, initialHead);
-            boolean worktreeChanged = !indexInputsMatch(root, initialInputFingerprint,
-                    initialStateFingerprint, classesDirs, inputHashes, inputRoots);
+            boolean worktreeChanged =
+                    !indexInputsMatch(
+                            root,
+                            initialInputFingerprint,
+                            initialStateFingerprint,
+                            classesDirs,
+                            inputHashes,
+                            inputRoots);
             timings.record("publication_validation", elapsedMillis(validationStartedAt));
             if (headChanged || worktreeChanged) {
                 ProjectIndexStore.deleteDatabaseArtifacts(stagedDb);
                 if (headChanged) {
-                    return InitializationResult.failure(FailureReason.HEAD_CHANGED,
-                            headChangedMessage("before index publication", initialHead,
-                                    GitAnalyzer.resolveHead(root)), startedAtNanos);
+                    return InitializationResult.failure(
+                            FailureReason.HEAD_CHANGED,
+                            headChangedMessage(
+                                    "before index publication",
+                                    initialHead,
+                                    GitAnalyzer.resolveHead(root)),
+                            startedAtNanos);
                 }
                 WorktreeInspector.Snapshot currentWorktree = WorktreeInspector.inspect(root);
-                return InitializationResult.failure(FailureReason.WORKTREE_CHANGED,
+                return InitializationResult.failure(
+                        FailureReason.WORKTREE_CHANGED,
                         "Indexed inputs changed before publication; the staged index was discarded. "
-                                + describeIndexInputs(currentWorktree) + " Retry `quill update` when "
+                                + describeIndexInputs(currentWorktree)
+                                + " Retry `quill update` when "
                                 + "concurrent builds or edits have finished.",
                         startedAtNanos);
             }
@@ -741,8 +1010,12 @@ public class ProjectInitializer {
             timings.record("database_failed", elapsedMillis(databaseStartedAt));
             timings.restart();
             ProjectIndexStore.deleteDatabaseArtifacts(stagedDb);
-            return InitializationResult.failure(FailureReason.INDEX_PUBLICATION_FAILED,
-                    "Could not publish SQLite index at " + dbPath + ": " + rootMessage(e)
+            return InitializationResult.failure(
+                    FailureReason.INDEX_PUBLICATION_FAILED,
+                    "Could not publish SQLite index at "
+                            + dbPath
+                            + ": "
+                            + rootMessage(e)
                             + ". The previous index, if any, was left unchanged.",
                     startedAtNanos);
         }
@@ -752,9 +1025,12 @@ public class ProjectInitializer {
         timings.record("publication_validation", elapsedMillis(validationStartedAt));
         if (headChangedAfterPublication) {
             ProjectIndexStore.deleteDatabaseArtifacts(dbPath);
-            return InitializationResult.failure(FailureReason.HEAD_CHANGED,
-                    headChangedMessage("after index publication", initialHead,
-                            GitAnalyzer.resolveHead(root))
+            return InitializationResult.failure(
+                    FailureReason.HEAD_CHANGED,
+                    headChangedMessage(
+                                    "after index publication",
+                                    initialHead,
+                                    GitAnalyzer.resolveHead(root))
                             + " The unpublished generation was removed; retry `quill update`.",
                     startedAtNanos);
         }
@@ -764,8 +1040,11 @@ public class ProjectInitializer {
             ProjectIndexStore.updateRefs(root, lastCommit, indexId);
         } catch (RuntimeException e) {
             timings.record("activation", elapsedMillis(activationStartedAt));
-            return InitializationResult.failure(FailureReason.INDEX_PUBLICATION_FAILED,
-                    "Could not activate immutable index generation " + dbPath + ": "
+            return InitializationResult.failure(
+                    FailureReason.INDEX_PUBLICATION_FAILED,
+                    "Could not activate immutable index generation "
+                            + dbPath
+                            + ": "
                             + rootMessage(e)
                             + ". Existing refs were preserved; the completed generation was retained for recovery.",
                     startedAtNanos);
@@ -775,57 +1054,98 @@ public class ProjectInitializer {
         timings.record("activation", elapsedMillis(activationStartedAt));
         timings.restart();
 
-        String depStatus = depResult.status() == DependencyIndexer.Status.COMPLETE
-                ? "" : " [deps: " + depResult.status().name().toLowerCase() + "]";
-        QuillLog.info("Done: " + classes.size() + " classes, "
-                + remappedBeans.size() + " beans"
-                + (gitResult.isEmpty() ? "" : ", " + gitResult.commits().size() + " git commits")
-                + depStatus + ".");
+        String depStatus =
+                depResult.status() == DependencyIndexer.Status.COMPLETE
+                        ? ""
+                        : " [deps: " + depResult.status().name().toLowerCase() + "]";
+        QuillLog.info(
+                "Done: "
+                        + classes.size()
+                        + " classes, "
+                        + remappedBeans.size()
+                        + " beans"
+                        + (gitResult.isEmpty()
+                                ? ""
+                                : ", " + gitResult.commits().size() + " git commits")
+                        + depStatus
+                        + ".");
         return InitializationResult.success(startedAtNanos);
     }
 
-    /** Maps bytecode facts onto SQLite class ids; edges whose ends are not indexed classes are dropped. */
-    private static void remapBytecode(BytecodeDependencyScanner.ScanResult bytecode,
-            Map<String, Integer> classIds, List<DependencyRecord> dependencies,
-            List<ExternalDepRecord> serviceExternalDependencies, List<MethodCallRecord> methodCalls,
+    /**
+     * Maps bytecode facts onto SQLite class ids; edges whose ends are not indexed classes are
+     * dropped.
+     */
+    private static void remapBytecode(
+            BytecodeDependencyScanner.ScanResult bytecode,
+            Map<String, Integer> classIds,
+            List<DependencyRecord> dependencies,
+            List<ExternalDepRecord> serviceExternalDependencies,
+            List<MethodCallRecord> methodCalls,
             List<FieldAccessRecord> fieldAccesses) {
         for (BytecodeDependencyScanner.StaticDependency dependency : bytecode.dependencies()) {
             Integer from = classIds.get(dependency.fromClass());
             Integer to = classIds.get(dependency.toClass());
             if (from != null && to != null) {
-                dependencies.add(new DependencyRecord(from, to, dependency.kind(), null,
-                        dependency.occurrences(), dependency.evidenceLines()));
+                dependencies.add(
+                        new DependencyRecord(
+                                from,
+                                to,
+                                dependency.kind(),
+                                null,
+                                dependency.occurrences(),
+                                dependency.evidenceLines()));
             } else if (from != null && dependency.kind().startsWith("SERVICE_")) {
-                serviceExternalDependencies.add(new ExternalDepRecord(
-                        from, dependency.toClass(), dependency.kind()));
+                serviceExternalDependencies.add(
+                        new ExternalDepRecord(from, dependency.toClass(), dependency.kind()));
             }
         }
         for (BytecodeDependencyScanner.StaticMethodCall call : bytecode.methodCalls()) {
             Integer from = classIds.get(call.fromClass());
             Integer to = classIds.get(call.toClass());
             if (from != null && to != null) {
-                methodCalls.add(new MethodCallRecord(from, call.fromMethod(),
-                        call.fromDescriptor(), to, call.toMethod(), call.toDescriptor(),
-                        call.invocationKind(), call.occurrences(), call.evidenceLines(),
-                        call.instructionOrdinals(), call.callerBranchCount(),
-                        call.callerExceptionHandlerCount(), call.callerControlFlowEdges(),
-                        call.callerAsyncBoundaries(), call.callerExternalCalls()));
+                methodCalls.add(
+                        new MethodCallRecord(
+                                from,
+                                call.fromMethod(),
+                                call.fromDescriptor(),
+                                to,
+                                call.toMethod(),
+                                call.toDescriptor(),
+                                call.invocationKind(),
+                                call.occurrences(),
+                                call.evidenceLines(),
+                                call.instructionOrdinals(),
+                                call.callerBranchCount(),
+                                call.callerExceptionHandlerCount(),
+                                call.callerControlFlowEdges(),
+                                call.callerAsyncBoundaries(),
+                                call.callerExternalCalls()));
             }
         }
         for (BytecodeDependencyScanner.StaticFieldAccess access : bytecode.fieldAccesses()) {
             Integer from = classIds.get(access.fromClass());
             Integer to = classIds.get(access.toClass());
             if (from != null && to != null) {
-                fieldAccesses.add(new FieldAccessRecord(from, access.fromMethod(),
-                        access.fromDescriptor(), to, access.fieldName(),
-                        access.fieldDescriptor(), access.accessKind(), access.occurrences(),
-                        access.evidenceLines(), access.instructionOrdinals()));
+                fieldAccesses.add(
+                        new FieldAccessRecord(
+                                from,
+                                access.fromMethod(),
+                                access.fromDescriptor(),
+                                to,
+                                access.fieldName(),
+                                access.fieldDescriptor(),
+                                access.accessKind(),
+                                access.occurrences(),
+                                access.evidenceLines(),
+                                access.instructionOrdinals()));
             }
         }
     }
 
     /** Sets each class's bean flag from the resolved beans. */
-    private static List<ClassRecord> markBeanClasses(List<ClassRecord> classes, List<BeanRecord> beans) {
+    private static List<ClassRecord> markBeanClasses(
+            List<ClassRecord> classes, List<BeanRecord> beans) {
         Set<Integer> beanClassIds = new HashSet<>();
         for (BeanRecord bean : beans) beanClassIds.add(bean.classId());
         List<ClassRecord> corrected = new ArrayList<>(classes.size());
@@ -837,100 +1157,178 @@ public class ProjectInitializer {
     }
 
     /** Replaces injection edges with those of the context-refined injection points. */
-    private static void replaceInjectionDependencies(List<DependencyRecord> dependencies,
-            List<InjectionPointRecord> injectionPoints, List<BeanRecord> beans) {
+    private static void replaceInjectionDependencies(
+            List<DependencyRecord> dependencies,
+            List<InjectionPointRecord> injectionPoints,
+            List<BeanRecord> beans) {
         Map<Integer, BeanRecord> beansById = new HashMap<>();
         beans.forEach(bean -> beansById.put(bean.id(), bean));
         dependencies.removeIf(dependency -> dependency.injectionPointId() != null);
         for (InjectionPointRecord point : injectionPoints) {
             BeanRecord owner = beansById.get(point.beanId());
-            BeanRecord target = point.resolvedBeanId() == null
-                    ? null : beansById.get(point.resolvedBeanId());
+            BeanRecord target =
+                    point.resolvedBeanId() == null ? null : beansById.get(point.resolvedBeanId());
             if (owner != null && target != null) {
-                dependencies.add(new DependencyRecord(owner.classId(), target.classId(),
-                        InjectionPointRecord.STATIC_SPRING.equals(point.resolutionStrategy())
-                                ? "SPRING_INJECT" : "CDI_INJECT",
-                        point.id()));
+                dependencies.add(
+                        new DependencyRecord(
+                                owner.classId(),
+                                target.classId(),
+                                InjectionPointRecord.STATIC_SPRING.equals(
+                                                point.resolutionStrategy())
+                                        ? "SPRING_INJECT"
+                                        : "CDI_INJECT",
+                                point.id()));
             }
         }
     }
 
     /** Drops dependency edges touching removed or orphaned classes. */
-    private static void keepCurrentClassDependencies(List<DependencyRecord> dependencies,
-            List<ClassRecord> classes) {
+    private static void keepCurrentClassDependencies(
+            List<DependencyRecord> dependencies, List<ClassRecord> classes) {
         Set<Integer> currentClassIds = new HashSet<>();
         for (ClassRecord cls : classes) {
             if (cls.lifecycle().equals("current") && !cls.origin().equals("orphan_output")) {
                 currentClassIds.add(cls.id());
             }
         }
-        dependencies.removeIf(dependency -> !currentClassIds.contains(dependency.fromClassId())
-                || !currentClassIds.contains(dependency.toClassId()));
+        dependencies.removeIf(
+                dependency ->
+                        !currentClassIds.contains(dependency.fromClassId())
+                                || !currentClassIds.contains(dependency.toClassId()));
     }
 
-    private static void putCompiledOutputMetadata(Map<String, String> metadata, Path root,
-            List<ProjectLayout.CompiledOutput> compiledOutputs, BuildSystem buildSystem) {
-        metadata.put("compiled_main_output_count", Long.toString(compiledOutputs.stream()
-                .filter(output -> output.sourceSet().equals("main")).count()));
-        metadata.put("compiled_additional_output_count", Long.toString(compiledOutputs.stream()
-                .filter(output -> !output.sourceSet().equals("main") && !output.sourceSet().equals("test")).count()));
-        metadata.put("compiled_source_sets", toJson(compiledOutputs.stream()
-                .map(ProjectLayout.CompiledOutput::sourceSet).distinct().sorted().toList()));
-        metadata.put("compiled_test_output_count", Long.toString(compiledOutputs.stream()
-                .filter(output -> output.sourceSet().equals("test")).count()));
-        metadata.put("compiled_test_module_count", Long.toString(compiledOutputs.stream()
-                .filter(output -> output.sourceSet().equals("test"))
-                .map(ProjectLayout.CompiledOutput::moduleDirectory).distinct().count()));
-        Set<Path> testModules = compiledOutputs.stream()
-                .filter(output -> output.sourceSet().equals("test"))
-                .map(ProjectLayout.CompiledOutput::moduleDirectory)
-                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
-        Set<Path> mainModules = compiledOutputs.stream()
-                .filter(output -> output.sourceSet().equals("main"))
-                .map(ProjectLayout.CompiledOutput::moduleDirectory)
-                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
-        metadata.put("compiled_test_modules", toJson(testModules.stream()
-                .map(module -> relativeModule(root, module)).sorted().toList()));
-        metadata.put("missing_test_output_modules", toJson(mainModules.stream()
-                .filter(ProjectLayout::hasTestSources)
-                .filter(module -> !testModules.contains(module.toAbsolutePath().normalize()))
-                .map(module -> relativeModule(root, module)).sorted().toList()));
-        Set<Path> testClasspathModules = testModules.stream()
-                .filter(module -> Files.isRegularFile(buildSystem.testClasspathFile(module)))
-                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
-        metadata.put("test_classpath_module_count",
-                Integer.toString(testClasspathModules.size()));
-        metadata.put("missing_test_classpath_modules", toJson(testModules.stream()
-                .filter(module -> !testClasspathModules.contains(module))
-                .map(module -> relativeModule(root, module)).sorted().toList()));
-        metadata.put("stale_test_output_modules", toJson(
-                ProjectLayout.staleTestOutputModules(compiledOutputs).stream()
-                        .map(module -> relativeModule(root, module)).sorted().toList()));
+    private static void putCompiledOutputMetadata(
+            Map<String, String> metadata,
+            Path root,
+            List<ProjectLayout.CompiledOutput> compiledOutputs,
+            BuildSystem buildSystem) {
+        metadata.put(
+                "compiled_main_output_count",
+                Long.toString(
+                        compiledOutputs.stream()
+                                .filter(output -> output.sourceSet().equals("main"))
+                                .count()));
+        metadata.put(
+                "compiled_additional_output_count",
+                Long.toString(
+                        compiledOutputs.stream()
+                                .filter(
+                                        output ->
+                                                !output.sourceSet().equals("main")
+                                                        && !output.sourceSet().equals("test"))
+                                .count()));
+        metadata.put(
+                "compiled_source_sets",
+                toJson(
+                        compiledOutputs.stream()
+                                .map(ProjectLayout.CompiledOutput::sourceSet)
+                                .distinct()
+                                .sorted()
+                                .toList()));
+        metadata.put(
+                "compiled_test_output_count",
+                Long.toString(
+                        compiledOutputs.stream()
+                                .filter(output -> output.sourceSet().equals("test"))
+                                .count()));
+        metadata.put(
+                "compiled_test_module_count",
+                Long.toString(
+                        compiledOutputs.stream()
+                                .filter(output -> output.sourceSet().equals("test"))
+                                .map(ProjectLayout.CompiledOutput::moduleDirectory)
+                                .distinct()
+                                .count()));
+        Set<Path> testModules =
+                compiledOutputs.stream()
+                        .filter(output -> output.sourceSet().equals("test"))
+                        .map(ProjectLayout.CompiledOutput::moduleDirectory)
+                        .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+        Set<Path> mainModules =
+                compiledOutputs.stream()
+                        .filter(output -> output.sourceSet().equals("main"))
+                        .map(ProjectLayout.CompiledOutput::moduleDirectory)
+                        .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+        metadata.put(
+                "compiled_test_modules",
+                toJson(
+                        testModules.stream()
+                                .map(module -> relativeModule(root, module))
+                                .sorted()
+                                .toList()));
+        metadata.put(
+                "missing_test_output_modules",
+                toJson(
+                        mainModules.stream()
+                                .filter(ProjectLayout::hasTestSources)
+                                .filter(
+                                        module ->
+                                                !testModules.contains(
+                                                        module.toAbsolutePath().normalize()))
+                                .map(module -> relativeModule(root, module))
+                                .sorted()
+                                .toList()));
+        Set<Path> testClasspathModules =
+                testModules.stream()
+                        .filter(
+                                module ->
+                                        Files.isRegularFile(buildSystem.testClasspathFile(module)))
+                        .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+        metadata.put("test_classpath_module_count", Integer.toString(testClasspathModules.size()));
+        metadata.put(
+                "missing_test_classpath_modules",
+                toJson(
+                        testModules.stream()
+                                .filter(module -> !testClasspathModules.contains(module))
+                                .map(module -> relativeModule(root, module))
+                                .sorted()
+                                .toList()));
+        metadata.put(
+                "stale_test_output_modules",
+                toJson(
+                        ProjectLayout.staleTestOutputModules(compiledOutputs).stream()
+                                .map(module -> relativeModule(root, module))
+                                .sorted()
+                                .toList()));
     }
 
     /** Prepares the K2 runtime for each captured compiler version, or the bundled one. */
-    private static void prepareKotlinRuntimes(List<Path> moduleDirectories, BuildSystem buildSystem) {
+    private static void prepareKotlinRuntimes(
+            List<Path> moduleDirectories, BuildSystem buildSystem) {
         var versions = new java.util.LinkedHashSet<String>();
         boolean capturedVersion = false;
         for (Path module : moduleDirectories) {
-            BuildSystem moduleBuild = BuildSystem.hasGradleMarker(module) ? BuildSystem.GRADLE
-                    : Files.isRegularFile(module.resolve("pom.xml")) ? BuildSystem.MAVEN : buildSystem;
+            BuildSystem moduleBuild =
+                    BuildSystem.hasGradleMarker(module)
+                            ? BuildSystem.GRADLE
+                            : Files.isRegularFile(module.resolve("pom.xml"))
+                                    ? BuildSystem.MAVEN
+                                    : buildSystem;
             Path output = moduleBuild.classpathFile(module).getParent();
             if (!Files.isDirectory(output)) continue;
             try (var settings = Files.newDirectoryStream(output, "quill-kotlin-*.properties")) {
                 for (Path file : settings) {
                     var properties = new java.util.Properties();
-                    try (var input = Files.newInputStream(file)) { properties.load(input); }
+                    try (var input = Files.newInputStream(file)) {
+                        properties.load(input);
+                    }
                     String captured = properties.getProperty("compilerVersion", "");
                     if (!captured.isBlank()) {
                         capturedVersion = true;
-                        String selected = org.treblereel.mcp.kotlin.KotlinRuntime.selectVersion(captured);
-                        if (selected == null) QuillLog.info("K2 " + captured + " is unsupported; semantic analysis will use indexed fallback");
+                        String selected =
+                                org.treblereel.mcp.kotlin.KotlinRuntime.selectVersion(captured);
+                        if (selected == null)
+                            QuillLog.info(
+                                    "K2 "
+                                            + captured
+                                            + " is unsupported; semantic analysis will use indexed fallback");
                         else versions.add(selected);
                     }
                 }
             } catch (IOException failure) {
-                QuillLog.info("Could not read captured Kotlin compiler settings: " + failure.getMessage());
+                QuillLog.info(
+                        "Could not read captured Kotlin compiler settings: "
+                                + failure.getMessage());
             }
         }
         if (!capturedVersion) versions.add(org.treblereel.mcp.kotlin.KotlinRuntime.version());
@@ -939,73 +1337,195 @@ public class ProjectInitializer {
                 org.treblereel.mcp.kotlin.KotlinRuntime.prepareVersion(selected);
                 QuillLog.info("K2 " + selected + " runtime ready");
             } catch (IOException failure) {
-                QuillLog.info("K2 " + selected + " runtime unavailable; Kotlin metadata analysis remains available. "
-                        + failure.getMessage());
+                QuillLog.info(
+                        "K2 "
+                                + selected
+                                + " runtime unavailable; Kotlin metadata analysis remains available. "
+                                + failure.getMessage());
             }
         }
     }
 
     private static List<KotlinDeclarationRecord> kotlinDeclarations(
-            Map<String, KotlinMetadataReader.Result> metadata,
-            Map<String, Integer> classIds) {
+            Map<String, KotlinMetadataReader.Result> metadata, Map<String, Integer> classIds) {
         List<KotlinDeclarationRecord> result = new ArrayList<>();
-        metadata.forEach((className, value) -> {
-            Integer classId = classIds.get(className);
-            if (classId == null || value.status() != KotlinMetadataReader.Status.PARSED) return;
-            String name = value.kotlinName() == null ? className : value.kotlinName();
-            result.add(new KotlinDeclarationRecord(classId, kotlinDeclarationKind(value), name,
-                    className, "", "kotlin_metadata", false, false, false,
-                    false, false, false,
-                    value.kind() == KotlinMetadataReader.Kind.SYNTHETIC, null, value.declarationTypes().get("CLASS")));
-            value.functions().forEach(function -> result.add(new KotlinDeclarationRecord(
-                    classId, "FUNCTION", function.name(), function.jvmName(),
-                    function.descriptor() == null ? "" : function.descriptor(),
-                    "kotlin_metadata", function.suspend(), function.extension(),
-                    function.hasDefaultParameters(), false, false, false,
-                    function.synthesized(), function.valueParameters(), value.declarationTypes().get(
-                            "FUNCTION|" + function.jvmName() + "|" + function.descriptor()))));
-            value.constructors().forEach(constructor -> result.add(new KotlinDeclarationRecord(
-                    classId, "CONSTRUCTOR", name.substring(Math.max(name.lastIndexOf('.'), name.lastIndexOf('$')) + 1), "<init>",
-                    constructor.descriptor() == null ? "" : constructor.descriptor(),
-                    "kotlin_metadata", false, false,
-                    constructor.valueParameters().stream().anyMatch(parameter -> parameter.hasDefault()),
-                    false, false, false, false, constructor.valueParameters(), value.declarationTypes().get(
-                            "CONSTRUCTOR|<init>|" + constructor.descriptor()))));
-            value.properties().forEach(property -> {
-                int before = result.size();
-                addPropertyDeclaration(result, classId, property, property.fieldName(),
-                        property.fieldDescriptor());
-                addPropertyDeclaration(result, classId, property, property.getterName(),
-                        property.getterDescriptor());
-                addPropertyDeclaration(result, classId, property, property.setterName(),
-                        property.setterDescriptor());
-                if (result.size() == before) {
-                    addPropertyDeclaration(result, classId, property, null, null);
-                }
-                for (int i = before; i < result.size(); i++) {
-                    var d = result.get(i);
-                    result.set(i, new KotlinDeclarationRecord(d.classId(), d.kind(), d.name(), d.jvmName(), d.descriptor(),
-                            d.semanticModel(), d.isSuspend(), d.extension(), d.hasDefaultParameters(), d.mutable(),
-                            d.lateinit(), d.delegated(), d.synthetic(), d.valueParameters(),
-                            value.declarationTypes().get("PROPERTY|" + property.name())));
-                }
-            });
-        });
+        metadata.forEach(
+                (className, value) -> {
+                    Integer classId = classIds.get(className);
+                    if (classId == null || value.status() != KotlinMetadataReader.Status.PARSED)
+                        return;
+                    String name = value.kotlinName() == null ? className : value.kotlinName();
+                    result.add(
+                            new KotlinDeclarationRecord(
+                                    classId,
+                                    kotlinDeclarationKind(value),
+                                    name,
+                                    className,
+                                    "",
+                                    "kotlin_metadata",
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    false,
+                                    value.kind() == KotlinMetadataReader.Kind.SYNTHETIC,
+                                    null,
+                                    value.declarationTypes().get("CLASS")));
+                    value.functions()
+                            .forEach(
+                                    function ->
+                                            result.add(
+                                                    new KotlinDeclarationRecord(
+                                                            classId,
+                                                            "FUNCTION",
+                                                            function.name(),
+                                                            function.jvmName(),
+                                                            function.descriptor() == null
+                                                                    ? ""
+                                                                    : function.descriptor(),
+                                                            "kotlin_metadata",
+                                                            function.suspend(),
+                                                            function.extension(),
+                                                            function.hasDefaultParameters(),
+                                                            false,
+                                                            false,
+                                                            false,
+                                                            function.synthesized(),
+                                                            function.valueParameters(),
+                                                            value.declarationTypes()
+                                                                    .get(
+                                                                            "FUNCTION|"
+                                                                                    + function
+                                                                                            .jvmName()
+                                                                                    + "|"
+                                                                                    + function
+                                                                                            .descriptor()))));
+                    value.constructors()
+                            .forEach(
+                                    constructor ->
+                                            result.add(
+                                                    new KotlinDeclarationRecord(
+                                                            classId,
+                                                            "CONSTRUCTOR",
+                                                            name.substring(
+                                                                    Math.max(
+                                                                                    name
+                                                                                            .lastIndexOf(
+                                                                                                    '.'),
+                                                                                    name
+                                                                                            .lastIndexOf(
+                                                                                                    '$'))
+                                                                            + 1),
+                                                            "<init>",
+                                                            constructor.descriptor() == null
+                                                                    ? ""
+                                                                    : constructor.descriptor(),
+                                                            "kotlin_metadata",
+                                                            false,
+                                                            false,
+                                                            constructor.valueParameters().stream()
+                                                                    .anyMatch(
+                                                                            parameter ->
+                                                                                    parameter
+                                                                                            .hasDefault()),
+                                                            false,
+                                                            false,
+                                                            false,
+                                                            false,
+                                                            constructor.valueParameters(),
+                                                            value.declarationTypes()
+                                                                    .get(
+                                                                            "CONSTRUCTOR|<init>|"
+                                                                                    + constructor
+                                                                                            .descriptor()))));
+                    value.properties()
+                            .forEach(
+                                    property -> {
+                                        int before = result.size();
+                                        addPropertyDeclaration(
+                                                result,
+                                                classId,
+                                                property,
+                                                property.fieldName(),
+                                                property.fieldDescriptor());
+                                        addPropertyDeclaration(
+                                                result,
+                                                classId,
+                                                property,
+                                                property.getterName(),
+                                                property.getterDescriptor());
+                                        addPropertyDeclaration(
+                                                result,
+                                                classId,
+                                                property,
+                                                property.setterName(),
+                                                property.setterDescriptor());
+                                        if (result.size() == before) {
+                                            addPropertyDeclaration(
+                                                    result, classId, property, null, null);
+                                        }
+                                        for (int i = before; i < result.size(); i++) {
+                                            var d = result.get(i);
+                                            result.set(
+                                                    i,
+                                                    new KotlinDeclarationRecord(
+                                                            d.classId(),
+                                                            d.kind(),
+                                                            d.name(),
+                                                            d.jvmName(),
+                                                            d.descriptor(),
+                                                            d.semanticModel(),
+                                                            d.isSuspend(),
+                                                            d.extension(),
+                                                            d.hasDefaultParameters(),
+                                                            d.mutable(),
+                                                            d.lateinit(),
+                                                            d.delegated(),
+                                                            d.synthetic(),
+                                                            d.valueParameters(),
+                                                            value.declarationTypes()
+                                                                    .get(
+                                                                            "PROPERTY|"
+                                                                                    + property
+                                                                                            .name())));
+                                        }
+                                    });
+                });
         return List.copyOf(result);
     }
 
-    private static void addPropertyDeclaration(List<KotlinDeclarationRecord> result, int classId,
-            KotlinMetadataReader.Property property, String jvmName, String descriptor) {
+    private static void addPropertyDeclaration(
+            List<KotlinDeclarationRecord> result,
+            int classId,
+            KotlinMetadataReader.Property property,
+            String jvmName,
+            String descriptor) {
         if (jvmName == null && descriptor != null) return;
-        if (jvmName == null && result.stream().anyMatch(value -> value.classId() == classId
-                && "PROPERTY".equals(value.kind()) && property.name().equals(value.name()))) {
+        if (jvmName == null
+                && result.stream()
+                        .anyMatch(
+                                value ->
+                                        value.classId() == classId
+                                                && "PROPERTY".equals(value.kind())
+                                                && property.name().equals(value.name()))) {
             return;
         }
-        result.add(new KotlinDeclarationRecord(
-                classId, "PROPERTY", property.name(), jvmName,
-                descriptor == null ? "" : descriptor,
-                "kotlin_metadata", false, property.extension(), false,
-                property.mutable(), property.lateinit(), property.delegated(), false));
+        result.add(
+                new KotlinDeclarationRecord(
+                        classId,
+                        "PROPERTY",
+                        property.name(),
+                        jvmName,
+                        descriptor == null ? "" : descriptor,
+                        "kotlin_metadata",
+                        false,
+                        property.extension(),
+                        false,
+                        property.mutable(),
+                        property.lateinit(),
+                        property.delegated(),
+                        false));
     }
 
     private static String kotlinDeclarationKind(KotlinMetadataReader.Result value) {
@@ -1036,37 +1556,43 @@ public class ProjectInitializer {
 
     public static String serviceRegistrationsJson(
             List<ServiceProviderScanner.Registration> registrations) {
-        List<Map<String, Object>> rows = registrations.stream()
-                .map(registration -> {
-                    Map<String, Object> row = new LinkedHashMap<>();
-                    row.put("serviceType", registration.serviceType());
-                    row.put("providerType", registration.providerType());
-                    row.put("descriptorPath", registration.descriptorPath());
-                    row.put("line", registration.line());
-                    return row;
-                })
-                .toList();
+        List<Map<String, Object>> rows =
+                registrations.stream()
+                        .map(
+                                registration -> {
+                                    Map<String, Object> row = new LinkedHashMap<>();
+                                    row.put("serviceType", registration.serviceType());
+                                    row.put("providerType", registration.providerType());
+                                    row.put("descriptorPath", registration.descriptorPath());
+                                    row.put("line", registration.line());
+                                    return row;
+                                })
+                        .toList();
         return toJson(rows);
     }
 
     public static String frameworkEndpointsJson(List<FrameworkEndpointRecord> endpoints) {
-        List<Map<String, Object>> rows = endpoints.stream().map(endpoint -> {
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("classId", endpoint.classId());
-            row.put("className", endpoint.className());
-            row.put("methodName", endpoint.methodName());
-            row.put("signature", endpoint.signature());
-            row.put("descriptor", endpoint.descriptor());
-            row.put("framework", endpoint.framework());
-            row.put("httpMethods", endpoint.httpMethods());
-            row.put("classPaths", endpoint.classPaths());
-            row.put("methodPaths", endpoint.methodPaths());
-            row.put("annotations", endpoint.annotations());
-            row.put("declaringClassId", endpoint.declaringClassId());
-            row.put("declaringClassName", endpoint.declaringClassName());
-            row.put("mappingSources", endpoint.mappingSources());
-            return row;
-        }).toList();
+        List<Map<String, Object>> rows =
+                endpoints.stream()
+                        .map(
+                                endpoint -> {
+                                    Map<String, Object> row = new LinkedHashMap<>();
+                                    row.put("classId", endpoint.classId());
+                                    row.put("className", endpoint.className());
+                                    row.put("methodName", endpoint.methodName());
+                                    row.put("signature", endpoint.signature());
+                                    row.put("descriptor", endpoint.descriptor());
+                                    row.put("framework", endpoint.framework());
+                                    row.put("httpMethods", endpoint.httpMethods());
+                                    row.put("classPaths", endpoint.classPaths());
+                                    row.put("methodPaths", endpoint.methodPaths());
+                                    row.put("annotations", endpoint.annotations());
+                                    row.put("declaringClassId", endpoint.declaringClassId());
+                                    row.put("declaringClassName", endpoint.declaringClassName());
+                                    row.put("mappingSources", endpoint.mappingSources());
+                                    return row;
+                                })
+                        .toList();
         return toJson(rows);
     }
 
@@ -1085,19 +1611,27 @@ public class ProjectInitializer {
     }
 
     public static List<Path> findClassesDirs(Path root) {
-        return independentOutputs(root,ProjectLayout.discoverClassesDirs(root,false).outputs()).stream().map(ProjectLayout.CompiledOutput::directory).distinct().toList();
+        return independentOutputs(root, ProjectLayout.discoverClassesDirs(root, false).outputs())
+                .stream()
+                .map(ProjectLayout.CompiledOutput::directory)
+                .distinct()
+                .toList();
     }
 
     public static List<Path> findIndexableClassesDirs(Path root) {
-        return independentOutputs(root,ProjectLayout.discoverClassesDirs(root,false).outputs()).stream()
+        return independentOutputs(root, ProjectLayout.discoverClassesDirs(root, false).outputs())
+                .stream()
                 .filter(output -> !output.sourceSet().equals("test"))
-                .map(ProjectLayout.CompiledOutput::directory).toList();
+                .map(ProjectLayout.CompiledOutput::directory)
+                .toList();
     }
 
     public static List<Path> findMainClassesDirs(Path root) {
-        return independentOutputs(root,ProjectLayout.discoverClassesDirs(root,false).outputs()).stream()
+        return independentOutputs(root, ProjectLayout.discoverClassesDirs(root, false).outputs())
+                .stream()
                 .filter(output -> output.sourceSet().equals("main"))
-                .map(ProjectLayout.CompiledOutput::directory).toList();
+                .map(ProjectLayout.CompiledOutput::directory)
+                .toList();
     }
 
     public static String computeStateFingerprint(Path root, List<Path> classesDirs) {
@@ -1108,20 +1642,39 @@ public class ProjectInitializer {
         return java.util.Objects.equals(expectedHead, GitAnalyzer.resolveHead(root));
     }
 
-    static boolean indexInputsMatch(Path root, String expectedInputs, String expectedState,
-            List<Path> classesDirs, Map<String,String> jvmSources, List<Path> sourceRoots) {
-        boolean worktreeMatches = expectedInputs.equals(WorktreeInspector.inspect(root).indexInputFingerprint());
-        boolean stateMatches = expectedState.equals(ProjectLayout.computeStateFingerprint(root, classesDirs));
-        boolean sourcesMatch = jvmSources.equals(org.treblereel.mcp.core.SourceFileHashes.captureInputsCached(root, sourceRoots));
+    static boolean indexInputsMatch(
+            Path root,
+            String expectedInputs,
+            String expectedState,
+            List<Path> classesDirs,
+            Map<String, String> jvmSources,
+            List<Path> sourceRoots) {
+        boolean worktreeMatches =
+                expectedInputs.equals(WorktreeInspector.inspect(root).indexInputFingerprint());
+        boolean stateMatches =
+                expectedState.equals(ProjectLayout.computeStateFingerprint(root, classesDirs));
+        boolean sourcesMatch =
+                jvmSources.equals(
+                        org.treblereel.mcp.core.SourceFileHashes.captureInputsCached(
+                                root, sourceRoots));
         if (!worktreeMatches || !stateMatches || !sourcesMatch)
-            QuillLog.info("Publication input checks: worktree=" + worktreeMatches
-                    + ", compiled state=" + stateMatches + ", JVM sources=" + sourcesMatch);
+            QuillLog.info(
+                    "Publication input checks: worktree="
+                            + worktreeMatches
+                            + ", compiled state="
+                            + stateMatches
+                            + ", JVM sources="
+                            + sourcesMatch);
         return worktreeMatches && stateMatches && sourcesMatch;
     }
 
     private static String headChangedMessage(String phase, String expected, String actual) {
-        return "Git HEAD changed " + phase + " (expected " + displayCommit(expected)
-                + ", found " + displayCommit(actual)
+        return "Git HEAD changed "
+                + phase
+                + " (expected "
+                + displayCommit(expected)
+                + ", found "
+                + displayCommit(actual)
                 + "); the stale index was not activated. Retry `quill update`.";
     }
 
@@ -1131,17 +1684,22 @@ public class ProjectInitializer {
     }
 
     private static String describeIndexInputs(WorktreeInspector.Snapshot snapshot) {
-        var changes = snapshot.changes().stream().filter(change -> WorktreeInspector.isIndexInputPath(change.projectPath())).toList();
+        var changes =
+                snapshot.changes().stream()
+                        .filter(change -> WorktreeInspector.isIndexInputPath(change.projectPath()))
+                        .toList();
         if (changes.isEmpty()) {
             return "No dirty indexed paths are visible; compiled outputs or ignored sources may have changed.";
         }
         int limit = Math.min(10, changes.size());
-        String paths = changes.stream()
-                .limit(limit)
-                .map(change -> change.status() + ":" + change.projectPath())
-                .collect(java.util.stream.Collectors.joining(", "));
+        String paths =
+                changes.stream()
+                        .limit(limit)
+                        .map(change -> change.status() + ":" + change.projectPath())
+                        .collect(java.util.stream.Collectors.joining(", "));
         int remaining = changes.size() - limit;
-        return "Current dirty indexed paths: " + paths
+        return "Current dirty indexed paths: "
+                + paths
                 + (remaining > 0 ? " (and " + remaining + " more)." : ".");
     }
 
@@ -1153,5 +1711,4 @@ public class ProjectInitializer {
         String message = current.getMessage();
         return message == null || message.isBlank() ? current.getClass().getSimpleName() : message;
     }
-
 }

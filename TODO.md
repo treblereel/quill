@@ -110,12 +110,15 @@ one session of each; every other session only did the handshake and tools/list.
   Native first query on caseflows under load average 7-13: without the file 18.9 s and one 30 s
   timeout; with it 11.0, 11.7 and 20.6 s. Still open: the rest of the first preparation (worktree
   walk, resolveHead, source hashes) and (b) for projects whose first preparation stays long.
-- [ ] Orphaned `.db.<uuid>.tmp` files and journals from interrupted refreshes are never removed:
+- [x] Orphaned `.db.<uuid>.tmp` files and journals from interrupted refreshes are never removed:
   3.9 GB in caseflows/.quill, dating from October. Clean them up at startup when no other server
   holds the leader lock.
 
 ### change_session in use
 
+  Done: indexing stages its database only under `.quill/index.lock`, so the start of every indexing
+  run (lock held) removes `.<index>.db.<uuid>.tmp` files and their -journal/-wal/-shm siblings and
+  logs the space freed. caseflows is cleaned on its next index refresh by a server on this build.
 - [x] change_session took 3.9 s and 5.1 s per call. Profile it and set a target for repeat calls.
   Profiled 2026-11-21. On joker it takes 50-90 ms; on caseflows 3.2-3.5 s per call in the native
   image (1.5 s on the JVM), repeats included. A wall-clock profile (thread dumps every 100 ms) put

@@ -1,6 +1,5 @@
 package org.treblereel.mcp.index;
 
-import org.treblereel.mcp.db.IndexSchema;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
@@ -24,9 +23,10 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.stream.Stream;
 import org.jdbi.v3.core.Jdbi;
 import org.treblereel.mcp.core.GitAnalyzer;
-import org.treblereel.mcp.db.IndexRepository;
-import org.treblereel.mcp.db.QuillDatabase;
 import org.treblereel.mcp.core.Json;
+import org.treblereel.mcp.db.IndexRepository;
+import org.treblereel.mcp.db.IndexSchema;
+import org.treblereel.mcp.db.QuillDatabase;
 import org.treblereel.mcp.diagnostics.QuillLog;
 
 /**
@@ -38,11 +38,14 @@ import org.treblereel.mcp.diagnostics.QuillLog;
 public final class ProjectIndexStore {
 
     private static final int MAX_INDEXES = 5;
+
     /**
-     * Disk budget for retained generations besides the active one; a large project's generations are
-     * hundreds of MB each, so the count alone let five of them hold gigabytes. One fallback is always kept.
+     * Disk budget for retained generations besides the active one; a large project's generations
+     * are hundreds of MB each, so the count alone let five of them hold gigabytes. One fallback is
+     * always kept.
      */
     static final long DEFAULT_INDEX_CACHE_BYTES = 1L << 30;
+
     static final java.time.Duration OUTDATED_GENERATION_GRACE = java.time.Duration.ofDays(1);
     private static final ObjectMapper MAPPER = Json.MAPPER;
     private static final ConcurrentMap<Path, Object> VALIDATION_LOCKS = new ConcurrentHashMap<>();
@@ -52,8 +55,8 @@ public final class ProjectIndexStore {
     private ProjectIndexStore() {}
 
     public static String createIndexId(String commitHash) {
-        String snapshot = commitHash != null && !"unknown".equals(commitHash)
-                ? commitHash : "nocommit";
+        String snapshot =
+                commitHash != null && !"unknown".equals(commitHash) ? commitHash : "nocommit";
         return snapshot + "-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     }
 
@@ -73,8 +76,11 @@ public final class ProjectIndexStore {
         updateRefs(root, commitHash, indexId, refs -> cleanupLru(root, refs, indexId));
     }
 
-    static void updateRefs(Path root, String commitHash, String indexId,
-            java.util.function.Consumer<Map<String,String>> afterCommit) {
+    static void updateRefs(
+            Path root,
+            String commitHash,
+            String indexId,
+            java.util.function.Consumer<Map<String, String>> afterCommit) {
         Path refsPath = root.resolve(".quill/refs.json");
         Map<String, String> refs = readRefs(refsPath);
         if (commitHash != null && !"unknown".equals(commitHash)) {
@@ -98,7 +104,9 @@ public final class ProjectIndexStore {
         }
     }
 
-    /** Rejects an incomplete or corrupt staging database before it can become visible to readers. */
+    /**
+     * Rejects an incomplete or corrupt staging database before it can become visible to readers.
+     */
     public static void validateForPublication(Path database) {
         VALID_DATABASES.remove(database.toAbsolutePath().normalize());
         if (validatedDatabase(database).isEmpty()) {
@@ -127,7 +135,8 @@ public final class ProjectIndexStore {
         }
     }
 
-    static void cleanupLru(Path root, Map<String, String> refs, String activeIndex, long budgetBytes) {
+    static void cleanupLru(
+            Path root, Map<String, String> refs, String activeIndex, long budgetBytes) {
         Path quillDir = root.resolve(".quill");
         // Generations with an outdated schema can never be served by this version. They are kept
         // until a replacement is published (this runs after activation) and removed here; their
@@ -144,18 +153,22 @@ public final class ProjectIndexStore {
         }
         List<Path> databases;
         try (Stream<Path> files = Files.list(quillDir)) {
-            databases = files
-                    .filter(Files::isRegularFile)
-                    .filter(path -> path.getFileName().toString().endsWith(".db"))
-                    .filter(path -> !path.getFileName().toString().startsWith("."))
-                    .sorted(Comparator.comparing((Path path) -> {
-                        try {
-                            return Files.getLastModifiedTime(path);
-                        } catch (IOException ex) {
-                            return java.nio.file.attribute.FileTime.fromMillis(0);
-                        }
-                    }).reversed())
-                    .toList();
+            databases =
+                    files.filter(Files::isRegularFile)
+                            .filter(path -> path.getFileName().toString().endsWith(".db"))
+                            .filter(path -> !path.getFileName().toString().startsWith("."))
+                            .sorted(
+                                    Comparator.comparing(
+                                                    (Path path) -> {
+                                                        try {
+                                                            return Files.getLastModifiedTime(path);
+                                                        } catch (IOException ex) {
+                                                            return java.nio.file.attribute.FileTime
+                                                                    .fromMillis(0);
+                                                        }
+                                                    })
+                                            .reversed())
+                            .toList();
         } catch (IOException e) {
             QuillLog.warn("could not inspect index cache: " + e.getMessage());
             return;
@@ -171,7 +184,11 @@ public final class ProjectIndexStore {
             String hash = fileName.substring(0, fileName.length() - ".db".length());
             if (hash.equals(activeIndex)) continue;
             long size;
-            try { size = Files.size(database); } catch (IOException unavailable) { size = 0; }
+            try {
+                size = Files.size(database);
+            } catch (IOException unavailable) {
+                size = 0;
+            }
             boolean withinBudget = fallbacks == 0 || retainedBytes + size <= budgetBytes;
             if (!keptHashes.contains(hash) && keptHashes.size() < MAX_INDEXES && withinBudget) {
                 keptHashes.add(hash);
@@ -182,9 +199,13 @@ public final class ProjectIndexStore {
             }
         }
 
-        refs.entrySet().removeIf(entry -> (activeIndex == null || !activeIndex.equals(entry.getValue()))
-                && (!keptHashes.contains(entry.getValue())
-                    || referencedDatabase(root, entry.getValue(), null) == null));
+        refs.entrySet()
+                .removeIf(
+                        entry ->
+                                (activeIndex == null || !activeIndex.equals(entry.getValue()))
+                                        && (!keptHashes.contains(entry.getValue())
+                                                || referencedDatabase(root, entry.getValue(), null)
+                                                        == null));
         writeRefs(root.resolve(".quill/refs.json"), refs);
     }
 
@@ -197,9 +218,10 @@ public final class ProjectIndexStore {
         if (!Files.isDirectory(quillDir)) return List.of();
         List<Path> outdated = new ArrayList<>();
         try (Stream<Path> files = Files.list(quillDir)) {
-            for (Path database : files.filter(Files::isRegularFile)
-                    .filter(path -> path.getFileName().toString().endsWith(".db"))
-                    .toList()) {
+            for (Path database :
+                    files.filter(Files::isRegularFile)
+                            .filter(path -> path.getFileName().toString().endsWith(".db"))
+                            .toList()) {
                 try {
                     int version = IndexSchema.inspectVersion(database);
                     if (version >= 0 && version < IndexSchema.VERSION) {
@@ -212,8 +234,8 @@ public final class ProjectIndexStore {
                 }
             }
         } catch (IOException e) {
-            throw new IllegalStateException("Could not inspect index generations under "
-                    + quillDir, e);
+            throw new IllegalStateException(
+                    "Could not inspect index generations under " + quillDir, e);
         }
         return List.copyOf(outdated);
     }
@@ -226,8 +248,10 @@ public final class ProjectIndexStore {
         if (!Files.exists(refsPath)) return new RefsState(new LinkedHashMap<>(), true);
         for (int attempt = 0; attempt < 3; attempt++) {
             try {
-                Map<String, String> refs = MAPPER.readValue(refsPath.toFile(),
-                        new TypeReference<LinkedHashMap<String, String>>() {});
+                Map<String, String> refs =
+                        MAPPER.readValue(
+                                refsPath.toFile(),
+                                new TypeReference<LinkedHashMap<String, String>>() {});
                 return new RefsState(refs, true);
             } catch (IOException e) {
                 if (attempt == 2) return new RefsState(new LinkedHashMap<>(), false);
@@ -250,9 +274,11 @@ public final class ProjectIndexStore {
     private static boolean writeRefsOrThrow(Path refsPath, Map<String, String> refs) {
         // Other Quill servers watch this file; an identical rewrite would only wake them.
         RefsState existing = readRefsState(refsPath);
-        if (existing.readable() && Files.isRegularFile(refsPath) && existing.refs().equals(refs)) return false;
-        Path temp = refsPath.resolveSibling("." + refsPath.getFileName() + "."
-                + UUID.randomUUID() + ".tmp");
+        if (existing.readable() && Files.isRegularFile(refsPath) && existing.refs().equals(refs))
+            return false;
+        Path temp =
+                refsPath.resolveSibling(
+                        "." + refsPath.getFileName() + "." + UUID.randomUUID() + ".tmp");
         try {
             Files.createDirectories(refsPath.toAbsolutePath().normalize().getParent());
             MAPPER.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), refs);
@@ -296,10 +322,17 @@ public final class ProjectIndexStore {
         Path from = source.toAbsolutePath().normalize(), to = target.toAbsolutePath().normalize();
         ValidatedDatabase validated = VALID_DATABASES.get(from);
         FileIdentity before = null;
-        if (validated != null) try { before = FileIdentity.read(from); }
-        catch (IOException unavailable) { validated = null; }
+        if (validated != null)
+            try {
+                before = FileIdentity.read(from);
+            } catch (IOException unavailable) {
+                validated = null;
+            }
         try {
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE,
+            Files.move(
+                    source,
+                    target,
+                    StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException e) {
             Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
@@ -309,20 +342,64 @@ public final class ProjectIndexStore {
             try {
                 FileIdentity after = FileIdentity.read(to);
                 // Renaming changes ctime, but the validated inode, bytes and mtime must survive.
-                if (validated.identity().equals(before) && before.key() != null && before.changed() != null
-                        && before.key().equals(after.key()) && before.size() == after.size()
+                if (validated.identity().equals(before)
+                        && before.key() != null
+                        && before.changed() != null
+                        && before.key().equals(after.key())
+                        && before.size() == after.size()
                         && before.modified().equals(after.modified())) {
-                    VALID_DATABASES.put(to, new ValidatedDatabase(after, validated.indexId(), validated.lastCommit()));
+                    VALID_DATABASES.put(
+                            to,
+                            new ValidatedDatabase(
+                                    after, validated.indexId(), validated.lastCommit()));
                 }
-            } catch (IOException unavailable) { /* The reader will validate the final path instead. */ }
+            } catch (IOException unavailable) {
+                /* The reader will validate the final path instead. */
+            }
         }
+    }
+
+    private static final java.util.regex.Pattern STAGED_DATABASE =
+            java.util.regex.Pattern.compile(
+                    "\\..+\\.db\\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.tmp(-journal|-wal|-shm)?");
+
+    /**
+     * Removes staged index databases (and their SQLite side files) that an indexing run left behind
+     * when it was killed before publishing or discarding them. Indexing stages its database only
+     * while holding the project's index lock, so the caller must hold it: then no staged file can
+     * still be in use. Returns the bytes freed.
+     */
+    public static long removeAbandonedStagedDatabases(Path root) {
+        Path quill = root.resolve(".quill");
+        if (!Files.isDirectory(quill) || Files.isSymbolicLink(quill)) return 0;
+        long freed = 0;
+        try (var files = Files.list(quill)) {
+            for (Path file : files.toList()) {
+                if (!STAGED_DATABASE.matcher(file.getFileName().toString()).matches()
+                        || !Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    continue;
+                try {
+                    long size = Files.size(file);
+                    if (Files.deleteIfExists(file)) freed += size;
+                } catch (IOException ignored) {
+                    QuillLog.swallowed(ignored);
+                }
+            }
+        } catch (IOException | RuntimeException unreadable) {
+            QuillLog.swallowed(unreadable);
+        }
+        return freed;
     }
 
     public static void deleteDatabaseArtifacts(Path dbPath) {
         VALID_DATABASES.remove(dbPath.toAbsolutePath().normalize());
         VALIDATION_LOCKS.remove(dbPath.toAbsolutePath().normalize());
-        for (Path path : List.of(dbPath, Path.of(dbPath + "-wal"), Path.of(dbPath + "-shm"),
-                Path.of(dbPath + "-journal"))) {
+        for (Path path :
+                List.of(
+                        dbPath,
+                        Path.of(dbPath + "-wal"),
+                        Path.of(dbPath + "-shm"),
+                        Path.of(dbPath + "-journal"))) {
             try {
                 Files.deleteIfExists(path);
             } catch (IOException ignored) {
@@ -343,8 +420,8 @@ public final class ProjectIndexStore {
             if (active != null) return active;
 
             String branch = GitAnalyzer.resolveCurrentBranch(root);
-            Path branchDb = branch != null
-                    ? referencedDatabase(root, refs.get(branch), head) : null;
+            Path branchDb =
+                    branch != null ? referencedDatabase(root, refs.get(branch), head) : null;
             if (branchDb != null) return branchDb;
         } else {
             Path active = referencedDatabase(root, refs.get("@worktree"), null);
@@ -370,13 +447,15 @@ public final class ProjectIndexStore {
                 .distinct()
                 .map(indexId -> referencedDatabase(root, indexId, null))
                 .filter(Objects::nonNull)
-                .max(Comparator.comparing(path -> {
-                    try {
-                        return Files.getLastModifiedTime(path);
-                    } catch (IOException ignored) {
-                        return java.nio.file.attribute.FileTime.fromMillis(0);
-                    }
-                }))
+                .max(
+                        Comparator.comparing(
+                                path -> {
+                                    try {
+                                        return Files.getLastModifiedTime(path);
+                                    } catch (IOException ignored) {
+                                        return java.nio.file.attribute.FileTime.fromMillis(0);
+                                    }
+                                }))
                 .orElse(null);
     }
 
@@ -385,8 +464,10 @@ public final class ProjectIndexStore {
     }
 
     private static Path referencedDatabase(Path root, String indexId, String expectedCommit) {
-        if (indexId == null || indexId.isBlank()
-                || indexId.contains("/") || indexId.contains("\\")) {
+        if (indexId == null
+                || indexId.isBlank()
+                || indexId.contains("/")
+                || indexId.contains("\\")) {
             return null;
         }
         Path database = root.resolve(".quill").resolve(indexId + ".db").normalize();
@@ -396,26 +477,35 @@ public final class ProjectIndexStore {
         ValidatedDatabase validated = validatedDatabase(database).orElse(null);
         if (validated == null || !indexId.equals(validated.indexId())) return null;
         return expectedCommit == null || expectedCommit.equals(validated.lastCommit())
-                ? database : null;
+                ? database
+                : null;
     }
 
     private static Map<String, String> refsForRead(Path root) {
         Path refsPath = root.resolve(".quill/refs.json");
         RefsState state = readRefsState(refsPath);
-        boolean invalidTarget = state.refs().values().stream().distinct()
-                .anyMatch(indexId -> referencedDatabase(root, indexId, null) == null);
+        boolean invalidTarget =
+                state.refs().values().stream()
+                        .distinct()
+                        .anyMatch(indexId -> referencedDatabase(root, indexId, null) == null);
         boolean orphanedDatabases = state.refs().isEmpty() && hasDatabases(root);
         if (state.readable() && !invalidTarget && !orphanedDatabases) return state.refs();
-        // Another Quill version shares this project: its generations are intact, only unreadable here.
+        // Another Quill version shares this project: its generations are intact, only unreadable
+        // here.
         // Rewriting refs.json would wake that server to rewrite them back, so read this version's
         // generations alongside its refs without touching the file.
-        if (state.readable() && !orphanedDatabases && state.refs().values().stream().distinct()
-                .filter(indexId -> referencedDatabase(root, indexId, null) == null)
-                .allMatch(indexId -> foreignSchema(root, indexId))) {
+        if (state.readable()
+                && !orphanedDatabases
+                && state.refs().values().stream()
+                        .distinct()
+                        .filter(indexId -> referencedDatabase(root, indexId, null) == null)
+                        .allMatch(indexId -> foreignSchema(root, indexId))) {
             return withCandidates(root, state.refs());
         }
-        String reason = !state.readable() ? "refs_corrupt"
-                : invalidTarget ? "referenced_generation_invalid" : "refs_missing";
+        String reason =
+                !state.readable()
+                        ? "refs_corrupt"
+                        : invalidTarget ? "referenced_generation_invalid" : "refs_missing";
         return recoverRefs(root, state.refs(), reason);
     }
 
@@ -423,8 +513,10 @@ public final class ProjectIndexStore {
             Path root, Map<String, String> existingRefs, String reason) {
         // Another reader may have repaired the file while this reader was waiting for the lock.
         RefsState current = readRefsState(root.resolve(".quill/refs.json"));
-        if (current.readable() && !current.refs().isEmpty()
-                && current.refs().values().stream().distinct()
+        if (current.readable()
+                && !current.refs().isEmpty()
+                && current.refs().values().stream()
+                        .distinct()
                         .allMatch(indexId -> referencedDatabase(root, indexId, null) != null)) {
             return current.refs();
         }
@@ -434,11 +526,17 @@ public final class ProjectIndexStore {
         if (!recovered.isEmpty()) {
             String head = GitAnalyzer.resolveHead(root);
             boolean refsChanged = writeRefs(root.resolve(".quill/refs.json"), recovered);
-            String selected = head != null ? recovered.get(headRef(head)) : recovered.get("@worktree");
+            String selected =
+                    head != null ? recovered.get(headRef(head)) : recovered.get("@worktree");
             if (selected == null) selected = candidates.get(0).indexId();
             writeRecovery(root, new RecoveryStatus(reason, selected, Instant.now().toString()));
-            if (refsChanged) QuillLog.info("Recovered index refs; using generation " + selected
-                    + " (" + reason + ").");
+            if (refsChanged)
+                QuillLog.info(
+                        "Recovered index refs; using generation "
+                                + selected
+                                + " ("
+                                + reason
+                                + ").");
         }
         return recovered;
     }
@@ -447,13 +545,18 @@ public final class ProjectIndexStore {
         return withCandidates(root, existingRefs, databaseCandidates(root));
     }
 
-    /** The readable refs of {@code existingRefs} plus this version's published generations by commit. */
-    private static Map<String, String> withCandidates(Path root, Map<String, String> existingRefs,
-            List<DatabaseCandidate> candidates) {
+    /**
+     * The readable refs of {@code existingRefs} plus this version's published generations by
+     * commit.
+     */
+    private static Map<String, String> withCandidates(
+            Path root, Map<String, String> existingRefs, List<DatabaseCandidate> candidates) {
         Map<String, String> recovered = new LinkedHashMap<>();
-        existingRefs.forEach((ref, indexId) -> {
-            if (referencedDatabase(root, indexId, null) != null) recovered.put(ref, indexId);
-        });
+        existingRefs.forEach(
+                (ref, indexId) -> {
+                    if (referencedDatabase(root, indexId, null) != null)
+                        recovered.put(ref, indexId);
+                });
         for (DatabaseCandidate candidate : candidates) {
             if (candidate.lastCommit() == null || "unknown".equals(candidate.lastCommit())) {
                 recovered.putIfAbsent("@worktree", candidate.indexId());
@@ -472,7 +575,8 @@ public final class ProjectIndexStore {
 
     /** A healthy generation file whose schema belongs to another Quill version. */
     private static boolean foreignSchema(Path root, String indexId) {
-        if (indexId == null || indexId.isBlank() || indexId.contains("/") || indexId.contains("\\")) return false;
+        if (indexId == null || indexId.isBlank() || indexId.contains("/") || indexId.contains("\\"))
+            return false;
         Path database = root.resolve(".quill").resolve(indexId + ".db");
         try {
             int version = org.treblereel.mcp.db.IndexSchema.inspectVersion(database);
@@ -488,23 +592,29 @@ public final class ProjectIndexStore {
         if (!Files.isDirectory(quillDir)) return List.of();
         List<Path> paths;
         try (Stream<Path> files = Files.list(quillDir)) {
-            paths = files.filter(Files::isRegularFile)
-                    .filter(path -> path.getFileName().toString().endsWith(".db"))
-                    .filter(path -> !path.getFileName().toString().startsWith("."))
-                    .sorted(Comparator.comparing(ProjectIndexStore::lastModified).reversed())
-                    .toList();
+            paths =
+                    files.filter(Files::isRegularFile)
+                            .filter(path -> path.getFileName().toString().endsWith(".db"))
+                            .filter(path -> !path.getFileName().toString().startsWith("."))
+                            .sorted(
+                                    Comparator.comparing(ProjectIndexStore::lastModified)
+                                            .reversed())
+                            .toList();
         } catch (IOException e) {
             return List.of();
         }
         List<DatabaseCandidate> result = new ArrayList<>();
         for (Path path : paths) {
-            validatedDatabase(path).ifPresent(validated -> {
-                String name = path.getFileName().toString();
-                String indexId = name.substring(0, name.length() - 3);
-                if (indexId.equals(validated.indexId())) {
-                    result.add(new DatabaseCandidate(indexId, validated.lastCommit()));
-                }
-            });
+            validatedDatabase(path)
+                    .ifPresent(
+                            validated -> {
+                                String name = path.getFileName().toString();
+                                String indexId = name.substring(0, name.length() - 3);
+                                if (indexId.equals(validated.indexId())) {
+                                    result.add(
+                                            new DatabaseCandidate(indexId, validated.lastCommit()));
+                                }
+                            });
         }
         return result;
     }
@@ -513,9 +623,11 @@ public final class ProjectIndexStore {
         Path dir = root.resolve(".quill");
         if (!Files.isDirectory(dir)) return false;
         try (Stream<Path> files = Files.list(dir)) {
-            return files.anyMatch(path -> Files.isRegularFile(path)
-                    && path.getFileName().toString().endsWith(".db")
-                    && !path.getFileName().toString().startsWith("."));
+            return files.anyMatch(
+                    path ->
+                            Files.isRegularFile(path)
+                                    && path.getFileName().toString().endsWith(".db")
+                                    && !path.getFileName().toString().startsWith("."));
         } catch (IOException e) {
             return false;
         }
@@ -524,11 +636,16 @@ public final class ProjectIndexStore {
     private static Optional<ValidatedDatabase> validatedDatabase(Path database) {
         Path normalized = database.toAbsolutePath().normalize();
         FileIdentity identity;
-        try { identity = FileIdentity.read(normalized); }
-        catch (RuntimeException | IOException unavailable) { VALID_DATABASES.remove(normalized); return Optional.empty(); }
+        try {
+            identity = FileIdentity.read(normalized);
+        } catch (RuntimeException | IOException unavailable) {
+            VALID_DATABASES.remove(normalized);
+            return Optional.empty();
+        }
         ValidatedDatabase cached = VALID_DATABASES.get(normalized);
         if (cached != null && cached.identity().equals(identity)) return Optional.of(cached);
-        // quick_check reads the whole file, seconds for a large index: never under the map's bin lock, which
+        // quick_check reads the whole file, seconds for a large index: never under the map's bin
+        // lock, which
         // would stall unrelated paths, and once per path at a time.
         synchronized (VALIDATION_LOCKS.computeIfAbsent(normalized, ignored -> new Object())) {
             cached = VALID_DATABASES.get(normalized);
@@ -544,33 +661,53 @@ public final class ProjectIndexStore {
     private static ValidatedDatabase validate(Path path, FileIdentity identity) {
         try {
             Jdbi jdbi = QuillDatabase.open(path);
-            boolean healthy = jdbi.withHandle(handle -> handle.createQuery("PRAGMA quick_check")
-                    .mapTo(String.class).list().stream().allMatch("ok"::equalsIgnoreCase));
+            boolean healthy =
+                    jdbi.withHandle(
+                            handle ->
+                                    handle
+                                            .createQuery("PRAGMA quick_check")
+                                            .mapTo(String.class)
+                                            .list()
+                                            .stream()
+                                            .allMatch("ok"::equalsIgnoreCase));
             if (!healthy) return null;
-            Map<String, String> metadata = jdbi.withHandle(handle -> new IndexRepository(handle).getMetadata());
+            Map<String, String> metadata =
+                    jdbi.withHandle(handle -> new IndexRepository(handle).getMetadata());
             String indexId = metadata.get("index_id");
-            if (indexId == null || indexId.isBlank() || !identity.equals(FileIdentity.read(path))) return null;
-            return new ValidatedDatabase(identity, indexId, metadata.getOrDefault("last_commit", "unknown"));
+            if (indexId == null || indexId.isBlank() || !identity.equals(FileIdentity.read(path)))
+                return null;
+            return new ValidatedDatabase(
+                    identity, indexId, metadata.getOrDefault("last_commit", "unknown"));
         } catch (RuntimeException | IOException unavailable) {
             return null;
         }
     }
 
-    /** Databases removed outside {@link #deleteDatabaseArtifacts} would otherwise stay remembered for good. */
+    /**
+     * Databases removed outside {@link #deleteDatabaseArtifacts} would otherwise stay remembered
+     * for good.
+     */
     private static void forgetMissingDatabases() {
         if (VALID_DATABASES.size() + VALIDATION_LOCKS.size() <= 128) return;
         VALID_DATABASES.keySet().removeIf(path -> !Files.exists(path));
-        VALIDATION_LOCKS.keySet().removeIf(path -> !VALID_DATABASES.containsKey(path) && !Files.exists(path));
+        VALIDATION_LOCKS
+                .keySet()
+                .removeIf(path -> !VALID_DATABASES.containsKey(path) && !Files.exists(path));
     }
 
     public static Optional<RecoveryStatus> readRecovery(Path root) {
         Path recovery = root.resolve(".quill/recovery.json");
         if (!Files.isRegularFile(recovery)) return Optional.empty();
         try {
-            Map<String, String> values = MAPPER.readValue(recovery.toFile(),
-                    new TypeReference<LinkedHashMap<String, String>>() {});
-            return Optional.of(new RecoveryStatus(values.get("reason"),
-                    values.get("selected_index_id"), values.get("recovered_at")));
+            Map<String, String> values =
+                    MAPPER.readValue(
+                            recovery.toFile(),
+                            new TypeReference<LinkedHashMap<String, String>>() {});
+            return Optional.of(
+                    new RecoveryStatus(
+                            values.get("reason"),
+                            values.get("selected_index_id"),
+                            values.get("recovered_at")));
         } catch (IOException e) {
             return Optional.empty();
         }
@@ -580,9 +717,13 @@ public final class ProjectIndexStore {
         Path target = root.resolve(".quill/recovery.json");
         // The same recovery repeated is not news, and a rewrite would wake other servers.
         var previous = readRecovery(root).orElse(null);
-        if (previous != null && java.util.Objects.equals(previous.reason(), recovery.reason())
-                && java.util.Objects.equals(previous.selectedIndexId(), recovery.selectedIndexId())) return;
-        Path temp = target.resolveSibling("." + target.getFileName() + "." + UUID.randomUUID() + ".tmp");
+        if (previous != null
+                && java.util.Objects.equals(previous.reason(), recovery.reason())
+                && java.util.Objects.equals(previous.selectedIndexId(), recovery.selectedIndexId()))
+            return;
+        Path temp =
+                target.resolveSibling(
+                        "." + target.getFileName() + "." + UUID.randomUUID() + ".tmp");
         try {
             Map<String, String> values = new LinkedHashMap<>();
             values.put("reason", recovery.reason());
@@ -593,40 +734,59 @@ public final class ProjectIndexStore {
         } catch (IOException e) {
             QuillLog.warn("could not record index recovery: " + e.getMessage());
         } finally {
-            try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+            try {
+                Files.deleteIfExists(temp);
+            } catch (IOException ignored) {
+            }
         }
     }
 
     private static void clearRecovery(Path root) {
-        try { Files.deleteIfExists(root.resolve(".quill/recovery.json")); }
-        catch (IOException ignored) { }
+        try {
+            Files.deleteIfExists(root.resolve(".quill/recovery.json"));
+        } catch (IOException ignored) {
+        }
     }
 
     private static java.nio.file.attribute.FileTime lastModified(Path path) {
-        try { return Files.getLastModifiedTime(path); }
-        catch (IOException e) { return java.nio.file.attribute.FileTime.fromMillis(0); }
+        try {
+            return Files.getLastModifiedTime(path);
+        } catch (IOException e) {
+            return java.nio.file.attribute.FileTime.fromMillis(0);
+        }
     }
 
     public record RecoveryStatus(String reason, String selectedIndexId, String recoveredAt) {}
+
     private record RefsState(Map<String, String> refs, boolean readable) {}
-    private record FileIdentity(Object key, long size, java.nio.file.attribute.FileTime modified,
-            Object changed) {
+
+    private record FileIdentity(
+            Object key, long size, java.nio.file.attribute.FileTime modified, Object changed) {
         static FileIdentity read(Path path) throws IOException {
-            var attributes = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes.class);
+            var attributes =
+                    Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes.class);
             Object changed;
-            try { changed = Files.getAttribute(path, "unix:ctime"); }
-            catch (UnsupportedOperationException | IllegalArgumentException unavailable) { changed = null; }
-            return new FileIdentity(attributes.fileKey(), attributes.size(), attributes.lastModifiedTime(), changed);
+            try {
+                changed = Files.getAttribute(path, "unix:ctime");
+            } catch (UnsupportedOperationException | IllegalArgumentException unavailable) {
+                changed = null;
+            }
+            return new FileIdentity(
+                    attributes.fileKey(),
+                    attributes.size(),
+                    attributes.lastModifiedTime(),
+                    changed);
         }
     }
+
     private record ValidatedDatabase(FileIdentity identity, String indexId, String lastCommit) {}
+
     private record DatabaseCandidate(String indexId, String lastCommit) {}
 
     private static String rootMessage(Throwable error) {
         Throwable current = error;
         while (current.getCause() != null) current = current.getCause();
         String message = current.getMessage();
-        return message == null || message.isBlank()
-                ? current.getClass().getSimpleName() : message;
+        return message == null || message.isBlank() ? current.getClass().getSimpleName() : message;
     }
 }

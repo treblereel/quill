@@ -53,7 +53,8 @@ public final class DependencyIndexer {
 
     /**
      * Serializing the cache takes about half as long as indexing the JARs, and nothing in the
-     * current run reads it, so it runs beside the rest of indexing. Tests replace it to hold writes.
+     * current run reads it, so it runs beside the rest of indexing. Tests replace it to hold
+     * writes.
      */
     static volatile java.util.concurrent.Executor cacheWriter =
             Executors.newSingleThreadExecutor(
@@ -91,9 +92,11 @@ public final class DependencyIndexer {
 
     private static void writeCachedIndexLater(String fingerprint, ShardedIndex index) {
         if (fingerprint == null) return;
+        // Resolved now: where the cache is configured when indexing runs, not when the write does.
+        Path cache = dependencyCachePath(fingerprint);
         var write =
                 java.util.concurrent.CompletableFuture.runAsync(
-                        () -> writeCachedIndex(fingerprint, index), cacheWriter);
+                        () -> writeCachedIndex(fingerprint, cache, index), cacheWriter);
         PENDING_WRITES.put(fingerprint, write);
         write.whenComplete((ignored, failure) -> PENDING_WRITES.remove(fingerprint, write));
     }
@@ -949,9 +952,7 @@ public final class DependencyIndexer {
         return new IndexReader(new ByteArrayInputStream(serialized)).read();
     }
 
-    private static void writeCachedIndex(String fingerprint, ShardedIndex index) {
-        if (fingerprint == null) return;
-        Path cache = dependencyCachePath(fingerprint);
+    private static void writeCachedIndex(String fingerprint, Path cache, ShardedIndex index) {
         Path temporary = null;
         try {
             Files.createDirectories(cache.getParent());

@@ -19,12 +19,12 @@ import java.util.jar.JarFile;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
 import java.util.stream.Collectors;
-import org.objectweb.asm.ClassWriter;
-import org.objectweb.asm.Opcodes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Opcodes;
 
 class DependencyIndexerTest {
 
@@ -39,6 +39,8 @@ class DependencyIndexerTest {
 
     @AfterEach
     void restoreSharedCacheConfiguration() {
+        // A deferred cache write still running would race the TempDir deletion.
+        DependencyIndexer.awaitPendingCacheWrites();
         if (previousCacheDirectory == null) System.clearProperty("quill.cache.dir");
         else System.setProperty("quill.cache.dir", previousCacheDirectory);
     }
@@ -48,10 +50,12 @@ class DependencyIndexerTest {
         Path first = tempDir.resolve("first/target/classes");
         Path second = tempDir.resolve("second/target/classes");
 
-        Map<Path, Path> owners = DependencyIndexer.mapClassDirectoriesToModules(
-                tempDir, BuildSystem.MAVEN, List.of(first, second));
+        Map<Path, Path> owners =
+                DependencyIndexer.mapClassDirectoriesToModules(
+                        tempDir, BuildSystem.MAVEN, List.of(first, second));
 
-        assertEquals(List.of(first.toAbsolutePath().normalize(), second.toAbsolutePath().normalize()),
+        assertEquals(
+                List.of(first.toAbsolutePath().normalize(), second.toAbsolutePath().normalize()),
                 new java.util.ArrayList<>(owners.keySet()));
     }
 
@@ -61,9 +65,14 @@ class DependencyIndexerTest {
         Files.writeString(project.resolve("pom.xml"), pom("captures", "jar", ""));
         Files.writeString(project.resolve(".gitignore"), "results/**/wire/\n");
         String indexed = DependencyIndexer.buildFingerprint(project);
-        Files.writeString(Files.createDirectories(project.resolve("results/run/wire/copy")).resolve("pom.xml"), "<project/>");
+        Files.writeString(
+                Files.createDirectories(project.resolve("results/run/wire/copy"))
+                        .resolve("pom.xml"),
+                "<project/>");
         assertEquals(indexed, DependencyIndexer.buildFingerprint(project));
-        Files.writeString(Files.createDirectories(project.resolve("results/run/kept")).resolve("pom.xml"), "<project/>");
+        Files.writeString(
+                Files.createDirectories(project.resolve("results/run/kept")).resolve("pom.xml"),
+                "<project/>");
         assertNotEquals(indexed, DependencyIndexer.buildFingerprint(project));
     }
 
@@ -75,21 +84,36 @@ class DependencyIndexerTest {
         Files.writeString(module.resolve("pom.xml"), "<project>one</project>");
         String indexed = DependencyIndexer.buildFingerprint(project);
 
-        // A frontend's node_modules can hold hundreds of thousands of files; none are this build's inputs.
-        for (String tree : List.of("src/main/webui/node_modules/dep", "src/main/webui/bower_components/dep", ".cache/tool")) {
-            Files.writeString(Files.createDirectories(project.resolve(tree)).resolve("pom.xml"), "<project/>");
+        // A frontend's node_modules can hold hundreds of thousands of files; none are this build's
+        // inputs.
+        for (String tree :
+                List.of(
+                        "src/main/webui/node_modules/dep",
+                        "src/main/webui/bower_components/dep",
+                        ".cache/tool")) {
+            Files.writeString(
+                    Files.createDirectories(project.resolve(tree)).resolve("pom.xml"),
+                    "<project/>");
         }
         assertEquals(indexed, DependencyIndexer.buildFingerprint(project));
 
         Files.writeString(module.resolve("pom.xml"), "<project>two</project>");
-        assertNotEquals(indexed, DependencyIndexer.buildFingerprint(project), "a real module's build file still counts");
+        assertNotEquals(
+                indexed,
+                DependencyIndexer.buildFingerprint(project),
+                "a real module's build file still counts");
     }
 
     @Test
     void mavenClasspathKeepsTheProjectsManagedTransitiveVersions() throws Exception {
         Path project = Files.createDirectories(tempDir.resolve("managed"));
         // Guava 31.1 asks for failureaccess 1.0.1; the project's dependencyManagement pins 1.0.2.
-        Files.writeString(project.resolve("pom.xml"), pom("managed", "jar", """
+        Files.writeString(
+                project.resolve("pom.xml"),
+                pom(
+                        "managed",
+                        "jar",
+                        """
                 <dependencyManagement>
                   <dependencies>
                     <dependency>
@@ -108,7 +132,8 @@ class DependencyIndexerTest {
                 </dependencies>
                 """));
 
-        DependencyIndexer.ClasspathGenerationResult generated = MavenClasspathResolver.generate(project);
+        DependencyIndexer.ClasspathGenerationResult generated =
+                MavenClasspathResolver.generate(project);
         assertTrue(generated.successful(), generated.detail());
         String classpath = Files.readString(project.resolve("target/quill-classpath.txt"));
         assertTrue(classpath.contains("failureaccess-1.0.2.jar"), classpath);
@@ -116,18 +141,26 @@ class DependencyIndexerTest {
     }
 
     @Test
-    void mavenReactorClasspathDoesNotRequireInternalArtifactsInLocalRepository()
-            throws Exception {
+    void mavenReactorClasspathDoesNotRequireInternalArtifactsInLocalRepository() throws Exception {
         Path project = Files.createDirectories(tempDir.resolve("reactor"));
         Path library = Files.createDirectories(project.resolve("library"));
         Path application = Files.createDirectories(project.resolve("application"));
-        Files.writeString(project.resolve("pom.xml"), pom("reactor", "pom", """
+        Files.writeString(
+                project.resolve("pom.xml"),
+                pom(
+                        "reactor",
+                        "pom",
+                        """
                 <modules>
                   <module>library</module>
                   <module>application</module>
                 </modules>
                 """));
-        Files.writeString(library.resolve("pom.xml"), childPom("library", """
+        Files.writeString(
+                library.resolve("pom.xml"),
+                childPom(
+                        "library",
+                        """
                 <dependencies>
                   <dependency>
                     <groupId>io.smallrye</groupId>
@@ -136,7 +169,11 @@ class DependencyIndexerTest {
                   </dependency>
                 </dependencies>
                 """));
-        Files.writeString(application.resolve("pom.xml"), childPom("application", """
+        Files.writeString(
+                application.resolve("pom.xml"),
+                childPom(
+                        "application",
+                        """
                 <dependencies>
                   <dependency>
                     <groupId>org.treblereel.quill.fixture</groupId>
@@ -149,15 +186,20 @@ class DependencyIndexerTest {
         DependencyIndexer.ClasspathGenerationResult generated =
                 MavenClasspathResolver.generate(project);
         assertTrue(generated.successful(), generated.detail());
-        assertTrue(Files.readString(library.resolve("target/quill-classpath.txt"))
-                .contains("jandex"));
-        assertEquals("", Files.readString(
-                application.resolve("target/quill-classpath.txt")).trim());
+        assertTrue(
+                Files.readString(library.resolve("target/quill-classpath.txt")).contains("jandex"));
+        assertEquals(
+                "", Files.readString(application.resolve("target/quill-classpath.txt")).trim());
     }
 
     @Test
     void singleModuleMavenInitializationExportsEffectiveKotlinCompilerSettings() throws Exception {
-        Files.writeString(tempDir.resolve("pom.xml"), pom("kotlin-settings", "jar", """
+        Files.writeString(
+                tempDir.resolve("pom.xml"),
+                pom(
+                        "kotlin-settings",
+                        "jar",
+                        """
                 <build><plugins><plugin><groupId>org.jetbrains.kotlin</groupId>
                 <artifactId>kotlin-maven-plugin</artifactId><version>2.4.21</version>
                 <configuration><languageVersion>2.3</languageVersion><apiVersion>2.2</apiVersion><jvmTarget>17</jvmTarget></configuration>
@@ -165,26 +207,34 @@ class DependencyIndexerTest {
                 """));
         assertTrue(DependencyIndexer.generateClasspathFiles(tempDir));
         var settings = new java.util.Properties();
-        try (var reader = Files.newBufferedReader(tempDir.resolve("target/quill-kotlin-main.properties"))) { settings.load(reader); }
+        try (var reader =
+                Files.newBufferedReader(tempDir.resolve("target/quill-kotlin-main.properties"))) {
+            settings.load(reader);
+        }
         assertEquals("2.3", settings.getProperty("languageVersion"));
         assertEquals("2.2", settings.getProperty("apiVersion"));
         assertEquals("17", settings.getProperty("jvmTarget"));
         assertEquals("2.4.21", settings.getProperty("compilerVersion"));
         assertTrue(Integer.parseInt(settings.getProperty("buildInput.count")) > 0);
         Files.createDirectories(tempDir.resolve("src/main/kotlin"));
-        Files.writeString(BuildSystem.MAVEN.classpathFingerprintFile(tempDir), DependencyIndexer.buildFingerprint(tempDir));
+        Files.writeString(
+                BuildSystem.MAVEN.classpathFingerprintFile(tempDir),
+                DependencyIndexer.buildFingerprint(tempDir));
         assertFalse(DependencyIndexer.isStale(tempDir));
         Files.delete(tempDir.resolve("target/quill-kotlin-main.properties"));
-        assertTrue(DependencyIndexer.isStale(tempDir), "Existing classpath caches must migrate missing compiler metadata");
+        assertTrue(
+                DependencyIndexer.isStale(tempDir),
+                "Existing classpath caches must migrate missing compiler metadata");
         assertTrue(DependencyIndexer.generateClasspathFiles(tempDir));
         assertTrue(Files.isRegularFile(tempDir.resolve("target/quill-kotlin-main.properties")));
     }
 
     @Test
     void mavenClasspathFailureNamesUnresolvedReactorModules() {
-        List<Path> unresolved = java.util.stream.IntStream.range(0, 12)
-                .mapToObj(index -> tempDir.resolve("module-" + index))
-                .toList();
+        List<Path> unresolved =
+                java.util.stream.IntStream.range(0, 12)
+                        .mapToObj(index -> tempDir.resolve("module-" + index))
+                        .toList();
 
         String summary = MavenClasspathResolver.moduleSummary(tempDir, unresolved);
 
@@ -236,9 +286,11 @@ class DependencyIndexerTest {
         assertNotNull(jandexJar, "jandex JAR should be on test classpath");
 
         var index = DependencyIndexer.indexJars(Set.of(jandexJar)).view();
-        assertNotNull(index.getClassByName("org.jboss.jandex.Index"),
+        assertNotNull(
+                index.getClassByName("org.jboss.jandex.Index"),
                 "Should have indexed org.jboss.jandex.Index from the JAR");
-        assertNotNull(index.getClassByName("org.jboss.jandex.Indexer"),
+        assertNotNull(
+                index.getClassByName("org.jboss.jandex.Indexer"),
                 "Should have indexed org.jboss.jandex.Indexer from the JAR");
     }
 
@@ -255,8 +307,8 @@ class DependencyIndexerTest {
 
         var result = DependencyIndexer.indexJars(jars);
 
-        int expected = Math.min(jars.size(), Math.min(8,
-                Runtime.getRuntime().availableProcessors()));
+        int expected =
+                Math.min(jars.size(), Math.min(8, Runtime.getRuntime().availableProcessors()));
         assertEquals(expected, result.shards().size());
         assertFalse(result.view().getKnownClasses().isEmpty());
     }
@@ -264,17 +316,29 @@ class DependencyIndexerTest {
     @Test
     void firstJarOnClasspathWinsDuplicateClass() throws Exception {
         String className = "sample/Duplicate";
-        Path first = writeJar(tempDir.resolve("first.jar"), Map.of(
-                className + ".class", classBytes(className, "java/lang/Object")), false);
-        Path second = writeJar(tempDir.resolve("second.jar"), Map.of(
-                className + ".class", classBytes(className, "java/lang/RuntimeException")), false);
+        Path first =
+                writeJar(
+                        tempDir.resolve("first.jar"),
+                        Map.of(className + ".class", classBytes(className, "java/lang/Object")),
+                        false);
+        Path second =
+                writeJar(
+                        tempDir.resolve("second.jar"),
+                        Map.of(
+                                className + ".class",
+                                classBytes(className, "java/lang/RuntimeException")),
+                        false);
 
         var index = DependencyIndexer.indexJars(List.of(first, second)).view();
 
-        assertEquals("java.lang.Object", index.getClassByName("sample.Duplicate")
-                .superName().toString());
-        assertEquals(1, index.getKnownClasses().stream()
-                .filter(info -> info.name().toString().equals("sample.Duplicate")).count(),
+        assertEquals(
+                "java.lang.Object",
+                index.getClassByName("sample.Duplicate").superName().toString());
+        assertEquals(
+                1,
+                index.getKnownClasses().stream()
+                        .filter(info -> info.name().toString().equals("sample.Duplicate"))
+                        .count(),
                 "Shadowed classes must not leak through the composite index");
     }
 
@@ -283,16 +347,23 @@ class DependencyIndexerTest {
         String className = "sample/Versioned";
         Map<String, byte[]> entries = new LinkedHashMap<>();
         entries.put(className + ".class", classBytes(className, "java/lang/Object"));
-        entries.put("META-INF/versions/" + JarFile.runtimeVersion().feature() + "/"
-                        + className + ".class",
+        entries.put(
+                "META-INF/versions/"
+                        + JarFile.runtimeVersion().feature()
+                        + "/"
+                        + className
+                        + ".class",
                 classBytes(className, "java/lang/RuntimeException"));
         Path jar = writeJar(tempDir.resolve("multi-release.jar"), entries, true);
 
         var index = DependencyIndexer.indexJars(List.of(jar)).view();
 
-        assertEquals("java.lang.RuntimeException", index.getClassByName("sample.Versioned")
-                .superName().toString());
-        assertEquals(1, index.getKnownClasses().size(),
+        assertEquals(
+                "java.lang.RuntimeException",
+                index.getClassByName("sample.Versioned").superName().toString());
+        assertEquals(
+                1,
+                index.getKnownClasses().size(),
                 "Base and versioned variants must not both be indexed");
     }
 
@@ -303,20 +374,62 @@ class DependencyIndexerTest {
         Files.writeString(projectDir.resolve("pom.xml"), "<project/>");
         List<Path> jars = findJarsOnClasspath(10);
         assertTrue(jars.size() > 1, "Test classpath should contain multiple JARs");
-        Files.writeString(projectDir.resolve("target/quill-classpath.txt"), jars.stream()
-                .map(Path::toString).collect(Collectors.joining(File.pathSeparator)));
-        Files.writeString(projectDir.resolve("target/quill-classpath.sha256"),
+        Files.writeString(
+                projectDir.resolve("target/quill-classpath.txt"),
+                jars.stream().map(Path::toString).collect(Collectors.joining(File.pathSeparator)));
+        Files.writeString(
+                projectDir.resolve("target/quill-classpath.sha256"),
                 DependencyIndexer.buildFingerprint(projectDir));
 
         var indexed = DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir));
-        Set<String> classNames = indexed.index().getKnownClasses().stream()
-                .map(info -> info.name().toString()).collect(Collectors.toSet());
+        Set<String> classNames =
+                indexed.index().getKnownClasses().stream()
+                        .map(info -> info.name().toString())
+                        .collect(Collectors.toSet());
         var cached = DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir));
-        Set<String> cachedClassNames = cached.index().getKnownClasses().stream()
-                .map(info -> info.name().toString()).collect(Collectors.toSet());
+        Set<String> cachedClassNames =
+                cached.index().getKnownClasses().stream()
+                        .map(info -> info.name().toString())
+                        .collect(Collectors.toSet());
 
         assertTrue(cached.detail().contains("loaded from cache"));
         assertEquals(classNames, cachedClassNames);
+    }
+
+    /**
+     * The full suite failed now and then deleting a test's TempDir: a deferred cache write still
+     * ran, and it resolved the cache directory only when it ran, after the test had restored
+     * quill.cache.dir, so it could also land in the user's real cache.
+     */
+    @Test
+    void aDeferredCacheWriteGoesWhereTheCacheWasWhenIndexingRan() throws Exception {
+        Path projectDir = Files.createDirectories(tempDir.resolve("deferred-cache"));
+        Path classesDir = Files.createDirectories(projectDir.resolve("target/classes"));
+        Files.writeString(projectDir.resolve("pom.xml"), "<project/>");
+        Path jar = findJarOnClasspath("jandex");
+        assertNotNull(jar);
+        Files.writeString(projectDir.resolve("target/quill-classpath.txt"), jar.toString());
+        Files.writeString(
+                projectDir.resolve("target/quill-classpath.sha256"),
+                DependencyIndexer.buildFingerprint(projectDir));
+        Path expected =
+                DependencyIndexer.dependencyCachePath(
+                        DependencyIndexer.dependencyCacheFingerprint(List.of(jar)));
+        Path elsewhere = tempDir.resolve("cache-configured-later");
+        List<Runnable> held = new java.util.ArrayList<>();
+        java.util.concurrent.Executor previous = DependencyIndexer.cacheWriter;
+        DependencyIndexer.cacheWriter = held::add;
+        try {
+            DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir));
+        } finally {
+            DependencyIndexer.cacheWriter = previous;
+        }
+        System.setProperty("quill.cache.dir", elsewhere.toString());
+        held.forEach(Runnable::run);
+        DependencyIndexer.awaitPendingCacheWrites();
+
+        assertTrue(Files.isRegularFile(expected), "Written where the cache was during indexing");
+        assertFalse(Files.exists(elsewhere), "Not where the cache was configured afterwards");
     }
 
     @Test
@@ -327,10 +440,12 @@ class DependencyIndexerTest {
         Path jar = findJarOnClasspath("jandex");
         assertNotNull(jar);
         Files.writeString(projectDir.resolve("target/quill-classpath.txt"), jar.toString());
-        Files.writeString(projectDir.resolve("target/quill-classpath.sha256"),
+        Files.writeString(
+                projectDir.resolve("target/quill-classpath.sha256"),
                 DependencyIndexer.buildFingerprint(projectDir));
-        Path cache = DependencyIndexer.dependencyCachePath(
-                DependencyIndexer.dependencyCacheFingerprint(List.of(jar)));
+        Path cache =
+                DependencyIndexer.dependencyCachePath(
+                        DependencyIndexer.dependencyCacheFingerprint(List.of(jar)));
         List<Runnable> held = new java.util.ArrayList<>();
         java.util.concurrent.Executor previous = DependencyIndexer.cacheWriter;
         DependencyIndexer.cacheWriter = held::add;
@@ -339,7 +454,8 @@ class DependencyIndexerTest {
 
             assertNotNull(indexed.index().getClassByName("org.jboss.jandex.Index"));
             assertEquals(1, held.size(), "The cache write must be handed to the writer");
-            assertFalse(Files.exists(cache), "The index must be returned before its cache is written");
+            assertFalse(
+                    Files.exists(cache), "The index must be returned before its cache is written");
         } finally {
             DependencyIndexer.cacheWriter = previous;
             held.forEach(Runnable::run);
@@ -347,8 +463,10 @@ class DependencyIndexerTest {
         DependencyIndexer.awaitPendingCacheWrites();
 
         assertTrue(Files.isRegularFile(cache));
-        assertTrue(DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir))
-                .detail().contains("loaded from cache"));
+        assertTrue(
+                DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir))
+                        .detail()
+                        .contains("loaded from cache"));
     }
 
     @Test
@@ -357,55 +475,85 @@ class DependencyIndexerTest {
         Path mainClasses = Files.createDirectories(projectDir.resolve("target/classes"));
         Path testClasses = Files.createDirectories(projectDir.resolve("target/test-classes"));
         Files.writeString(projectDir.resolve("pom.xml"), "<project/>");
-        Path mainJar = writeJar(projectDir.resolve("main.jar"), Map.of(
-                "sample/MainDependency.class",
-                classBytes("sample/MainDependency", "java/lang/Object")), false);
-        Path testJar = writeJar(projectDir.resolve("test.jar"), Map.of(
-                "sample/TestOnlyDependency.class",
-                classBytes("sample/TestOnlyDependency", "java/lang/Object")), false);
+        Path mainJar =
+                writeJar(
+                        projectDir.resolve("main.jar"),
+                        Map.of(
+                                "sample/MainDependency.class",
+                                classBytes("sample/MainDependency", "java/lang/Object")),
+                        false);
+        Path testJar =
+                writeJar(
+                        projectDir.resolve("test.jar"),
+                        Map.of(
+                                "sample/TestOnlyDependency.class",
+                                classBytes("sample/TestOnlyDependency", "java/lang/Object")),
+                        false);
         Files.writeString(projectDir.resolve("target/quill-classpath.txt"), mainJar.toString());
-        Files.writeString(projectDir.resolve("target/quill-test-classpath.txt"),
-                testJar.toString());
-        Files.writeString(projectDir.resolve("target/quill-classpath.sha256"),
+        Files.writeString(
+                projectDir.resolve("target/quill-test-classpath.txt"), testJar.toString());
+        Files.writeString(
+                projectDir.resolve("target/quill-classpath.sha256"),
                 DependencyIndexer.buildFingerprint(projectDir));
 
-        var indexed = DependencyIndexer.buildDependencyIndex(
-                projectDir, List.of(mainClasses, testClasses));
+        var indexed =
+                DependencyIndexer.buildDependencyIndex(
+                        projectDir, List.of(mainClasses, testClasses));
 
         assertNotNull(indexed.index().getClassByName("sample.MainDependency"));
         assertNotNull(indexed.index().getClassByName("sample.TestOnlyDependency"));
     }
 
     @Test
-    void gradleDependencyIndexIncludesAdditionalSetClasspathWithoutChangingMainClasspath() throws Exception {
+    void gradleDependencyIndexIncludesAdditionalSetClasspathWithoutChangingMainClasspath()
+            throws Exception {
         Path project = Files.createDirectories(tempDir.resolve("custom-classpath"));
-        Path output = Files.createDirectories(project.resolve("build/classes/java/integrationTest"));
+        Path output =
+                Files.createDirectories(project.resolve("build/classes/java/integrationTest"));
         Files.writeString(project.resolve("build.gradle"), "plugins { id 'java' }");
-        Path jar = writeJar(project.resolve("integration-only.jar"), Map.of(
-                "sample/IntegrationDependency.class", classBytes("sample/IntegrationDependency", "java/lang/Object")), false);
+        Path jar =
+                writeJar(
+                        project.resolve("integration-only.jar"),
+                        Map.of(
+                                "sample/IntegrationDependency.class",
+                                classBytes("sample/IntegrationDependency", "java/lang/Object")),
+                        false);
         Files.writeString(project.resolve("build/quill-classpath.txt"), "");
         Files.writeString(project.resolve("build/quill-source-set-classpath.txt"), jar.toString());
-        Files.writeString(project.resolve("build/quill-classpath.sha256"), DependencyIndexer.buildFingerprint(project));
+        Files.writeString(
+                project.resolve("build/quill-classpath.sha256"),
+                DependencyIndexer.buildFingerprint(project));
         var result = DependencyIndexer.buildDependencyIndex(project, List.of(output));
         assertEquals(DependencyIndexer.Status.COMPLETE, result.status());
         assertNotNull(result.index().getClassByName("sample.IntegrationDependency"));
         assertEquals("", Files.readString(project.resolve("build/quill-classpath.txt")));
         Files.delete(jar);
-        assertEquals(DependencyIndexer.Status.DEGRADED,
+        assertEquals(
+                DependencyIndexer.Status.DEGRADED,
                 DependencyIndexer.buildDependencyIndex(project, List.of(output)).status());
     }
 
     @Test
     void missingCustomClasspathTriggersExportAndCannotClaimCompleteEvidence() throws Exception {
         Path project = Files.createDirectories(tempDir.resolve("missing-custom-classpath"));
-        Path output = Files.createDirectories(project.resolve("build/classes/java/integrationTest"));
+        Path output =
+                Files.createDirectories(project.resolve("build/classes/java/integrationTest"));
         Files.writeString(project.resolve("build.gradle"), "plugins { id 'java' }");
         Files.writeString(project.resolve("build/quill-classpath.txt"), "");
-        Files.writeString(project.resolve("build/quill-classpath.sha256"), DependencyIndexer.buildFingerprint(project));
+        Files.writeString(
+                project.resolve("build/quill-classpath.sha256"),
+                DependencyIndexer.buildFingerprint(project));
         var calls = new AtomicInteger();
-        var result = DependencyIndexer.buildDependencyIndex(project, List.of(output), Map.of(output, "integrationTest"),
-                (root, system) -> { calls.incrementAndGet(); return DependencyIndexer.ClasspathGenerationResult.success(); },
-                System.currentTimeMillis());
+        var result =
+                DependencyIndexer.buildDependencyIndex(
+                        project,
+                        List.of(output),
+                        Map.of(output, "integrationTest"),
+                        (root, system) -> {
+                            calls.incrementAndGet();
+                            return DependencyIndexer.ClasspathGenerationResult.success();
+                        },
+                        System.currentTimeMillis());
         assertEquals(1, calls.get());
         assertEquals(DependencyIndexer.Status.DEGRADED, result.status());
         assertTrue(result.detail().contains("missing Gradle source-set classpath"));
@@ -417,8 +565,7 @@ class DependencyIndexerTest {
         Files.createDirectories(moduleDir.resolve("target"));
         Files.writeString(moduleDir.resolve("pom.xml"), "<project/>");
 
-        assertTrue(DependencyIndexer.isStale(moduleDir),
-                "Missing classpath file means stale");
+        assertTrue(DependencyIndexer.isStale(moduleDir), "Missing classpath file means stale");
     }
 
     @Test
@@ -434,7 +581,8 @@ class DependencyIndexerTest {
         Files.writeString(pomFile, "<project/>");
         Files.setLastModifiedTime(pomFile, FileTime.from(Instant.parse("2025-06-01T00:00:00Z")));
 
-        assertTrue(DependencyIndexer.isStale(moduleDir),
+        assertTrue(
+                DependencyIndexer.isStale(moduleDir),
                 "pom.xml newer than classpath file means stale");
     }
 
@@ -449,10 +597,12 @@ class DependencyIndexerTest {
 
         Path cpFile = moduleDir.resolve("target/quill-classpath.txt");
         Files.writeString(cpFile, "");
-        Files.writeString(moduleDir.resolve("target/quill-classpath.sha256"),
+        Files.writeString(
+                moduleDir.resolve("target/quill-classpath.sha256"),
                 DependencyIndexer.buildFingerprint(moduleDir));
 
-        assertFalse(DependencyIndexer.isStale(moduleDir),
+        assertFalse(
+                DependencyIndexer.isStale(moduleDir),
                 "matching build fingerprint means classpath is current");
     }
 
@@ -462,7 +612,8 @@ class DependencyIndexerTest {
         Files.createDirectories(moduleDir.resolve("target"));
         Files.writeString(moduleDir.resolve("target/quill-classpath.txt"), "");
 
-        assertTrue(DependencyIndexer.isStale(moduleDir),
+        assertTrue(
+                DependencyIndexer.isStale(moduleDir),
                 "classpath data without a fingerprint is not accepted");
     }
 
@@ -471,15 +622,20 @@ class DependencyIndexerTest {
         Path projectDir = tempDir.resolve("project");
         Path moduleDir = projectDir.resolve("module");
         Files.createDirectories(moduleDir);
-        Files.writeString(projectDir.resolve("pom.xml"), "<project><modules><module>module</module></modules></project>");
+        Files.writeString(
+                projectDir.resolve("pom.xml"),
+                "<project><modules><module>module</module></modules></project>");
         Path modulePom = moduleDir.resolve("pom.xml");
         Files.writeString(modulePom, "<project><dependencies/></project>");
 
         String before = DependencyIndexer.pomFingerprint(projectDir);
-        Files.writeString(modulePom, "<project><dependencies><dependency/></dependencies></project>");
+        Files.writeString(
+                modulePom, "<project><dependencies><dependency/></dependencies></project>");
         String after = DependencyIndexer.pomFingerprint(projectDir);
 
-        assertNotEquals(before, after,
+        assertNotEquals(
+                before,
+                after,
                 "Dependency classpath fingerprint must include all reactor POM contents");
     }
 
@@ -489,22 +645,25 @@ class DependencyIndexerTest {
         Files.writeString(projectDir.resolve("pom.xml"), "<project/>");
         String before = DependencyIndexer.buildFingerprint(projectDir);
 
-        Path copiedPom = Files.createDirectories(
-                projectDir.resolve("module/target/generated-project"))
-                .resolve("pom.xml");
+        Path copiedPom =
+                Files.createDirectories(projectDir.resolve("module/target/generated-project"))
+                        .resolve("pom.xml");
         Files.writeString(copiedPom, "<project><dependencies/></project>");
 
-        assertEquals(before, DependencyIndexer.buildFingerprint(projectDir),
+        assertEquals(
+                before,
+                DependencyIndexer.buildFingerprint(projectDir),
                 "Generated build trees must not invalidate dependency classpaths");
     }
 
     @Test
     void gradleFingerprintChangesWhenVersionCatalogChanges() throws Exception {
         Path projectDir = Files.createDirectories(tempDir.resolve("gradle-project"));
-        Files.writeString(projectDir.resolve("settings.gradle.kts"), "rootProject.name = \"sample\"");
+        Files.writeString(
+                projectDir.resolve("settings.gradle.kts"), "rootProject.name = \"sample\"");
         Files.writeString(projectDir.resolve("build.gradle.kts"), "plugins { java }");
-        Path catalog = Files.createDirectories(projectDir.resolve("gradle"))
-                .resolve("libs.versions.toml");
+        Path catalog =
+                Files.createDirectories(projectDir.resolve("gradle")).resolve("libs.versions.toml");
         Files.writeString(catalog, "[versions]\njackson = \"2.21.0\"\n");
 
         String before = DependencyIndexer.buildFingerprint(projectDir);
@@ -517,8 +676,9 @@ class DependencyIndexerTest {
     void gradleFingerprintIncludesBuildSrcButNotBuildOutputs() throws Exception {
         Path projectDir = Files.createDirectories(tempDir.resolve("gradle-build-src"));
         Files.writeString(projectDir.resolve("settings.gradle"), "rootProject.name = 'sample'");
-        Path plugin = Files.createDirectories(projectDir.resolve("buildSrc/src/main/groovy"))
-                .resolve("conventions.gradle");
+        Path plugin =
+                Files.createDirectories(projectDir.resolve("buildSrc/src/main/groovy"))
+                        .resolve("conventions.gradle");
         Files.writeString(plugin, "// version one");
         String before = DependencyIndexer.buildFingerprint(projectDir);
 
@@ -526,9 +686,10 @@ class DependencyIndexerTest {
         String afterBuildSrc = DependencyIndexer.buildFingerprint(projectDir);
         assertNotEquals(before, afterBuildSrc);
 
-        Path output = Files.createDirectories(projectDir.resolve("buildSrc/build/classes"))
-                .resolve("Generated.class");
-        Files.write(output, new byte[]{1, 2, 3});
+        Path output =
+                Files.createDirectories(projectDir.resolve("buildSrc/build/classes"))
+                        .resolve("Generated.class");
+        Files.write(output, new byte[] {1, 2, 3});
         assertEquals(afterBuildSrc, DependencyIndexer.buildFingerprint(projectDir));
     }
 
@@ -540,7 +701,8 @@ class DependencyIndexerTest {
 
         assertTrue(DependencyIndexer.isStale(moduleDir));
         Files.writeString(moduleDir.resolve("build/quill-classpath.txt"), "");
-        Files.writeString(moduleDir.resolve("build/quill-classpath.sha256"),
+        Files.writeString(
+                moduleDir.resolve("build/quill-classpath.sha256"),
                 DependencyIndexer.buildFingerprint(moduleDir));
         assertFalse(DependencyIndexer.isStale(moduleDir));
     }
@@ -553,7 +715,8 @@ class DependencyIndexerTest {
         Path jandexJar = findJarOnClasspath("jandex");
         assertNotNull(jandexJar);
         Files.writeString(moduleDir.resolve("build/quill-classpath.txt"), jandexJar.toString());
-        Files.writeString(moduleDir.resolve("build/quill-classpath.sha256"),
+        Files.writeString(
+                moduleDir.resolve("build/quill-classpath.sha256"),
                 DependencyIndexer.buildFingerprint(moduleDir));
 
         var result = DependencyIndexer.buildDependencyIndex(moduleDir, List.of(classesDir));
@@ -574,7 +737,8 @@ class DependencyIndexerTest {
         Files.writeString(moduleDir.resolve("target/quill-classpath.txt"), "");
         Files.writeString(moduleDir.resolve("target/quill-classpath.sha256"), "obsolete");
 
-        assertTrue(DependencyIndexer.isStale(moduleDir),
+        assertTrue(
+                DependencyIndexer.isStale(moduleDir),
                 "Content fingerprint must invalidate a cached classpath independently of mtimes");
     }
 
@@ -611,23 +775,30 @@ class DependencyIndexerTest {
 
         Path cpFile = moduleDir.resolve("target/quill-classpath.txt");
         Files.writeString(cpFile, jandexJar.toString());
-        Files.writeString(moduleDir.resolve("target/quill-classpath.sha256"),
-                DependencyIndexer.buildFingerprint(tempDir.resolve("project"),
-                        BuildSystem.MAVEN, List.of(moduleDir)));
+        Files.writeString(
+                moduleDir.resolve("target/quill-classpath.sha256"),
+                DependencyIndexer.buildFingerprint(
+                        tempDir.resolve("project"), BuildSystem.MAVEN, List.of(moduleDir)));
 
         DependencyIndexer.DependencyIndexResult result =
-                DependencyIndexer.buildDependencyIndex(tempDir.resolve("project"), List.of(classesDir));
+                DependencyIndexer.buildDependencyIndex(
+                        tempDir.resolve("project"), List.of(classesDir));
 
         assertNotNull(result.index());
         assertEquals(DependencyIndexer.Status.COMPLETE, result.status());
         assertNotNull(result.index().getClassByName("org.jboss.jandex.Index"));
-        assertEquals(List.of("dependency_classpath", "dependency_cache_read",
-                        "dependency_jar_index", "dependency_cache_write"),
+        assertEquals(
+                List.of(
+                        "dependency_classpath",
+                        "dependency_cache_read",
+                        "dependency_jar_index",
+                        "dependency_cache_write"),
                 List.copyOf(result.timings().keySet()));
         assertTrue(result.timings().values().stream().allMatch(value -> value >= 0));
 
         DependencyIndexer.DependencyIndexResult cached =
-                DependencyIndexer.buildDependencyIndex(tempDir.resolve("project"), List.of(classesDir));
+                DependencyIndexer.buildDependencyIndex(
+                        tempDir.resolve("project"), List.of(classesDir));
         assertEquals(DependencyIndexer.Status.COMPLETE, cached.status());
         assertTrue(cached.detail().contains("loaded from cache"));
         assertNotNull(cached.index().getClassByName("org.jboss.jandex.Index"));
@@ -640,7 +811,8 @@ class DependencyIndexerTest {
         Path projectDir = Files.createDirectories(tempDir.resolve("failed-generation"));
         Path moduleDir = Files.createDirectories(projectDir.resolve("module"));
         Path classesDir = Files.createDirectories(moduleDir.resolve("target/classes"));
-        Files.writeString(projectDir.resolve("pom.xml"),
+        Files.writeString(
+                projectDir.resolve("pom.xml"),
                 "<project><modules><module>module</module></modules></project>");
         Path modulePom = Files.writeString(moduleDir.resolve("pom.xml"), "<project/>");
         Path jar = findJarOnClasspath("jandex");
@@ -649,34 +821,39 @@ class DependencyIndexerTest {
         Files.writeString(moduleDir.resolve("target/quill-classpath.sha256"), "obsolete");
 
         AtomicInteger attempts = new AtomicInteger();
-        DependencyIndexer.ClasspathGenerator generator = (root, buildSystem) ->
-                attempts.incrementAndGet() == 1
-                        ? DependencyIndexer.ClasspathGenerationResult.failure(
-                                "Maven dependency classpath generation exited with code 1")
-                        : DependencyIndexer.ClasspathGenerationResult.success();
+        DependencyIndexer.ClasspathGenerator generator =
+                (root, buildSystem) ->
+                        attempts.incrementAndGet() == 1
+                                ? DependencyIndexer.ClasspathGenerationResult.failure(
+                                        "Maven dependency classpath generation exited with code 1")
+                                : DependencyIndexer.ClasspathGenerationResult.success();
         long now = 1_800_000_000_000L;
 
-        var first = DependencyIndexer.buildDependencyIndex(
-                projectDir, List.of(classesDir), generator, now);
-        var suppressed = DependencyIndexer.buildDependencyIndex(
-                projectDir, List.of(classesDir), generator, now + 1_000);
+        var first =
+                DependencyIndexer.buildDependencyIndex(
+                        projectDir, List.of(classesDir), generator, now);
+        var suppressed =
+                DependencyIndexer.buildDependencyIndex(
+                        projectDir, List.of(classesDir), generator, now + 1_000);
 
         assertEquals(1, attempts.get());
         assertEquals(DependencyIndexer.Status.DEGRADED, first.status());
         assertEquals(DependencyIndexer.Status.DEGRADED, suppressed.status());
         assertTrue(suppressed.detail().contains("retry suppressed"));
-        assertTrue(Files.isRegularFile(DependencyIndexer.generationFailurePath(
-                projectDir, BuildSystem.MAVEN)));
+        assertTrue(
+                Files.isRegularFile(
+                        DependencyIndexer.generationFailurePath(projectDir, BuildSystem.MAVEN)));
 
         Files.writeString(modulePom, "<project><dependencies/></project>");
-        var recovered = DependencyIndexer.buildDependencyIndex(
-                projectDir, List.of(classesDir), generator, now + 2_000);
+        var recovered =
+                DependencyIndexer.buildDependencyIndex(
+                        projectDir, List.of(classesDir), generator, now + 2_000);
 
         assertEquals(2, attempts.get(), "Changed POM must bypass the failure backoff");
         assertEquals(DependencyIndexer.Status.COMPLETE, recovered.status());
-        assertFalse(Files.exists(DependencyIndexer.generationFailurePath(
-                projectDir, BuildSystem.MAVEN)));
-
+        assertFalse(
+                Files.exists(
+                        DependencyIndexer.generationFailurePath(projectDir, BuildSystem.MAVEN)));
     }
 
     @Test
@@ -690,16 +867,23 @@ class DependencyIndexerTest {
         Files.writeString(projectDir.resolve("target/quill-classpath.sha256"), "obsolete");
 
         AtomicInteger attempts = new AtomicInteger();
-        DependencyIndexer.ClasspathGenerator generator = (root, buildSystem) -> {
-            attempts.incrementAndGet();
-            return DependencyIndexer.ClasspathGenerationResult.failure("temporary failure");
-        };
+        DependencyIndexer.ClasspathGenerator generator =
+                (root, buildSystem) -> {
+                    attempts.incrementAndGet();
+                    return DependencyIndexer.ClasspathGenerationResult.failure("temporary failure");
+                };
         long now = 1_800_000_000_000L;
 
         DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir), generator, now);
-        DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir), generator,
+        DependencyIndexer.buildDependencyIndex(
+                projectDir,
+                List.of(classesDir),
+                generator,
                 now + DependencyIndexer.GENERATION_FAILURE_BACKOFF.toMillis() - 1);
-        DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir), generator,
+        DependencyIndexer.buildDependencyIndex(
+                projectDir,
+                List.of(classesDir),
+                generator,
                 now + DependencyIndexer.GENERATION_FAILURE_BACKOFF.toMillis());
 
         assertEquals(2, attempts.get());
@@ -711,12 +895,12 @@ class DependencyIndexerTest {
         Path second = Files.write(tempDir.resolve("second.jar"), new byte[] {2});
 
         String original = DependencyIndexer.dependencyCacheFingerprint(List.of(first, second));
-        assertNotEquals(original,
-                DependencyIndexer.dependencyCacheFingerprint(List.of(second, first)));
+        assertNotEquals(
+                original, DependencyIndexer.dependencyCacheFingerprint(List.of(second, first)));
 
         Files.write(first, new byte[] {1, 2});
-        assertNotEquals(original,
-                DependencyIndexer.dependencyCacheFingerprint(List.of(first, second)));
+        assertNotEquals(
+                original, DependencyIndexer.dependencyCacheFingerprint(List.of(first, second)));
     }
 
     @Test
@@ -727,7 +911,8 @@ class DependencyIndexerTest {
         Path jar = findJarOnClasspath("jandex");
         assertNotNull(jar);
         Files.writeString(projectDir.resolve("target/quill-classpath.txt"), jar.toString());
-        Files.writeString(projectDir.resolve("target/quill-classpath.sha256"),
+        Files.writeString(
+                projectDir.resolve("target/quill-classpath.sha256"),
                 DependencyIndexer.buildFingerprint(projectDir));
 
         DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir));
@@ -749,9 +934,11 @@ class DependencyIndexerTest {
         Files.writeString(projectDir.resolve("pom.xml"), "<project/>");
         List<Path> jars = findJarsOnClasspath(6);
         assertTrue(jars.size() > 1, "Test classpath should contain multiple JARs");
-        Files.writeString(projectDir.resolve("target/quill-classpath.txt"), jars.stream()
-                .map(Path::toString).collect(Collectors.joining(File.pathSeparator)));
-        Files.writeString(projectDir.resolve("target/quill-classpath.sha256"),
+        Files.writeString(
+                projectDir.resolve("target/quill-classpath.txt"),
+                jars.stream().map(Path::toString).collect(Collectors.joining(File.pathSeparator)));
+        Files.writeString(
+                projectDir.resolve("target/quill-classpath.sha256"),
                 DependencyIndexer.buildFingerprint(projectDir));
 
         DependencyIndexer.buildDependencyIndex(projectDir, List.of(classesDir));
@@ -775,10 +962,12 @@ class DependencyIndexerTest {
         Path first = prepareProjectWithClasspath("first-project", jar);
         Path second = prepareProjectWithClasspath("second-project", jar);
 
-        var indexed = DependencyIndexer.buildDependencyIndex(
-                first, List.of(first.resolve("target/classes")));
-        var reused = DependencyIndexer.buildDependencyIndex(
-                second, List.of(second.resolve("target/classes")));
+        var indexed =
+                DependencyIndexer.buildDependencyIndex(
+                        first, List.of(first.resolve("target/classes")));
+        var reused =
+                DependencyIndexer.buildDependencyIndex(
+                        second, List.of(second.resolve("target/classes")));
 
         assertTrue(indexed.detail().contains("JARs indexed"));
         assertTrue(reused.detail().contains("loaded from cache"));
@@ -832,18 +1021,20 @@ class DependencyIndexerTest {
         Files.writeString(pom2, "<project/>");
 
         DependencyIndexer.DependencyIndexResult result =
-                DependencyIndexer.buildDependencyIndex(projectDir, List.of(mod1Classes, mod2Classes));
+                DependencyIndexer.buildDependencyIndex(
+                        projectDir, List.of(mod1Classes, mod2Classes));
 
         assertNotNull(result.index(), "Should still return index from mod1");
-        assertEquals(DependencyIndexer.Status.DEGRADED, result.status(),
-                "Only 1/2 modules resolved");
+        assertEquals(
+                DependencyIndexer.Status.DEGRADED, result.status(), "Only 1/2 modules resolved");
     }
 
     @Test
     void generateClasspathFilesUsesRuntimeScope() throws Exception {
         // Verify by checking the method exists and is callable
         // (actual Maven execution tested in integration tests)
-        assertFalse(DependencyIndexer.generateClasspathFiles(tempDir),
+        assertFalse(
+                DependencyIndexer.generateClasspathFiles(tempDir),
                 "Should return false for non-Maven directory");
     }
 
@@ -862,7 +1053,8 @@ class DependencyIndexerTest {
         Files.createDirectories(project.resolve("target/classes"));
         Files.writeString(project.resolve("pom.xml"), "<project/>");
         Files.writeString(project.resolve("target/quill-classpath.txt"), jar.toString());
-        Files.writeString(project.resolve("target/quill-classpath.sha256"),
+        Files.writeString(
+                project.resolve("target/quill-classpath.sha256"),
                 DependencyIndexer.buildFingerprint(project));
         return project;
     }
@@ -888,7 +1080,8 @@ class DependencyIndexerTest {
                   <packaging>%s</packaging>
                   %s
                 </project>
-                """.formatted(artifactId, packaging, body);
+                """
+                .formatted(artifactId, packaging, body);
     }
 
     private static String childPom(String artifactId, String body) {
@@ -903,12 +1096,14 @@ class DependencyIndexerTest {
                   <artifactId>%s</artifactId>
                   %s
                 </project>
-                """.formatted(artifactId, body);
+                """
+                .formatted(artifactId, body);
     }
 
     private static List<Path> findJarsOnClasspath(int limit) {
-        return java.util.Arrays.stream(System.getProperty("java.class.path", "")
-                        .split(java.util.regex.Pattern.quote(File.pathSeparator)))
+        return java.util.Arrays.stream(
+                        System.getProperty("java.class.path", "")
+                                .split(java.util.regex.Pattern.quote(File.pathSeparator)))
                 .filter(entry -> entry.endsWith(".jar"))
                 .map(Path::of)
                 .filter(Files::isRegularFile)
@@ -917,8 +1112,8 @@ class DependencyIndexerTest {
                 .toList();
     }
 
-    private static Path writeJar(
-            Path path, Map<String, byte[]> entries, boolean multiRelease) throws Exception {
+    private static Path writeJar(Path path, Map<String, byte[]> entries, boolean multiRelease)
+            throws Exception {
         Manifest manifest = new Manifest();
         manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
         if (multiRelease) manifest.getMainAttributes().putValue("Multi-Release", "true");
@@ -942,13 +1137,16 @@ class DependencyIndexerTest {
     }
 
     @org.junit.jupiter.api.Test
-    void anUnchangedClasspathFingerprintIsNotRewritten(@org.junit.jupiter.api.io.TempDir Path module) throws Exception {
-        Path file = Files.createDirectories(module.resolve("target")).resolve("quill-classpath.sha256");
+    void anUnchangedClasspathFingerprintIsNotRewritten(
+            @org.junit.jupiter.api.io.TempDir Path module) throws Exception {
+        Path file =
+                Files.createDirectories(module.resolve("target")).resolve("quill-classpath.sha256");
         DependencyIndexer.writeFingerprint(module, BuildSystem.MAVEN, "abc");
         FileTime old = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
         Files.setLastModifiedTime(file, old);
         DependencyIndexer.writeFingerprint(module, BuildSystem.MAVEN, "abc");
-        assertEquals(old, Files.getLastModifiedTime(file), "watchers must not see an identical rewrite");
+        assertEquals(
+                old, Files.getLastModifiedTime(file), "watchers must not see an identical rewrite");
         DependencyIndexer.writeFingerprint(module, BuildSystem.MAVEN, "def");
         assertEquals("def", Files.readString(file));
     }

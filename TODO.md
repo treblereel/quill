@@ -620,3 +620,14 @@ Quill. Claude без Quill тратит медиану 9k на вопрос, с 
     тем же метрикам + отдельно по «тяжёлым» задачам.
 
 - [x] Общий офлайн-детектор Codex/Claude: `scripts/quill_response_reuse_audit.py`, [правило и ограничения](benchmarks/response-reuse-policy.md). Проверяет доставку и покрытие, включая отклонённые клиентом попытки; неоднозначные семантические повторы/чтения требуют разбора, а не объявляются автоматически лишними. `review_required` блокирует автоматическое разрешение; исходные ответы/решения не переписываются.
+
+## Flaky tests (fixed 2026-11-21)
+
+- [x] DependencyIndexerTest failed now and then in the full suite deleting its TempDir: a deferred
+  dependency-cache write was still running, and it resolved the cache directory only when it ran,
+  after the test had restored quill.cache.dir, so it could also write into the user's real cache.
+  The write path is now resolved when the write is scheduled, and the test's teardown awaits
+  pending writes.
+- [x] KotlinWarmupCoordinatorTest.changesDuringForegroundAnalysisRetryInsteadOfPublishingOldResult
+  saw a third analysis when FSEvents delivered a late event for the source request() had just
+  written; it now uses a watcher that reports nothing.

@@ -291,6 +291,7 @@ final class ProjectPreparation implements AutoCloseable {
         var barriers = new HashMap<State, CompletableFuture<Void>>();
         for (State state : selected) {
             state.checkControls();
+            if (!state.leading) state.exchangeWorktreeAnnouncements();
             if (state.current() && state.events.active())
                 barriers.put(
                         state,
@@ -580,7 +581,7 @@ final class ProjectPreparation implements AutoCloseable {
          * A leader tells followers each time its watcher reported a worktree change, at most once
          * per tick; a follower treats a new announcement as a worktree change of its own.
          */
-        private void exchangeWorktreeAnnouncements() {
+        void exchangeWorktreeAnnouncements() {
             if (leading) {
                 boolean trusted = events.active();
                 long token;
@@ -675,12 +676,13 @@ final class ProjectPreparation implements AutoCloseable {
         void tick() {
             if (stopped) return;
             checkLeadership();
-            // Requests check controls themselves before answering. In the background, a leader
-            // whose watcher
-            // is live polls them once a second; a follower, woken only by the leader's
-            // announcement, keeps 100 ms.
+            // Requests check controls and the leader's worktree announcement themselves before
+            // answering, so the background polls them once a second; only a leader whose watcher
+            // is down keeps every tick. A follower at 100 ms cost a workspace server of 33
+            // projects thousands of stats a second while idle (2026-11-21).
             long now = System.nanoTime();
-            if (!leading || !events.active() || now >= nextControlCheck) {
+            boolean poll = leading && !events.active() || now >= nextControlCheck;
+            if (poll) {
                 nextControlCheck = now + CONTROL_POLL_NANOS;
                 checkControls();
             }
@@ -688,7 +690,8 @@ final class ProjectPreparation implements AutoCloseable {
                 events.checkHealth();
                 if (!events.active() && events.recover()) changed();
             }
-            exchangeWorktreeAnnouncements();
+            // A leader compares counters in memory; a follower reads a file.
+            if (leading || poll) exchangeWorktreeAnnouncements();
             synchronized (this) {
                 // A follower does not poll a refresh it does not run; the leader's announcement
                 // wakes it.

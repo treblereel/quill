@@ -76,11 +76,19 @@ one session of each; every other session only did the handshake and tools/list.
     leader with no build running answered the first call in 2.6 s (joker), repeats in 0.1 s.
   - Each first call after a refresh_pending result runs the tool twice (two traces per rpc_id).
   Lazy index loading would not fix this: the wait is preparation, not loading. Follow-ups below.
-- [ ] Idle servers burn CPU. Eleven dev servers were running at once (old sessions never exit): the
+- [x] Idle servers burn CPU. Eleven dev servers were running at once (old sessions never exit): the
   caseflows leader at 65-98% CPU for 3 h (2.7 GB, 5.7 GB peak) while builds ran, and six casehub
   workspace servers at 20-40% CPU each with no tool calls (about 650 MB each). Profile an idle
   workspace server (the native image has no symbols; use a JVM run) and find the polling cost per
   project; a follower polls controls every 100 ms per project.
+  Done 2026-11-21 for workspace servers: native idle CPU on casehub (41 repositories) went from 30%
+  to 10%; a single-project server idles at 0%. Thread dumps and two JVM variants (JFR crashes the
+  GraalVM 25.0.1 JVM on macOS) split the cost: the workspace was rediscovered every second (about
+  58 ms of CPU each, half the total), now backing off to 15 s while unchanged and back to 1 s after a
+  change; a follower polled controls every 100 ms per project, now every second like a leader,
+  since requests check controls and the leader's worktree announcement themselves. Not done: the
+  remaining 10% (per-tick work across 41 projects at 10 Hz); a repository cloned into the workspace
+  can take up to 15 s to appear.
 - [ ] A follower's first query should not wait for the leader: serve the last published generation
   at once and mark it stale, or answer refresh_pending within a second, instead of hitting the 30 s
   request timeout.

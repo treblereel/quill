@@ -898,6 +898,11 @@ public class ProjectRegistry implements AutoCloseable {
                 : active.awaitReady(selector);
     }
 
+    /** Preparations run for the project at {@code root}, for diagnostics and tests. */
+    public long preparations(Path root) {
+        return preparation == null ? 0 : preparation.preparations(root);
+    }
+
     public int waitingRequests() {
         return preparation == null ? 0 : preparation.waitingRequests();
     }

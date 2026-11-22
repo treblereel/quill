@@ -89,6 +89,11 @@ one session of each; every other session only did the handshake and tools/list.
   since requests check controls and the leader's worktree announcement themselves. Not done: the
   remaining 10% (per-tick work across 41 projects at 10 Hz); a repository cloned into the workspace
   can take up to 15 s to appear.
+  Follow-up 2026-11-21: the "remaining 10%" was measured 45 s after start, while the first
+  preparations of 33 repositories were still running. Measured after a 3-minute settle it was 7.4%,
+  with bursts: eight repositories without a build file (casehub-all, docs, garden, ...) were
+  prepared again every 30 s forever. They now wait for a build file instead (the controls stat the
+  project's own pom.xml/build.gradle[.kts]/settings.gradle[.kts]). Native, settled: 2.0%.
 - [~] A follower's first query should not wait for the leader: serve the last published generation
   at once and mark it stale, or answer refresh_pending within a second, instead of hitting the 30 s
   request timeout.

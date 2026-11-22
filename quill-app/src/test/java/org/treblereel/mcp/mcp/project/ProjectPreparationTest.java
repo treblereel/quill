@@ -687,6 +687,31 @@ class ProjectPreparationTest {
     }
 
     /**
+     * casehub (2026-11-21): eight repositories without a build file were prepared again every 30 s,
+     * forever, by every workspace server. Only a build file appearing can change their answer.
+     */
+    @Test
+    void aProjectWithoutABuildFileWaitsForOneInsteadOfRetrying() throws Exception {
+        Files.writeString(root.resolve("README.md"), "Not a JVM project");
+        try (var registry = registry()) {
+            registry.prewarm();
+            await(
+                    () ->
+                            registry.resolve().issues().stream()
+                                    .filter(issue -> issue.code().equals("unsupported_project"))
+                                    .findFirst()
+                                    .orElse(null));
+            long settled = registry.preparations(root);
+            Thread.sleep(3_500);
+            assertEquals(
+                    settled, registry.preparations(root), "No timed retries while nothing changes");
+
+            Files.writeString(root.resolve("pom.xml"), "<project/>");
+            await(() -> registry.preparations(root) > settled ? Boolean.TRUE : null);
+        }
+    }
+
+    /**
      * caseflows (2026-11-21): every query walked the worktree again (1.5-3 s with JGit), although
      * the leader's watcher reports every change. Its snapshot now serves until something changes.
      */

@@ -71,6 +71,23 @@ final class ProjectPreparation implements AutoCloseable {
         return completion;
     }
 
+    /** How many preparations ran for the project at {@code root}; 0 when it is not observed. */
+    long preparations(Path root) {
+        Path wanted = real(root);
+        return states.entrySet().stream()
+                .filter(entry -> real(entry.getKey()).equals(wanted))
+                .mapToLong(entry -> entry.getValue().preparations.get())
+                .sum();
+    }
+
+    private static Path real(Path path) {
+        try {
+            return path.toRealPath();
+        } catch (IOException missing) {
+            return path.toAbsolutePath().normalize();
+        }
+    }
+
     int waitingRequests() {
         return waiters.size();
     }
@@ -356,6 +373,10 @@ final class ProjectPreparation implements AutoCloseable {
         final Set<Path> gitRoots;
         final KotlinDirectoryWatcher events;
         final AtomicLong revision = new AtomicLong();
+
+        /** Preparations run for this project, for diagnostics and tests. */
+        final AtomicLong preparations = new AtomicLong();
+
         volatile Map<Path, Object> controls;
         volatile boolean stopped;
         private CompletableFuture<Void> preparing;
@@ -796,6 +817,7 @@ final class ProjectPreparation implements AutoCloseable {
         }
 
         void prepare(long version, long worktreeVersion, boolean inputsChanged) {
+            preparations.incrementAndGet();
             ProjectRegistry.Resolution result;
             boolean acquired = false;
             // Hashes other Quill processes saved for this project spare re-reading unchanged files.
@@ -982,6 +1004,14 @@ final class ProjectPreparation implements AutoCloseable {
                             && result.issues().stream()
                                     .noneMatch(i -> i.code().equals("refresh_pending")))
                         retryDelay = Math.min(TimeUnit.SECONDS.toNanos(30), retryDelay * 2);
+                    // Without a build file nothing but a build file appearing changes the answer,
+                    // and
+                    // the controls stat the project's own build files: no timed retries.
+                    if (result.projects().isEmpty()
+                            && !result.issues().isEmpty()
+                            && result.issues().stream()
+                                    .allMatch(i -> i.code().equals("unsupported_project")))
+                        retryAt = Long.MAX_VALUE;
                 }
                 if (!stopped && lastPrepared != null) registry.retireSuperseded(lastPrepared);
             }
@@ -1337,6 +1367,14 @@ final class ProjectPreparation implements AutoCloseable {
                     List.of(git.resolve("HEAD"), git.resolve("index"), git.resolve("packed-refs")));
         for (Path parent = root.getParent(); parent != null; parent = parent.getParent())
             files.add(parent.resolve("pom.xml"));
+        // A project without one waits for a build file to appear instead of retrying on a timer.
+        for (String build :
+                List.of(
+                        "pom.xml",
+                        "build.gradle",
+                        "build.gradle.kts",
+                        "settings.gradle",
+                        "settings.gradle.kts")) files.add(root.resolve(build));
         Map<Path, Object> result = new HashMap<>();
         for (Path file : files) {
             try {

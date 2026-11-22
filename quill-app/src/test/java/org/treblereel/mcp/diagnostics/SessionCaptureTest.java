@@ -99,6 +99,59 @@ class SessionCaptureTest {
         assertEquals("notification", lines(first).getFirst().path("kind").asText());
     }
 
+    /**
+     * Real use (2026-11-21): 7 session files across caseflows and casehub held no line at all, so
+     * nothing said whether the client closed stdin, killed the server, or never sent a request.
+     */
+    @Test
+    void aSessionRecordsHowItStartedAndEnded() throws Exception {
+        SessionCapture.configure(true, tempDir);
+        SessionCapture.started(Map.of("version", "test", "mode", "project"));
+        SessionCapture.incoming(new McpSchema.JSONRPCRequest("2.0", "tools/list", 1, Map.of()));
+        SessionCapture.outgoing(new McpSchema.JSONRPCResponse("2.0", 1, Map.of(), null));
+        SessionCapture.incoming(
+                new McpSchema.JSONRPCRequest(
+                        "2.0",
+                        "tools/call",
+                        2,
+                        Map.of("name", "get_overview", "arguments", Map.of())));
+        SessionCapture.ended("stdin_eof");
+        // A shutdown hook running after EOF must not record a second end.
+        SessionCapture.ended("shutdown_signal");
+
+        List<JsonNode> lines = lines(SessionCapture.file());
+        JsonNode start = lines.getFirst();
+        assertEquals("session_start", start.path("kind").asText(), start.toString());
+        assertEquals(ProcessHandle.current().pid(), start.path("pid").asLong());
+        assertEquals("test", start.path("version").asText());
+        assertEquals("project", start.path("mode").asText());
+        assertTrue(start.has("parent"), start.toString());
+        JsonNode end = lines.getLast();
+        assertEquals(
+                1,
+                lines.stream()
+                        .filter(line -> line.path("kind").asText().equals("session_end"))
+                        .count());
+        assertEquals("session_end", end.path("kind").asText(), end.toString());
+        assertEquals("stdin_eof", end.path("reason").asText());
+        assertEquals(2, end.path("requests").asInt(), end.toString());
+        assertEquals(1, end.path("responses").asInt(), end.toString());
+        assertEquals(
+                "[\"tools/call get_overview\"]", end.path("unanswered").toString(), end.toString());
+        assertTrue(end.path("duration_ms").asLong() >= 0);
+    }
+
+    @Test
+    void anEmptySessionStillSaysHowItEnded() throws Exception {
+        SessionCapture.configure(true, tempDir);
+        SessionCapture.started(Map.of("version", "test"));
+        SessionCapture.ended("shutdown_signal");
+        List<JsonNode> lines = lines(SessionCapture.file());
+        assertEquals(2, lines.size(), lines.toString());
+        assertEquals("shutdown_signal", lines.getLast().path("reason").asText());
+        assertEquals(0, lines.getLast().path("requests").asInt());
+    }
+
     @Test
     void cancelledRequestIsRecorded() throws Exception {
         SessionCapture.configure(true, tempDir);
@@ -185,34 +238,51 @@ class SessionCaptureTest {
         System.setErr(new PrintStream(err, true, StandardCharsets.UTF_8));
         try {
             SessionCapture.configure(true, tempDir);
-            assertDoesNotThrow(() -> SessionCapture.incoming(
-                    new McpSchema.JSONRPCRequest("2.0", "tools/call", 1, new Unserializable())));
-            assertDoesNotThrow(() -> SessionCapture.outgoing(
-                    new McpSchema.JSONRPCResponse("2.0", 1, new Unserializable(), null)));
+            assertDoesNotThrow(
+                    () ->
+                            SessionCapture.incoming(
+                                    new McpSchema.JSONRPCRequest(
+                                            "2.0", "tools/call", 1, new Unserializable())));
+            assertDoesNotThrow(
+                    () ->
+                            SessionCapture.outgoing(
+                                    new McpSchema.JSONRPCResponse(
+                                            "2.0", 1, new Unserializable(), null)));
         } finally {
             System.setErr(original);
         }
         assertFalse(SessionCapture.enabled());
-        assertTrue(err.toString(StandardCharsets.UTF_8).contains("missing reflection registration"));
+        assertTrue(
+                err.toString(StandardCharsets.UTF_8).contains("missing reflection registration"));
     }
 
     @Test
     void envelopeMatchesTheWireShape() throws Exception {
-        var request = new McpSchema.JSONRPCRequest("2.0", "tools/call", "a-1",
-                Map.of("name", "get_overview"));
-        assertEquals(JSON.readTree(
-                "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"id\":\"a-1\","
-                        + "\"params\":{\"name\":\"get_overview\"}}"),
+        var request =
+                new McpSchema.JSONRPCRequest(
+                        "2.0", "tools/call", "a-1", Map.of("name", "get_overview"));
+        assertEquals(
+                JSON.readTree(
+                        "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"id\":\"a-1\","
+                                + "\"params\":{\"name\":\"get_overview\"}}"),
                 SessionCapture.envelope(request));
-        var failed = new McpSchema.JSONRPCResponse("2.0", 3, null,
-                new McpSchema.JSONRPCResponse.JSONRPCError(-32602, "bad", Map.of("field", "x")));
-        assertEquals(JSON.readTree(
-                "{\"jsonrpc\":\"2.0\",\"id\":3,"
-                        + "\"error\":{\"code\":-32602,\"message\":\"bad\",\"data\":{\"field\":\"x\"}}}"),
+        var failed =
+                new McpSchema.JSONRPCResponse(
+                        "2.0",
+                        3,
+                        null,
+                        new McpSchema.JSONRPCResponse.JSONRPCError(
+                                -32602, "bad", Map.of("field", "x")));
+        assertEquals(
+                JSON.readTree(
+                        "{\"jsonrpc\":\"2.0\",\"id\":3,"
+                                + "\"error\":{\"code\":-32602,\"message\":\"bad\",\"data\":{\"field\":\"x\"}}}"),
                 SessionCapture.envelope(failed));
-        assertEquals(JSON.readTree("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"),
-                SessionCapture.envelope(new McpSchema.JSONRPCNotification(
-                        "2.0", "notifications/initialized", null)));
+        assertEquals(
+                JSON.readTree("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"),
+                SessionCapture.envelope(
+                        new McpSchema.JSONRPCNotification(
+                                "2.0", "notifications/initialized", null)));
     }
 
     private static List<JsonNode> lines(Path file) throws Exception {

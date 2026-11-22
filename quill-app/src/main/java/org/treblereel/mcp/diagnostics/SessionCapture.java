@@ -66,6 +66,64 @@ public final class SessionCapture {
         }
     }
 
+    /**
+     * The first line of a session: which build, process and client started it. With {@link #ended}
+     * it explains a session that holds no request at all.
+     */
+    public static void started(Map<String, ?> details) {
+        Sink current = current();
+        if (current == null) return;
+        guard(
+                current,
+                () -> {
+                    ObjectNode line = JSON.createObjectNode();
+                    line.put("direction", "local");
+                    line.put("kind", "session_start");
+                    line.put("pid", ProcessHandle.current().pid());
+                    line.put(
+                            "parent",
+                            ProcessHandle.current()
+                                    .parent()
+                                    .flatMap(parent -> parent.info().command())
+                                    .map(command -> Path.of(command).getFileName().toString())
+                                    .orElse("unknown"));
+                    details.forEach((key, value) -> line.set(key, JSON.valueToTree(value)));
+                    current.write(line, null);
+                });
+    }
+
+    /**
+     * The last line of a session, written once: why it ended ({@code stdin_eof} when the client
+     * closed its pipe, {@code shutdown_signal} when it was terminated), how long it ran and what it
+     * was still answering.
+     */
+    public static void ended(String reason) {
+        Sink current = current();
+        if (current == null || !current.end()) return;
+        guard(
+                current,
+                () -> {
+                    ObjectNode line = JSON.createObjectNode();
+                    line.put("direction", "local");
+                    line.put("kind", "session_end");
+                    line.put("reason", reason);
+                    line.put("duration_ms", (System.nanoTime() - current.openedAt) / 1_000_000L);
+                    line.put("requests", current.requests.get());
+                    line.put("responses", current.responses.get());
+                    var unanswered = line.putArray("unanswered");
+                    current.pending.values().stream()
+                            .map(
+                                    call ->
+                                            call.tool() == null
+                                                    ? call.method()
+                                                    : call.method() + " " + call.tool())
+                            .sorted()
+                            .limit(10)
+                            .forEach(unanswered::add);
+                    current.write(line, null);
+                });
+    }
+
     public static void incoming(McpSchema.JSONRPCMessage message) {
         Sink current = current();
         if (current == null) return;
@@ -79,6 +137,7 @@ public final class SessionCapture {
             case McpSchema.JSONRPCRequest request -> {
                 line.put("kind", "request");
                 putId(line, request.id());
+                current.requests.incrementAndGet();
                 Call call = Call.of(request);
                 current.pending.put(key(request.id()), call);
                 call.describe(line);
@@ -109,6 +168,7 @@ public final class SessionCapture {
             case McpSchema.JSONRPCResponse response -> {
                 line.put("kind", "response");
                 putId(line, response.id());
+                current.responses.incrementAndGet();
                 Call call =
                         response.id() == null ? null : current.pending.remove(key(response.id()));
                 if (call != null) call.finish(line);
@@ -167,8 +227,8 @@ public final class SessionCapture {
 
     /**
      * The JSON-RPC envelope built from record accessors. Jackson bean serialization of the SDK's
-     * message records needs reflection metadata the native image only has for types the
-     * transport itself writes; requests and notifications are only ever read.
+     * message records needs reflection metadata the native image only has for types the transport
+     * itself writes; requests and notifications are only ever read.
      */
     static ObjectNode envelope(McpSchema.JSONRPCMessage message) {
         ObjectNode tree = JSON.createObjectNode();
@@ -177,7 +237,8 @@ public final class SessionCapture {
             case McpSchema.JSONRPCRequest request -> {
                 tree.put("method", request.method());
                 if (request.id() != null) tree.set("id", JSON.valueToTree(request.id()));
-                if (request.params() != null) tree.set("params", JSON.valueToTree(request.params()));
+                if (request.params() != null)
+                    tree.set("params", JSON.valueToTree(request.params()));
             }
             case McpSchema.JSONRPCNotification notification -> {
                 tree.put("method", notification.method());
@@ -187,7 +248,8 @@ public final class SessionCapture {
             }
             case McpSchema.JSONRPCResponse response -> {
                 if (response.id() != null) tree.set("id", JSON.valueToTree(response.id()));
-                if (response.result() != null) tree.set("result", JSON.valueToTree(response.result()));
+                if (response.result() != null)
+                    tree.set("result", JSON.valueToTree(response.result()));
                 if (response.error() != null) {
                     McpSchema.JSONRPCResponse.JSONRPCError error = response.error();
                     ObjectNode node = tree.putObject("error");
@@ -196,7 +258,7 @@ public final class SessionCapture {
                     if (error.data() != null) node.set("data", JSON.valueToTree(error.data()));
                 }
             }
-            default -> { }
+            default -> {}
         }
         return tree;
     }
@@ -264,8 +326,20 @@ public final class SessionCapture {
         private final String session;
         private final BufferedWriter writer;
         private final Map<String, Call> pending = new ConcurrentHashMap<>();
+        private final long openedAt = System.nanoTime();
+        private final java.util.concurrent.atomic.AtomicLong requests =
+                new java.util.concurrent.atomic.AtomicLong();
+        private final java.util.concurrent.atomic.AtomicLong responses =
+                new java.util.concurrent.atomic.AtomicLong();
+        private final java.util.concurrent.atomic.AtomicBoolean ended =
+                new java.util.concurrent.atomic.AtomicBoolean();
         private long seq;
         private boolean closed;
+
+        /** True for the first caller only: a session ends once. */
+        boolean end() {
+            return ended.compareAndSet(false, true);
+        }
 
         private Sink(Path file, String session, BufferedWriter writer) {
             this.file = file;

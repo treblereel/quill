@@ -17,23 +17,34 @@ import org.treblereel.mcp.command.WorkspaceCommand;
 import org.treblereel.mcp.diagnostics.DebugTrace;
 import org.treblereel.mcp.diagnostics.UxTelemetry;
 import org.treblereel.mcp.mcp.project.ProjectRegistry;
-import org.treblereel.mcp.workspace.WorkspaceProjectScope;
 import org.treblereel.mcp.mcp.server.McpStdioServer;
 import org.treblereel.mcp.mcp.server.McpToolProfile;
 import org.treblereel.mcp.workspace.WorkspaceLock;
+import org.treblereel.mcp.workspace.WorkspaceProjectScope;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.IVersionProvider;
 import picocli.CommandLine.Option;
 
-@Command(name = "quill", mixinStandardHelpOptions = true,
+@Command(
+        name = "quill",
+        mixinStandardHelpOptions = true,
         versionProvider = QuillTopCommand.VersionProvider.class,
-        subcommands = {InitCommand.class, UpdateCommand.class, StatusCommand.class,
-                DoctorCommand.class, CleanCommand.class, WorkspaceCommand.class, ClientCommand.class, PrefetchCommand.class})
+        subcommands = {
+            InitCommand.class,
+            UpdateCommand.class,
+            StatusCommand.class,
+            DoctorCommand.class,
+            CleanCommand.class,
+            WorkspaceCommand.class,
+            ClientCommand.class,
+            PrefetchCommand.class
+        })
 public class QuillTopCommand implements Callable<Integer> {
 
     static {
-        org.treblereel.mcp.index.ProjectConfiguration.useAgentsToolGuide(org.treblereel.mcp.mcp.server.CodexToolGuide::text);
+        org.treblereel.mcp.index.ProjectConfiguration.useAgentsToolGuide(
+                org.treblereel.mcp.mcp.server.CodexToolGuide::text);
     }
 
     @Option(names = "--kotlin-semantic-worker", hidden = true)
@@ -48,25 +59,37 @@ public class QuillTopCommand implements Callable<Integer> {
     @Option(names = "--workspace", description = "Initialized workspace root to serve via MCP")
     Path workspace;
 
-    @Option(names = "--tools", description = "MCP tool profiles: full, router, compact, codex, claude, core, code, di, git; "
-            + "comma-separated unions are allowed (default: compact)")
+    @Option(
+            names = "--tools",
+            description =
+                    "MCP tool profiles: full, router, compact, codex, claude, core, code, di, git; "
+                            + "comma-separated unions are allowed (default: compact)")
     String toolProfiles = "compact";
 
-    @Option(names = "--debug", description = "Write structured MCP diagnostics to stderr and .quill/debug, and every MCP request/response to .quill/debug/sessions")
+    @Option(
+            names = "--debug",
+            description =
+                    "Write structured MCP diagnostics to stderr and .quill/debug, and every MCP request/response to .quill/debug/sessions")
     boolean debug;
 
-    @Option(names = "--debug-directory", description = "Root directory for .quill/debug (defaults to the served workspace or project)")
+    @Option(
+            names = "--debug-directory",
+            description =
+                    "Root directory for .quill/debug (defaults to the served workspace or project)")
     Path debugDirectory;
 
-    @Option(names = "--telemetry", description = "Record local, content-free MCP UX metrics in .quill/telemetry")
+    @Option(
+            names = "--telemetry",
+            description = "Record local, content-free MCP UX metrics in .quill/telemetry")
     boolean telemetry;
 
     public static void main(String[] args) {
         CommandLine commandLine = new CommandLine(new QuillTopCommand());
-        commandLine.setExecutionExceptionHandler((error, command, parseResult) -> {
-            command.getErr().println("[quill] " + rootMessage(error));
-            return CommandLine.ExitCode.SOFTWARE;
-        });
+        commandLine.setExecutionExceptionHandler(
+                (error, command, parseResult) -> {
+                    command.getErr().println("[quill] " + rootMessage(error));
+                    return CommandLine.ExitCode.SOFTWARE;
+                });
         int exitCode = commandLine.execute(args);
         if (exitCode != 0) System.exit(exitCode);
     }
@@ -77,8 +100,7 @@ public class QuillTopCommand implements Callable<Integer> {
             current = current.getCause();
         }
         String message = current.getMessage();
-        return message == null || message.isBlank()
-                ? current.getClass().getSimpleName() : message;
+        return message == null || message.isBlank() ? current.getClass().getSimpleName() : message;
     }
 
     public static final class VersionProvider implements IVersionProvider {
@@ -86,7 +108,6 @@ public class QuillTopCommand implements Callable<Integer> {
         public String[] getVersion() {
             return new String[] {"quill " + version()};
         }
-
     }
 
     public static String version() {
@@ -110,15 +131,31 @@ public class QuillTopCommand implements Callable<Integer> {
     public Integer call() throws Exception {
         if (kotlinSemanticWorker) {
             return new ProcessBuilder(org.treblereel.mcp.kotlin.KotlinRuntime.workerCommand())
-                    .inheritIO().start().waitFor();
+                    .inheritIO()
+                    .start()
+                    .waitFor();
         }
         if (mcp) {
             DebugTrace.configure(debug || debugEnvironmentEnabled(), diagnosticRoot());
             org.treblereel.mcp.diagnostics.SessionCapture.configure(
                     debug || debugEnvironmentEnabled(), diagnosticRoot());
+            org.treblereel.mcp.diagnostics.SessionCapture.started(
+                    java.util.Map.of(
+                            "version", version(),
+                            "mode", workspace != null ? "workspace" : "project",
+                            "tools", toolProfiles == null ? "default" : toolProfiles));
+            // A client that terminates the server instead of closing stdin still leaves an end
+            // line.
+            Runtime.getRuntime()
+                    .addShutdownHook(
+                            new Thread(
+                                    () ->
+                                            org.treblereel.mcp.diagnostics.SessionCapture.ended(
+                                                    "shutdown_signal"),
+                                    "quill-session-end"));
             if (debug) org.treblereel.mcp.diagnostics.QuillLog.enableDebug();
-            UxTelemetry.configure(telemetry || telemetryEnvironmentEnabled(), diagnosticRoot(),
-                    toolProfiles);
+            UxTelemetry.configure(
+                    telemetry || telemetryEnvironmentEnabled(), diagnosticRoot(), toolProfiles);
             ProjectRegistry registry;
             WorkspaceLock workspaceLock = null;
             if (workspace != null) {
@@ -129,8 +166,8 @@ public class QuillTopCommand implements Callable<Integer> {
                 WorkspaceProjectScope workspaceScope = new WorkspaceProjectScope(workspace);
                 workspaceLock = WorkspaceLock.tryAcquireShared(workspaceScope.root());
                 if (workspaceLock == null) {
-                    throw new IllegalStateException("Workspace is being cleared: "
-                            + workspaceScope.root());
+                    throw new IllegalStateException(
+                            "Workspace is being cleared: " + workspaceScope.root());
                 }
                 registry = new ProjectRegistry(workspaceScope);
             } else {
@@ -142,13 +179,19 @@ public class QuillTopCommand implements Callable<Integer> {
                 }
             }
             try (WorkspaceLock lock = workspaceLock) {
-                McpStdioServer.start(registry, System.in, System.out,
-                        McpToolProfile.parse(toolProfiles));
+                McpStdioServer.start(
+                        registry, System.in, System.out, McpToolProfile.parse(toolProfiles));
+                org.treblereel.mcp.diagnostics.SessionCapture.ended("stdin_eof");
+            } catch (RuntimeException failure) {
+                org.treblereel.mcp.diagnostics.SessionCapture.ended(
+                        "failed: " + failure.getClass().getSimpleName());
+                throw failure;
             }
             return CommandLine.ExitCode.OK;
         }
-        System.err.println("Use a subcommand (init, update, status, doctor, clean, workspace, client)"
-                + " or --mcp to start the MCP server.");
+        System.err.println(
+                "Use a subcommand (init, update, status, doctor, clean, workspace, client)"
+                        + " or --mcp to start the MCP server.");
         System.err.println("Run 'quill --help' for more information.");
         return CommandLine.ExitCode.USAGE;
     }
@@ -162,13 +205,17 @@ public class QuillTopCommand implements Callable<Integer> {
 
     private static boolean debugEnvironmentEnabled() {
         String value = System.getenv("QUILL_DEBUG");
-        return value != null && (value.equals("1") || value.equalsIgnoreCase("true")
-                || value.equalsIgnoreCase("yes"));
+        return value != null
+                && (value.equals("1")
+                        || value.equalsIgnoreCase("true")
+                        || value.equalsIgnoreCase("yes"));
     }
 
     private static boolean telemetryEnvironmentEnabled() {
         String value = System.getenv("QUILL_TELEMETRY");
-        return value != null && (value.equals("1") || value.equalsIgnoreCase("true")
-                || value.equalsIgnoreCase("yes"));
+        return value != null
+                && (value.equals("1")
+                        || value.equalsIgnoreCase("true")
+                        || value.equalsIgnoreCase("yes"));
     }
 }

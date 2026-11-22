@@ -324,6 +324,9 @@
                                 <buildArg>-H:+UnlockExperimentalVMOptions</buildArg>
                                 <buildArg>-H:+AddAllCharsets</buildArg>
                                 <buildArg>-H:+ReportExceptionStackTraces</buildArg>
+                                <!-- SIGTERM/SIGINT run shutdown hooks, so the debug capture records
+                                     how a terminated session ended. -->
+                                <buildArg>--install-exit-handlers</buildArg>
                                 <!-- sqlite-jdbc loads its bundled native library through
                                      System.load, so the generated executable must grant
                                      native access to classpath code. -->

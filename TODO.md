@@ -122,8 +122,13 @@ one session of each; every other session only did the handshake and tools/list.
 
 ### Capture coverage
 
-- [ ] Record session end and duration in the capture (shutdown, exit, or EOF), and why a session
+- [x] Record session end and duration in the capture (shutdown, exit, or EOF), and why a session
   ended with no request at all (7 empty session files across both projects).
+  Done: each capture now opens with session_start (pid, parent process, version, mode, tools) and
+  closes with one session_end: reason stdin_eof, shutdown_signal or failed, duration_ms, request
+  and response counts and the requests left unanswered. The native image now installs exit
+  handlers so SIGTERM/SIGINT run the shutdown hook; checked on the binary for EOF, SIGTERM and an
+  empty session. A server killed with SIGKILL still leaves no end line.
 - [ ] Record prefetch hook deliveries in the same capture (status, packet size, facts), so real-use
   analysis can tell whether agents got packets; today `.quill/prefetch` keeps only
   `{"_index_id":""}`.

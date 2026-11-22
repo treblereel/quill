@@ -33,37 +33,79 @@ public final class PrefetchCommand implements Callable<Integer> {
 
     @Override
     public Integer call() {
+        long started = System.nanoTime();
+        ObjectNode record = JSON.createObjectNode();
         try {
+            run(record);
+        } catch (Exception unavailable) {
+            record.put("outcome", "error: " + unavailable.getClass().getSimpleName());
+            System.err.println("[quill] Prefetch unavailable; use MCP for current evidence.");
+        } finally {
+            org.treblereel.mcp.diagnostics.PrefetchLog.write(root, record, started);
+        }
+        return 0;
+    }
+
+    /** Each way out names itself in {@code record}, for the debug capture. */
+    private void run(ObjectNode record) throws Exception {
+        {
             byte[] input = System.in.readNBytes(1_000_001);
-            if (input.length > 1_000_000) return 0;
+            if (input.length > 1_000_000) {
+                skip(record, "input_too_large");
+                return;
+            }
             JsonNode hook = JSON.readTree(input);
             String event = hook.path("hook_event_name").asText();
-            if (!event.equals("SessionStart") && !event.equals("UserPromptSubmit")) return 0;
+            record.put("event", event);
+            record.put("prompt_chars", hook.path("prompt").asText("").length());
+            if (!event.equals("SessionStart") && !event.equals("UserPromptSubmit")) {
+                skip(record, "other_event");
+                return;
+            }
             root = root.toRealPath();
             if (hook.hasNonNull("cwd")
-                    && !Path.of(hook.path("cwd").asText()).toRealPath().startsWith(root)) return 0;
+                    && !Path.of(hook.path("cwd").asText()).toRealPath().startsWith(root)) {
+                skip(record, "outside_project");
+                return;
+            }
             String session = hook.path("session_id").asText();
-            if (session.isBlank() || session.length() > 512) return 0;
+            if (session.isBlank() || session.length() > 512) {
+                skip(record, "no_session");
+                return;
+            }
+            record.put("session", session);
             Path directory = root.resolve(".quill/prefetch");
-            if (Files.isSymbolicLink(root.resolve(".quill")) || Files.isSymbolicLink(directory))
-                return 0;
+            if (Files.isSymbolicLink(root.resolve(".quill")) || Files.isSymbolicLink(directory)) {
+                skip(record, "unsafe_path");
+                return;
+            }
             Files.createDirectories(directory);
             Path state = directory.resolve(digest(session) + ".json"),
                     lock = directory.resolve(digest(session) + ".lock");
             if (!directory.toRealPath().startsWith(root)
                     || Files.isSymbolicLink(state)
-                    || Files.isSymbolicLink(lock)) return 0;
+                    || Files.isSymbolicLink(lock)) {
+                skip(record, "unsafe_path");
+                return;
+            }
             try (var channel =
                             FileChannel.open(
                                     lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                     var guard = channel.tryLock()) {
-                if (guard == null) return 0;
+                if (guard == null) {
+                    skip(record, "busy");
+                    return;
+                }
                 if (event.equals("SessionStart")) {
                     Files.deleteIfExists(state);
-                    return 0;
+                    skip(record, "session_reset");
+                    return;
                 }
                 Path index = ProjectIndexStore.findBestAvailableDb(root);
-                if (index == null) return 0;
+                if (index == null) {
+                    skip(record, "no_index");
+                    return;
+                }
                 ObjectNode delivered =
                         Files.isRegularFile(state)
                                 ? (ObjectNode) JSON.readTree(state.toFile())
@@ -144,21 +186,38 @@ public final class PrefetchCommand implements Callable<Integer> {
                 } finally {
                     Files.deleteIfExists(temporary);
                 }
+                record.put("status", data.path("status").asText());
+                record.put("index_id", data.path("index_id").asText());
+                record.put("facts", fresh.size());
+                var kinds = record.putArray("fact_kinds");
+                fresh.valueStream()
+                        .map(fact -> fact.path("kind").asText())
+                        .distinct()
+                        .forEach(kinds::add);
+                record.put("unavailable", data.path("unavailable").size());
+                record.put("ambiguities", data.path("ambiguities").size());
+                record.put("truncated", truncated);
                 if (fresh.isEmpty()
                         && data.path("unavailable").isEmpty()
                         && data.path("ambiguities").isEmpty()
-                        && "ready".equals(data.path("status").asText())) return 0;
+                        && "ready".equals(data.path("status").asText())) {
+                    skip(record, "nothing_new");
+                    return;
+                }
                 PrefetchContext.stateRepeatsOnce(data);
                 ObjectNode output = JSON.createObjectNode();
                 output.putObject("hookSpecificOutput")
                         .put("hookEventName", event)
                         .put("additionalContext", data.toString());
                 System.out.println(output);
+                record.put("outcome", "delivered");
+                record.put("chars", data.toString().length());
             }
-        } catch (Exception unavailable) {
-            System.err.println("[quill] Prefetch unavailable; use MCP for current evidence.");
         }
-        return 0;
+    }
+
+    private static void skip(ObjectNode record, String outcome) {
+        record.put("outcome", outcome);
     }
 
     private static String digest(String text) throws Exception {

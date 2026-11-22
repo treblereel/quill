@@ -76,6 +76,60 @@ class PrefetchLifecycleTest {
         assertTrue(hook("UserPromptSubmit", "one").contains("additionalContext"));
     }
 
+    /**
+     * Real use (2026-11-21): `.quill/prefetch` kept only {"_index_id":""} per session, so nothing
+     * told whether an agent got a packet. With the debug capture on, each hook run leaves a line.
+     */
+    @Test
+    void eachHookRunIsRecordedWhenTheDebugCaptureIsOn() throws Exception {
+        JavaEvidenceFixture.index(root, "package p; class Fixture {int value;}");
+        Files.createDirectories(root.resolve(".quill/debug/sessions"));
+        Files.copy(root.resolve("index.db"), root.resolve(".quill/fixture.db"));
+        Files.writeString(root.resolve(".quill/refs.json"), "{\"@worktree\":\"fixture\"}");
+        String prompt = "Explain Fixture please";
+        assertTrue(hook("UserPromptSubmit", "one", prompt).contains("additionalContext"));
+        assertEquals("", hook("UserPromptSubmit", "one", prompt));
+        assertEquals("", hook("SessionStart", "one"));
+
+        var mapper = new ObjectMapper();
+        var lines =
+                Files.readAllLines(root.resolve(".quill/debug/prefetch.jsonl")).stream()
+                        .map(
+                                line -> {
+                                    try {
+                                        return mapper.readTree(line);
+                                    } catch (IOException invalid) {
+                                        throw new UncheckedIOException(invalid);
+                                    }
+                                })
+                        .toList();
+        assertEquals(3, lines.size(), lines.toString());
+        var delivered = lines.get(0);
+        assertEquals("UserPromptSubmit", delivered.path("event").asText());
+        assertEquals("one", delivered.path("session").asText());
+        assertEquals("delivered", delivered.path("outcome").asText(), delivered.toString());
+        assertEquals("ready", delivered.path("status").asText());
+        assertTrue(delivered.path("facts").asInt() >= 1, delivered.toString());
+        assertTrue(delivered.path("fact_kinds").isArray(), delivered.toString());
+        assertTrue(delivered.path("chars").asInt() > 0);
+        assertEquals(prompt.length(), delivered.path("prompt_chars").asInt());
+        assertFalse(delivered.toString().contains(prompt), "The prompt text is not recorded");
+        assertTrue(delivered.path("duration_ms").isNumber());
+        assertEquals("nothing_new", lines.get(1).path("outcome").asText(), lines.get(1).toString());
+        assertEquals(
+                "session_reset", lines.get(2).path("outcome").asText(), lines.get(2).toString());
+    }
+
+    @Test
+    void withoutTheDebugCaptureNothingIsRecorded() throws Exception {
+        JavaEvidenceFixture.index(root, "package p; class Fixture {int value;}");
+        Files.createDirectories(root.resolve(".quill"));
+        Files.copy(root.resolve("index.db"), root.resolve(".quill/fixture.db"));
+        Files.writeString(root.resolve(".quill/refs.json"), "{\"@worktree\":\"fixture\"}");
+        hook("UserPromptSubmit", "one");
+        assertFalse(Files.exists(root.resolve(".quill/debug/prefetch.jsonl")));
+    }
+
     @Test
     void oversizedFactIsNeverMarkedDeliveredOrSilentlySuppressed() throws Exception {
         var db = JavaEvidenceFixture.index(root, "package p; class Fixture {}");

@@ -129,9 +129,16 @@ one session of each; every other session only did the handshake and tools/list.
   and response counts and the requests left unanswered. The native image now installs exit
   handlers so SIGTERM/SIGINT run the shutdown hook; checked on the binary for EOF, SIGTERM and an
   empty session. A server killed with SIGKILL still leaves no end line.
-- [ ] Record prefetch hook deliveries in the same capture (status, packet size, facts), so real-use
+- [x] Record prefetch hook deliveries in the same capture (status, packet size, facts), so real-use
   analysis can tell whether agents got packets; today `.quill/prefetch` keeps only
   `{"_index_id":""}`.
+  Done: with the project's debug capture on (`.quill/debug/sessions` exists, or QUILL_DEBUG), each
+  hook run appends to `.quill/debug/prefetch.jsonl`: event, client session id, outcome (delivered,
+  nothing_new, session_reset, no_index, busy, outside_project, error, ...), status, index_id,
+  fact count and kinds, unavailable/ambiguities, packet chars, prompt length (not its text),
+  duration. First native check on joker: every prompt got a 73-character packet with status
+  index_stale, no facts and an empty index_id, the same trace as the `{"_index_id":""}` state files
+  in caseflows. Look there first for the low use.
 - [ ] Explain the low use (1 of 22 and 1 of 45 sessions called a tool) once the captures above exist:
   packets delivered and answered from, or Quill skipped. Decide changes only on that evidence.
 

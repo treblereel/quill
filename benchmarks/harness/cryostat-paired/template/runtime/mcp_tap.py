@@ -10,7 +10,7 @@ child = subprocess.Popen([binary, '-Djna.tmpdir='+str(cache), '--mcp', '--tools'
                          stdout=subprocess.PIPE, stderr=(directory/'native-stderr.log').open('ab'), bufsize=0)
 (directory/'process.json').write_text(json.dumps({'pid':child.pid,'binary':binary})+'\n')
 selector=selectors.DefaultSelector();selector.register(sys.stdin.fileno(),selectors.EVENT_READ,'client');selector.register(child.stdout.fileno(),selectors.EVENT_READ,'native')
-buffers={'client':b'','native':b''};initialized=False;ready=False;deadline=None;due=None;pending=None;counter=0;held=[];client_list_ids=set();overview=None
+buffers={'client':b'','native':b''};initialized=False;modern=None;ready=False;deadline=None;due=None;pending=None;counter=0;held=[];client_list_ids=set();overview=None
 logs={name:(directory/name).open('ab') for name in ['client-to-native.jsonl','native-to-client.jsonl','upstream.jsonl','warmup.jsonl']}
 def record(direction, raw, own=False):
     logs['upstream.jsonl'].write(json.dumps({'time':time.time(),'direction':direction,'own_probe':own,'message':json.loads(raw)}).encode()+b'\n');logs['upstream.jsonl'].flush()
@@ -21,6 +21,8 @@ def downstream(raw):
 def probe(name,args):
     global pending,counter
     counter+=1;request={'jsonrpc':'2.0','id':'__quill_benchmark_probe_'+str(counter),'method':'tools/call','params':{'name':name,'arguments':args}}
+    # A client on MCP 2026-07-28 never initializes: the probe speaks its protocol, with per-request _meta.
+    if modern:request['params']['_meta']={'io.modelcontextprotocol/protocolVersion':modern,'io.modelcontextprotocol/clientCapabilities':{}}
     pending=request;upstream((json.dumps(request)+'\n').encode(),True)
 def accept_probe(message):
     global pending,due,ready,overview
@@ -59,8 +61,12 @@ try:
                 if side=='client':
                     assert not str(message.get('id','')).startswith('__quill_benchmark_probe_'),'Probe ID collision'
                     logs['client-to-native.jsonl'].write(raw);logs['client-to-native.jsonl'].flush();upstream(raw)
+                    version=(message.get('params') or {}).get('_meta',{}).get('io.modelcontextprotocol/protocolVersion') if isinstance(message.get('params'),dict) else None
                     if message.get('method')=='notifications/initialized':
                         assert not initialized,'Repeated client initialized';initialized=True;deadline=time.monotonic()+600;probe('execute_tool',{'name':'get_overview','arguments':{}})
+                    elif message.get('method')=='server/discover' and version:
+                        # MCP 2026-07-28: discover replaces initialize/initialized; readiness starts here.
+                        assert not initialized,'Repeated client discover';initialized=True;modern=version;deadline=time.monotonic()+600;probe('execute_tool',{'name':'get_overview','arguments':{}})
                     elif message.get('method')=='tools/list':client_list_ids.add(message['id'])
                 else:
                     own=pending is not None and message.get('id')==pending['id'];record('from_native',raw,own)

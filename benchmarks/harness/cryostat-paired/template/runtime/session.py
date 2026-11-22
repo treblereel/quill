@@ -188,6 +188,8 @@ def isolated(entry,d,p,preflight=False):
    if entry['case']!='CQ-049':assert not changed,'Readonly task changed tracked source'
    if entry['arm']=='with_quill':
     requests=[json.loads(line) for line in (d/'mcp/client-to-native.jsonl').read_text().splitlines()]
-    assert sum(r.get('method')=='initialize' for r in requests)==1,'MCP initialized more than once'
+    # One handshake per session: initialize (MCP 2025-11-25) or, without it, server/discover (2026-07-28).
+    handshakes=sum(r.get('method')=='initialize' for r in requests) or sum(r.get('method')=='server/discover' for r in requests)
+    assert handshakes==1,'MCP initialized more than once'
     assert load(d/'mcp/readiness.json')['ready']
 

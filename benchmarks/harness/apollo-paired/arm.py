@@ -176,7 +176,10 @@ def isolated(entry, d, p, preflight):
             index.unlink(missing_ok=True)
             if entry['arm'] == 'with_quill' and (d / 'mcp/client-to-native.jsonl').exists():
                 requests = [json.loads(l) for l in (d / 'mcp/client-to-native.jsonl').read_text().splitlines()]
-                assert sum(r.get('method') == 'initialize' for r in requests) == 1, 'MCP initialized more than once'
+                # One handshake: initialize (MCP 2025-11-25) or, without it, server/discover (2026-07-28).
+                handshakes = sum(r.get('method') == 'initialize' for r in requests) \
+                    or sum(r.get('method') == 'server/discover' for r in requests)
+                assert handshakes == 1, 'MCP initialized more than once'
 
 
 def main(argv):

@@ -798,6 +798,8 @@ final class ProjectPreparation implements AutoCloseable {
         void prepare(long version, long worktreeVersion, boolean inputsChanged) {
             ProjectRegistry.Resolution result;
             boolean acquired = false;
+            // Hashes other Quill processes saved for this project spare re-reading unchanged files.
+            org.treblereel.mcp.core.ContentHashes.load(project.root());
             try {
                 stage = "waiting_preparation_slot";
                 slots.acquire();
@@ -930,6 +932,7 @@ final class ProjectPreparation implements AutoCloseable {
             } finally {
                 if (acquired) slots.release();
             }
+            org.treblereel.mcp.core.ContentHashes.save(project.root());
             // The walk this preparation took, still cached; any change since then fails the pin
             // below.
             var captured =

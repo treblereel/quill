@@ -1,0 +1,125 @@
+package org.treblereel.mcp.core;
+
+import java.io.IOException;
+import java.nio.file.FileVisitOption;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import org.treblereel.mcp.diagnostics.QuillLog;
+
+/**
+ * Content hashes of a project's files, reused while a file's identity (inode, device, size, mtime
+ * and ctime in ns) stays the same, and kept in {@code .quill/content-hashes.cache} so the next
+ * Quill process starts warm. caseflows (2026-11-21): a new server spent about half of a 16-26 s
+ * first preparation re-reading every source and class to hash them.
+ */
+public final class ContentHashes {
+    static final String FILE = ".quill/content-hashes.cache";
+    private static final Set<Path> LOADED = ConcurrentHashMap.newKeySet();
+
+    private ContentHashes() {}
+
+    private static Map<String, SourceContentCache.Store> stores() {
+        return Map.of("sources", SourceContentCache.SOURCES, "trees", SourceContentCache.TREES);
+    }
+
+    /** Seeds the in-memory caches from the project's saved hashes, once per process. */
+    public static void load(Path project) {
+        Path root = real(project);
+        if (root == null || !LOADED.add(root)) return;
+        SourceContentCache.load(root.resolve(FILE), root, stores());
+    }
+
+    private record Saved(long taken, long atNanos) {}
+
+    private static final Map<Path, Saved> SAVED = new ConcurrentHashMap<>();
+
+    /**
+     * The file holds tens of thousands of lines for a large project: not rewritten on every edit.
+     */
+    private static final long SAVE_INTERVAL_NANOS =
+            java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+
+    /**
+     * Saves the hashes taken so far for files under the project, when this process learnt new ones
+     * and its last save is older than 30 s.
+     */
+    public static void save(Path project) {
+        Path root = real(project);
+        if (root == null
+                || !Files.isDirectory(root.resolve(".quill"))
+                || Files.isSymbolicLink(root.resolve(".quill"))) return;
+        long taken = SourceContentCache.SOURCES.taken.get() + SourceContentCache.TREES.taken.get();
+        long now = System.nanoTime();
+        Saved last = SAVED.get(root);
+        if (last != null && (last.taken() == taken || now - last.atNanos() < SAVE_INTERVAL_NANOS))
+            return;
+        SAVED.put(root, new Saved(taken, now));
+        try {
+            SourceContentCache.save(root.resolve(FILE), root, stores());
+        } catch (IOException | RuntimeException unavailable) {
+            QuillLog.swallowed(unavailable);
+        }
+    }
+
+    /**
+     * The SHA-256 of a file tree as compiler-settings evidence records it: for each regular file in
+     * path order, its relative path, a zero byte, the SHA-256 of its content and a zero byte. A
+     * regular file hashes as its content; a missing root as "absent".
+     */
+    public static String treeHash(Path root) throws IOException {
+        return treeHash(root, true);
+    }
+
+    static String treeHashUncached(Path root) throws IOException {
+        return treeHash(root, false);
+    }
+
+    private static String treeHash(Path root, boolean cached) throws IOException {
+        if (!Files.exists(root)) return "absent";
+        if (Files.isRegularFile(root)) return fileHash(root.toRealPath(), cached);
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            Path directory = root.toRealPath();
+            try (var files = Files.walk(directory, FileVisitOption.FOLLOW_LINKS)) {
+                for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+                    digest.update(
+                            directory
+                                    .relativize(file)
+                                    .toString()
+                                    .replace('\\', '/')
+                                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    digest.update((byte) 0);
+                    digest.update(HexFormat.of().parseHex(fileHash(file, cached)));
+                    digest.update((byte) 0);
+                }
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    private static String fileHash(Path file, boolean cached) throws IOException {
+        if (!cached) return SourceFileHashes.hash(file);
+        Path parent = file.getParent();
+        return SourceContentCache.hash(
+                file,
+                SourceContentCache.volume(parent == null ? file : parent),
+                SourceFileHashes::hash,
+                SourceContentCache.TREES);
+    }
+
+    private static Path real(Path project) {
+        try {
+            return project.toRealPath();
+        } catch (IOException | RuntimeException missing) {
+            return null;
+        }
+    }
+}

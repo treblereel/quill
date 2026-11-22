@@ -89,7 +89,7 @@ one session of each; every other session only did the handshake and tools/list.
   since requests check controls and the leader's worktree announcement themselves. Not done: the
   remaining 10% (per-tick work across 41 projects at 10 Hz); a repository cloned into the workspace
   can take up to 15 s to appear.
-- [ ] A follower's first query should not wait for the leader: serve the last published generation
+- [~] A follower's first query should not wait for the leader: serve the last published generation
   at once and mark it stale, or answer refresh_pending within a second, instead of hitting the 30 s
   request timeout.
   Traced 2026-11-21 (native, caseflows): the first search_classes waited 26 s for the server's own
@@ -102,6 +102,14 @@ one session of each; every other session only did the handshake and tools/list.
   by all servers, as git's index does, which speeds every preparation; (b) answer from the
   published generation marked unverified until the first preparation ends; (c) answer
   refresh_pending within a second (agents tend not to retry, see wait_for_refresh).
+  Done (a): treeHash goes through the content cache (its own store; the sources store grew from
+  4,096 to 65,536 entries), and the cache is saved to `.quill/content-hashes.cache` after a
+  preparation that learnt new hashes, at most every 30 s, and loaded by the next process. An entry is
+  reused only while inode, device, size, mtime and ctime (ns) match. caseflows: 36,582 entries,
+  11 MB. Warm preparation no longer spends its time in treeHash (4 of 23 samples, was 12 of 28).
+  Native first query on caseflows under load average 7-13: without the file 18.9 s and one 30 s
+  timeout; with it 11.0, 11.7 and 20.6 s. Still open: the rest of the first preparation (worktree
+  walk, resolveHead, source hashes) and (b) for projects whose first preparation stays long.
 - [ ] Orphaned `.db.<uuid>.tmp` files and journals from interrupted refreshes are never removed:
   3.9 GB in caseflows/.quill, dating from October. Clean them up at startup when no other server
   holds the leader lock.

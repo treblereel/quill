@@ -141,6 +141,20 @@ one session of each; every other session only did the handshake and tools/list.
   in caseflows. Look there first for the low use.
 - [ ] Explain the low use (1 of 22 and 1 of 45 sessions called a tool) once the captures above exist:
   packets delivered and answered from, or Quill skipped. Decide changes only on that evidence.
+  First look (2026-11-21), before any capture with the new records:
+  - PrefetchContext.collect returns a bare {"status":"index_stale"} with no facts whenever the index
+    is structurally stale; MCP tools answer in that state with stale warnings instead.
+  - caseflows is stale now: indexed 14:24 at be65e15f, HEAD e83298b3, 37 changed files (10
+    structural); refresh waits for a successful build, and its builds were failing (16:26). Two of
+    the six captured tool answers carried structure_stale.
+  - 55 of 86 caseflows prefetch state files end with {"_index_id":""}: the last packet had no index
+    id, which is index_stale or a prompt that named no indexed target; the old state cannot tell.
+  - The joker check with the new record showed the same bare index_stale packet while its index
+    lagged one commit.
+  Next: run the rebuilt binary in real sessions for a day and read prefetch.jsonl and the
+  session_start/session_end lines. Candidate change, only if index_stale dominates: under a stale
+  structure, deliver facts whose classes lie outside the changed files, with the stale note MCP
+  answers carry, instead of refusing the whole packet.
 
 ## Spring profile resolution (tried and reverted 2026-11-20)
 

@@ -131,6 +131,36 @@ class SourceContentCacheTest {
                 ContentHashes.treeHash(root.resolve("classes")));
     }
 
+    /**
+     * caseflows (2026-11-21): one preparation walked the same compiler-settings trees twice, once
+     * resolving the index and again checking build inputs; a preparation is one snapshot.
+     */
+    @Test
+    void withinOnePreparationATreeIsWalkedOnce() throws Exception {
+        Path tree = Files.createDirectories(root.resolve("out/p"));
+        Files.writeString(tree.resolve("A.class"), "one");
+        Path out = root.resolve("out");
+        String[] seen = new String[2];
+        ContentHashes.withinPreparation(
+                () -> {
+                    seen[0] = ContentHashes.treeHash(out);
+                    Files.writeString(tree.resolve("B.class"), "two");
+                    seen[1] = ContentHashes.treeHash(out);
+                    return null;
+                });
+        assertEquals(seen[0], seen[1], "The second walk of the same preparation is the first one");
+        assertNotEquals(
+                seen[0], ContentHashes.treeHash(out), "Outside a preparation every call walks");
+        String[] next = new String[1];
+        ContentHashes.withinPreparation(
+                () -> {
+                    next[0] = ContentHashes.treeHash(out);
+                    return null;
+                });
+        assertEquals(
+                ContentHashes.treeHashUncached(out), next[0], "A new preparation starts empty");
+    }
+
     @Test
     void missingChangeTimeSupportAlwaysUsesActualContentReads() throws Exception {
         Path file = root.resolve("fallback.java");

@@ -123,6 +123,10 @@ one session of each; every other session only did the handshake and tools/list.
   resolution 2.7-5.2 s after. Next candidate: the same compiler-settings trees are walked twice
   per preparation (index resolution via buildRequiredIssue, then build inputs via
   BuildStatusInspector), each walk a stat per file even with hashes cached.
+  Done: a preparation runs inside ContentHashes.withinPreparation, so each tree is walked once per
+  preparation (build inputs 2.8-3.0 s -> 2.3-2.4 s), and compiled-class hashes (ClassFileSnapshot)
+  are saved with the others. Native first query on caseflows, load 7-31: 14.7 s (run that filled
+  the class hashes), then 12.6, 9.9 and 9.6 s; 26 s and timeouts in the morning.
 - [x] Orphaned `.db.<uuid>.tmp` files and journals from interrupted refreshes are never removed:
   3.9 GB in caseflows/.quill, dating from October. Clean them up at startup when no other server
   holds the leader lock.

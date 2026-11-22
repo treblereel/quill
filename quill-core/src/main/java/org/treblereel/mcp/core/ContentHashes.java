@@ -25,7 +25,11 @@ public final class ContentHashes {
     private ContentHashes() {}
 
     private static Map<String, SourceContentCache.Store> stores() {
-        return Map.of("sources", SourceContentCache.SOURCES, "trees", SourceContentCache.TREES);
+        return Map.of(
+                "sources", SourceContentCache.SOURCES,
+                "trees", SourceContentCache.TREES,
+                // Compiled classes, fingerprinted to tell whether outputs changed after indexing.
+                "classes", SourceContentCache.CLASSES);
     }
 
     /** Seeds the in-memory caches from the project's saved hashes, once per process. */
@@ -54,7 +58,10 @@ public final class ContentHashes {
         if (root == null
                 || !Files.isDirectory(root.resolve(".quill"))
                 || Files.isSymbolicLink(root.resolve(".quill"))) return;
-        long taken = SourceContentCache.SOURCES.taken.get() + SourceContentCache.TREES.taken.get();
+        long taken =
+                SourceContentCache.SOURCES.taken.get()
+                        + SourceContentCache.TREES.taken.get()
+                        + SourceContentCache.CLASSES.taken.get();
         long now = System.nanoTime();
         Saved last = SAVED.get(root);
         if (last != null && (last.taken() == taken || now - last.atNanos() < SAVE_INTERVAL_NANOS))
@@ -73,7 +80,51 @@ public final class ContentHashes {
      * regular file hashes as its content; a missing root as "absent".
      */
     public static String treeHash(Path root) throws IOException {
-        return treeHash(root, true);
+        Map<Path, String> memo = PREPARATION.get();
+        if (memo == null) return treeHash(root, true);
+        Path key = root.toAbsolutePath().normalize();
+        String known = memo.get(key);
+        if (known != null) return known;
+        String hash = treeHash(root, true);
+        memo.put(key, hash);
+        return hash;
+    }
+
+    /** Tree hashes already taken by the preparation running on this thread. */
+    private static final ThreadLocal<Map<Path, String>> PREPARATION = new ThreadLocal<>();
+
+    @FunctionalInterface
+    public interface Work<T> {
+        T run() throws Exception;
+    }
+
+    /**
+     * Runs one preparation, during which each file tree is walked once: a preparation is a
+     * snapshot, and an edit made while it runs starts another one. caseflows walked the same
+     * compiler-settings trees twice per preparation, a stat per file each time (2026-11-21).
+     */
+    public static <T> T withinPreparation(Work<T> work) throws Exception {
+        if (PREPARATION.get() != null) return work.run();
+        PREPARATION.set(new java.util.HashMap<>());
+        try {
+            return work.run();
+        } finally {
+            PREPARATION.remove();
+        }
+    }
+
+    /** {@link #withinPreparation(Work)} for work that throws no checked exception. */
+    public static void withinPreparation(Runnable work) {
+        if (PREPARATION.get() != null) {
+            work.run();
+            return;
+        }
+        PREPARATION.set(new java.util.HashMap<>());
+        try {
+            work.run();
+        } finally {
+            PREPARATION.remove();
+        }
     }
 
     static String treeHashUncached(Path root) throws IOException {

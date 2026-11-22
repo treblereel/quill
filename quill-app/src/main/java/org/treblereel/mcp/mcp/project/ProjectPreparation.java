@@ -753,7 +753,9 @@ final class ProjectPreparation implements AutoCloseable {
                     workers.submit(
                             () -> {
                                 try {
-                                    prepare(version, worktreeVersion, inputsChanged);
+                                    // Each tree is walked once per preparation.
+                                    org.treblereel.mcp.core.ContentHashes.withinPreparation(
+                                            () -> prepare(version, worktreeVersion, inputsChanged));
                                     completion.complete(null);
                                 } catch (Throwable failure) {
                                     synchronized (this) {

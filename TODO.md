@@ -92,6 +92,16 @@ one session of each; every other session only did the handshake and tools/list.
 - [ ] A follower's first query should not wait for the leader: serve the last published generation
   at once and mark it stale, or answer refresh_pending within a second, instead of hitting the 30 s
   request timeout.
+  Traced 2026-11-21 (native, caseflows): the first search_classes waited 26 s for the server's own
+  first preparation; leader or follower makes no difference, the published generation is on disk
+  all along. Virtual-thread dumps of that preparation (JVM, about 16 s): about 45% in
+  JavaCompilerSettings.treeHash, which SHA-256s every byte of every source root and compiled
+  output of each module on every preparation; the rest in SourceFileHashes, the worktree walk and
+  compiled-output stats. caseflows' index is stale, so every new server pays this to learn what
+  changed. Options: (a) cache file content hashes by stat (size, mtime, inode) in .quill, shared
+  by all servers, as git's index does, which speeds every preparation; (b) answer from the
+  published generation marked unverified until the first preparation ends; (c) answer
+  refresh_pending within a second (agents tend not to retry, see wait_for_refresh).
 - [ ] Orphaned `.db.<uuid>.tmp` files and journals from interrupted refreshes are never removed:
   3.9 GB in caseflows/.quill, dating from October. Clean them up at startup when no other server
   holds the leader lock.

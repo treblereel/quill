@@ -649,6 +649,16 @@ public final class MethodPrefetchRelations {
             else if (line.contains(".event.Event#fire")) dispatch.add("fire");
         }
         if (!dispatch.isEmpty()) firedEventObservers(db, fact, classId, visited, dispatch);
+        // Apollo AQ-028: a Spring event published on the way reaches its listeners here too, as a
+        // CDI Event#fire reaches its observers.
+        if (lines.stream().anyMatch(line -> line.contains("#publishEvent(")))
+            db.symbols
+                    .findClassById(classId)
+                    .map(
+                            cls ->
+                                    org.treblereel.mcp.mcp.query.SpringEventDeliveries.find(
+                                            db, cls, name, descriptor))
+                    .ifPresent(deliveries -> fact.set("event_deliveries", deliveries));
         ArrayNode values = fact.putArray("calls");
         // A lambda body is walked after its declarer's deeper callees; depth order keeps nearer
         // calls first when cut.

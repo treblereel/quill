@@ -102,8 +102,15 @@ one session of each; every other session only did the handshake and tools/list.
   casehub); c1dff45f skips a repository refresh cannot write safely. Installed in casehub
   2026-11-23 (39 repositories; quarkus-langchain4j skipped, its CLAUDE.md is a link).
 - [ ] Read `casehub/.quill/debug/prefetch.jsonl` and the repositories' after a day of use.
-- [ ] caseflows CLAUDE.md still carries instructions v5: the server never refreshes the managed
-  block; consider refreshing it on start, or run `quill client refresh` there.
+- [x] caseflows CLAUDE.md still carries instructions v5: the server never refreshes the managed
+  block; consider refreshing it on start, or run `quill client refresh` there. Done by hand
+  2026-11-23 after removing a stale `.quill-workspace` (one repository, itself) that made refresh
+  demand --workspace. Refreshing on start is still open.
+- [x] `client refresh` rebuilt the `.mcp.json` entry and dropped the user's --debug (caseflows and
+  the casehub root, restored by hand). McpJsonInstaller now keeps --debug, --debug-directory,
+  --telemetry and --standalone.
+- [ ] CodexConfigInstaller writes fixed args too and would drop the same flags from
+  `.codex/config.toml`.
 
 ### Workspace answers lose the result
 

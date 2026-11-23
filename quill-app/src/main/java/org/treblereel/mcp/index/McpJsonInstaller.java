@@ -9,6 +9,7 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.List;
 import org.treblereel.mcp.core.Json;
 
 /** Owns the Quill entry in a Claude-compatible project-local .mcp.json. */
@@ -24,6 +25,7 @@ public final class McpJsonInstaller {
     }
 
     private static final ObjectMapper JSON = Json.MAPPER;
+
     /** Named explicitly so Claude's catalog can change without changing the server default. */
     static final String CLAUDE_PROFILE = "claude";
 
@@ -36,11 +38,13 @@ public final class McpJsonInstaller {
         if (root == null) return Result.UNSUPPORTED;
         JsonNode existingServers = root.get("mcpServers");
         if (existingServers != null && !existingServers.isObject()) return Result.UNSUPPORTED;
-        ObjectNode servers = existingServers == null
-                ? root.putObject("mcpServers") : (ObjectNode) existingServers;
+        ObjectNode servers =
+                existingServers == null
+                        ? root.putObject("mcpServers")
+                        : (ObjectNode) existingServers;
 
-        ObjectNode desired = projectServer(normalized, binary);
         JsonNode previous = servers.get("quill");
+        ObjectNode desired = keepUserFlags(projectServer(normalized, binary), previous);
         if (desired.equals(previous)) return Result.UNCHANGED;
         servers.set("quill", desired);
         writeAtomically(file, root);
@@ -73,18 +77,21 @@ public final class McpJsonInstaller {
         if (root == null) return Result.UNSUPPORTED;
         JsonNode existingServers = root.get("mcpServers");
         if (existingServers != null && !existingServers.isObject()) return Result.UNSUPPORTED;
-        ObjectNode servers = existingServers == null
-                ? root.putObject("mcpServers") : (ObjectNode) existingServers;
+        ObjectNode servers =
+                existingServers == null
+                        ? root.putObject("mcpServers")
+                        : (ObjectNode) existingServers;
 
-        ObjectNode desired = workspaceServer(workspaceRoot, binary);
         JsonNode previous = servers.get("quill");
+        ObjectNode desired = keepUserFlags(workspaceServer(workspaceRoot, binary), previous);
         if (desired.equals(previous)) return Result.UNCHANGED;
         servers.set("quill", desired);
         writeAtomically(file, root);
         return previous == null ? Result.ADDED : Result.REPLACED;
     }
 
-    public static Result uninstallWorkspace(Path configRoot, Path workspaceRoot) throws IOException {
+    public static Result uninstallWorkspace(Path configRoot, Path workspaceRoot)
+            throws IOException {
         Path file = configRoot.toAbsolutePath().normalize().resolve(".mcp.json");
         if (!Files.isRegularFile(file)) return Result.NOT_PRESENT;
         ObjectNode root = readRoot(file);
@@ -102,6 +109,24 @@ public final class McpJsonInstaller {
             writeAtomically(file, root);
         }
         return Result.REMOVED;
+    }
+
+    /**
+     * Diagnostic flags a user adds to the entry, kept across refreshes (caseflows and casehub
+     * 2026-11-23: a refresh dropped --debug and with it the real-use capture).
+     */
+    private static ObjectNode keepUserFlags(ObjectNode desired, JsonNode previous) {
+        if (previous == null || !previous.path("args").isArray()) return desired;
+        ArrayNode args = (ArrayNode) desired.get("args");
+        JsonNode old = previous.path("args");
+        for (int i = 0; i < old.size(); i++) {
+            String arg = old.get(i).asText();
+            if (List.of("--debug", "--telemetry", "--standalone").contains(arg)) args.add(arg);
+            else if (arg.equals("--debug-directory") && i + 1 < old.size())
+                args.add(arg).add(old.get(++i).asText());
+            else if (arg.startsWith("--debug-directory=")) args.add(arg);
+        }
+        return desired;
     }
 
     private static ObjectNode readRoot(Path file) throws IOException {
@@ -150,12 +175,18 @@ public final class McpJsonInstaller {
         Path temporary = Files.createTempFile(file.getParent(), ".mcp.json.", ".tmp");
         try {
             if (Files.isRegularFile(file)) {
-                Files.copy(file, temporary, StandardCopyOption.REPLACE_EXISTING,
+                Files.copy(
+                        file,
+                        temporary,
+                        StandardCopyOption.REPLACE_EXISTING,
                         StandardCopyOption.COPY_ATTRIBUTES);
             }
             JSON.writerWithDefaultPrettyPrinter().writeValue(temporary.toFile(), root);
             try {
-                Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE,
+                Files.move(
+                        temporary,
+                        file,
+                        StandardCopyOption.ATOMIC_MOVE,
                         StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException ignored) {
                 Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);

@@ -331,8 +331,15 @@ Every miss below had the fact in the packet or in Quill results; the answer left
   aq049/cq049-claude-20261123 ($1.39): change_session 0 of 6 sessions; AQ-049 513k (-26%, baseline
   501k), CQ-049 632k (-8%, baseline 526k); strict 3/3 and 2/3 (the miss names the three call
   sites by line but not `resolve`, the chronic CQ-049 rubric point). Codex not measured.
-- [ ] What remains on patch cases is the fixed per-request cost of the Quill arm (packet, tool
+- [x] What remains on patch cases is the fixed per-request cost of the Quill arm (packet, tool
   schemas, CLAUDE.md block: 3-4k tokens over ~13 requests) in sessions that make no Quill call.
+  Measured 2026-11-23 (CQ-049): 8 Quill tool schemas 4.3 KB, server instructions 0.6 KB, packet
+  3.1 KB (7.6 KB on AQ-049), CLAUDE.md block 1.3 KB per request. All of it is cache reads after the
+  first request: +3% cost on AQ-049 and +8% on CQ-049 against the baseline. Left as is: in the
+  20261123 full runs the sessions that make no Quill call and answer from the packet are the
+  cheapest (Cryostat 90 of 132 at 0.20 of the baseline input, Apollo 51 of 132 at 0.48), so the
+  packet is the main saving; deferring the tool schemas would add a ToolSearch turn to every
+  session that does call Quill (42 and 81 sessions).
 - [ ] Apollo: Codex with Quill costs more than without on 15 of 44 cases (AQ-040, AQ-026, AQ-028,
   AQ-036, AQ-043: +30-50k each); Codex saves 10% on Apollo against 43% on Cryostat.
 - [x] Cryostat CQ-041 (Claude r2, r3, no Quill calls): the blast-radius answer omits that `resolve`

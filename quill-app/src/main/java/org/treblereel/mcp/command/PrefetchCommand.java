@@ -28,11 +28,23 @@ public final class PrefetchCommand implements Callable<Integer> {
                             com.fasterxml.jackson.core.JsonParser.Feature
                                     .STRICT_DUPLICATE_DETECTION);
 
-    @Option(names = "--project", required = true)
+    @ArgGroup(exclusive = true, multiplicity = "1")
+    Scope scope;
+
+    static final class Scope {
+        @Option(names = "--project")
+        Path project;
+
+        /** A workspace root: facts from the projects whose indexes hold the named classes. */
+        @Option(names = "--workspace")
+        Path workspace;
+    }
+
     Path root;
 
     @Override
     public Integer call() {
+        root = scope.workspace != null ? scope.workspace : scope.project;
         long started = System.nanoTime();
         ObjectNode record = JSON.createObjectNode();
         try {
@@ -101,8 +113,11 @@ public final class PrefetchCommand implements Callable<Integer> {
                     skip(record, "session_reset");
                     return;
                 }
-                Path index = ProjectIndexStore.findBestAvailableDb(root);
-                if (index == null) {
+                Path index =
+                        scope.workspace != null
+                                ? null
+                                : ProjectIndexStore.findBestAvailableDb(root);
+                if (scope.workspace == null && index == null) {
                     // After an upgrade, until the server rebuilds the index: expected, not a fault.
                     skip(record, otherSchemaIndex() ? "index_outdated" : "no_index");
                     return;
@@ -112,31 +127,37 @@ public final class PrefetchCommand implements Callable<Integer> {
                                 ? (ObjectNode) JSON.readTree(state.toFile())
                                 : JSON.createObjectNode();
                 ObjectNode data;
-                try (var db =
-                        org.treblereel.mcp.db.ReadQueryContext.openWithGraph(
-                                QuillDatabase.open(index))) {
+                if (scope.workspace != null)
                     data =
-                            PrefetchContext.collect(
-                                    db,
-                                    root,
-                                    hook.path("prompt").asText(),
-                                    delivered.path("_endpoint").asText(null),
-                                    db.index
-                                            .getMetadata()
-                                            .getOrDefault("index_id", "")
-                                            .equals(delivered.path("_index_id").asText()));
-                    // A session's first prompt that names nothing indexed still gets the project's
-                    // shape once.
-                    if (!delivered.has("_index_id")
-                            && "ready".equals(data.path("status").asText())
-                            && data.path("facts").isEmpty()
-                            && data.path("unavailable").isEmpty()
-                            && data.path("ambiguities").isEmpty())
-                        data.withArray("facts")
-                                .add(
-                                        org.treblereel.mcp.mcp.prefetch.NameTargetPrefetch
-                                                .projectFact(db, root));
-                }
+                            org.treblereel.mcp.mcp.prefetch.WorkspacePrefetch.collect(
+                                    root, hook.path("prompt").asText());
+                else
+                    try (var db =
+                            org.treblereel.mcp.db.ReadQueryContext.openWithGraph(
+                                    QuillDatabase.open(index))) {
+                        data =
+                                PrefetchContext.collect(
+                                        db,
+                                        root,
+                                        hook.path("prompt").asText(),
+                                        delivered.path("_endpoint").asText(null),
+                                        db.index
+                                                .getMetadata()
+                                                .getOrDefault("index_id", "")
+                                                .equals(delivered.path("_index_id").asText()));
+                        // A session's first prompt that names nothing indexed still gets the
+                        // project's
+                        // shape once.
+                        if (!delivered.has("_index_id")
+                                && "ready".equals(data.path("status").asText())
+                                && data.path("facts").isEmpty()
+                                && data.path("unavailable").isEmpty()
+                                && data.path("ambiguities").isEmpty())
+                            data.withArray("facts")
+                                    .add(
+                                            org.treblereel.mcp.mcp.prefetch.NameTargetPrefetch
+                                                    .projectFact(db, root));
+                    }
                 // shortcut: cache tracks stdout emission, not host acknowledgement; verify delivery
                 // in future CLI captures.
                 if (!data.path("index_id").asText().equals(delivered.path("_index_id").asText()))

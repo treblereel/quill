@@ -16,6 +16,8 @@ one daemon per root and build (loopback TCP, announcement in `<root>/.quill/daem
 
 Measured on casehub (33 projects, native 6a78b767): four `--workspace` sessions run one daemon;
 each proxy holds 25 MB and 0.0% CPU (before: four servers of 200-300 MB each, 115-160% CPU each).
+Re-measured with native 37edecf1 once the v36 indexes existed: the daemon idles at 55 MB and 2.4%
+CPU, so four sessions cost about 160 MB and 2.4% CPU in all.
 
 - [x] The daemon measured 2.7 GB and 262% CPU in its first minute on casehub. Cause found
   2026-11-22: not a loop. After the schema bump to v36 the one leader re-indexed all 33 projects;

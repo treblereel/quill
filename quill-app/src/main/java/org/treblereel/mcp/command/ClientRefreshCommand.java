@@ -61,9 +61,22 @@ public final class ClientRefreshCommand implements Callable<Integer> {
             if (workspace == null && Files.exists(WorkspaceManifestStore.manifest(root))) {
                 throw new IOException("This is an initialized workspace; use --workspace " + root);
             }
-            List<Path> targets = targets(root);
+            List<Path> targets = new java.util.ArrayList<>(targets(root));
             // Validate all writable targets before updating any project. No trust or tool grants.
-            for (Path target : targets) preflight(target);
+            // A workspace repository that cannot be written safely (a linked CLAUDE.md, say) is
+            // left as it is; the root and the other repositories are still configured.
+            for (var iterator = targets.iterator(); iterator.hasNext(); ) {
+                Path target = iterator.next();
+                try {
+                    preflight(target);
+                } catch (IOException unsafe) {
+                    if (workspace == null || target.equals(root)) throw unsafe;
+                    spec.commandLine()
+                            .getErr()
+                            .println("[quill] Skipped " + target + ": " + unsafe.getMessage());
+                    iterator.remove();
+                }
+            }
             String binary = QuillLauncher.detect();
             boolean successful = true;
             for (Path target : targets) {

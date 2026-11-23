@@ -26,8 +26,76 @@ import org.treblereel.mcp.model.InjectionPointRecord;
 class ThreadHopsTest {
     @TempDir Path root;
 
+    private static final String HOLDER =
+            "INSERT INTO class_members(class_id,kind,name,signature,descriptor,type_name,parameter_types,modifiers,annotations) VALUES "
+                    + "(2,'FIELD','HOLDER','HOLDER','Ljava/lang/ThreadLocal;','java.lang.ThreadLocal<java.lang.String>','[]','private static final','[]')";
+
     @Test
     void aMethodSwitchingThreadsNamesTheSwitchAndTheBeansReachedAfterIt() throws Exception {
+        Jdbi db = hopsIndex();
+        db.useHandle(handle -> handle.execute(HOLDER));
+
+        var hops = TestReads.read(db, reader -> ThreadHops.of(reader, 1, "check", "()V"));
+        assertEquals(
+                "[\"line 10 io.smallrye.mutiny.Uni#runSubscriptionOn(Infrastructure#getDefaultExecutor)\"]",
+                hops.path("switches").toString(),
+                hops.toString());
+        assertEquals(
+                "[\"x.Cache @ApplicationScoped: cache in perform\",\"x.Req @RequestScoped: req in perform\"]",
+                hops.path("beans_reached_after").toString(),
+                hops.toString());
+        assertEquals("[\"x.Req\"]", hops.path("request_scoped_after").toString());
+        // CQ-025 (20261122b, 20261123): a holder the handed-off code never reads drew half of
+        // every answer away from the values the lambda captures.
+        assertTrue(hops.path("thread_bound_state").isMissingNode(), hops.toString());
+        assertNull(
+                TestReads.read(db, reader -> ThreadHops.of(reader, 1, "perform", "()Z")),
+                "no switch, no fact");
+    }
+
+    /** Apollo AQ-025: a static ThreadLocal holder the handed-off code reads is empty there. */
+    @Test
+    void aThreadLocalHolderTheHandedOffCodeReadsIsNamed() throws Exception {
+        Jdbi db = hopsIndex();
+        db.useHandle(
+                handle -> {
+                    handle.execute(HOLDER);
+                    handle.execute(
+                            "INSERT INTO method_calls(from_class_id,from_method,from_descriptor,to_class_id,to_method,to_descriptor,invocation_kind) VALUES "
+                                    + "(1,'perform','()Z',2,'user','()Ljava/lang/String;','static')");
+                    handle.execute(
+                            "INSERT INTO field_accesses(from_class_id,from_method,from_descriptor,to_class_id,field_name,field_descriptor,access_kind,evidence_lines) VALUES "
+                                    + "(2,'user','()Ljava/lang/String;',2,'HOLDER','Ljava/lang/ThreadLocal;','read_static','[5]')");
+                });
+
+        var hops = TestReads.read(db, reader -> ThreadHops.of(reader, 1, "check", "()V"));
+        assertEquals(
+                "[\"x.Cache.HOLDER java.lang.ThreadLocal<java.lang.String>\"]",
+                hops.path("thread_bound_state").toString(),
+                hops.toString());
+    }
+
+    /**
+     * Apollo AQ-025: an object handed to an executor (no lambda) is not walked, so every holder
+     * stays listed.
+     */
+    @Test
+    void everyThreadLocalHolderIsNamedWhenTheHandedOffCodeIsNotWalked() throws Exception {
+        Jdbi db = hopsIndex();
+        db.useHandle(
+                handle -> {
+                    handle.execute(HOLDER);
+                    handle.execute("DELETE FROM method_calls WHERE from_method = 'check'");
+                });
+
+        var hops = TestReads.read(db, reader -> ThreadHops.of(reader, 1, "check", "()V"));
+        assertEquals(
+                "[\"x.Cache.HOLDER java.lang.ThreadLocal<java.lang.String>\"]",
+                hops.path("thread_bound_state").toString(),
+                hops.toString());
+    }
+
+    private Jdbi hopsIndex() throws Exception {
         Jdbi db = QuillDatabase.create(root.resolve("hops.db"));
         IndexWriter.writeIncremental(
                 db,
@@ -134,7 +202,8 @@ class ThreadHopsTest {
                     handle.execute(
                             "INSERT INTO method_evidence(from_class_id,from_method,from_descriptor,caller_external_calls) VALUES "
                                     + "(1,'check','()V','[\"3|10|io.smallrye.mutiny.infrastructure.Infrastructure|getDefaultExecutor|()Ljava/util/concurrent/Executor;|\","
-                                    + "\"4|10|io.smallrye.mutiny.Uni|runSubscriptionOn|(Ljava/util/concurrent/Executor;)Lio/smallrye/mutiny/Uni;|\"]')");
+                                    + "\"4|10|io.smallrye.mutiny.Uni|runSubscriptionOn|(Ljava/util/concurrent/Executor;)Lio/smallrye/mutiny/Uni;|\"]'),"
+                                    + "(1,'lambda$check$0','()Ljava/lang/Boolean;','[]')");
                     handle.execute(
                             "INSERT INTO method_calls(from_class_id,from_method,from_descriptor,to_class_id,to_method,to_descriptor,invocation_kind) VALUES "
                                     + "(1,'check','()V',1,'lambda$check$0','()Ljava/lang/Boolean;','static'),"
@@ -143,31 +212,8 @@ class ThreadHopsTest {
                             "INSERT INTO field_accesses(from_class_id,from_method,from_descriptor,to_class_id,field_name,field_descriptor,access_kind,evidence_lines) VALUES "
                                     + "(1,'perform','()Z',1,'cache','Lx/Cache;','read_instance','[20]'),"
                                     + "(1,'perform','()Z',1,'req','Lx/Req;','read_instance','[21]')");
-                    // Apollo AQ-025: a static ThreadLocal holder set on the request thread is empty
-                    // after the switch.
-                    handle.execute(
-                            "INSERT INTO class_members(class_id,kind,name,signature,descriptor,type_name,parameter_types,modifiers,annotations) VALUES "
-                                    + "(2,'FIELD','HOLDER','HOLDER','Ljava/lang/ThreadLocal;','java.lang.ThreadLocal<java.lang.String>','[]','private static final','[]')");
                 });
-
-        var hops = TestReads.read(db, reader -> ThreadHops.of(reader, 1, "check", "()V"));
-        assertEquals(
-                "[\"line 10 io.smallrye.mutiny.Uni#runSubscriptionOn(Infrastructure#getDefaultExecutor)\"]",
-                hops.path("switches").toString(),
-                hops.toString());
-        assertEquals(
-                "[\"x.Cache @ApplicationScoped: cache in perform\",\"x.Req @RequestScoped: req in perform\"]",
-                hops.path("beans_reached_after").toString(),
-                hops.toString());
-        assertEquals("[\"x.Req\"]", hops.path("request_scoped_after").toString());
-        assertTrue(
-                hops.path("thread_bound_state")
-                        .toString()
-                        .contains("x.Cache.HOLDER java.lang.ThreadLocal<java.lang.String>"),
-                hops.toString());
-        assertNull(
-                TestReads.read(db, reader -> ThreadHops.of(reader, 1, "perform", "()Z")),
-                "no switch, no fact");
+        return db;
     }
 
     /**

@@ -1909,15 +1909,24 @@ public final class SymbolRepository {
                 .list();
     }
 
-    /** Up to six production static ThreadLocal fields, as {@code Class.field type}. */
-    public List<String> findStaticThreadLocalFields() {
+    /** A static ThreadLocal field: its class, its name, and {@code Class.field type}. */
+    public record ThreadLocalField(int classId, String field, String shown) {}
+
+    /** Up to six production static ThreadLocal fields. */
+    public List<ThreadLocalField> findStaticThreadLocalFields() {
         return handle.createQuery(
                         """
-                SELECT c.class_name || '.' || m.name || ' ' || m.type_name FROM class_members m JOIN classes c ON c.id = m.class_id
+                SELECT c.id, m.name, c.class_name || '.' || m.name || ' ' || m.type_name AS shown
+                FROM class_members m JOIN classes c ON c.id = m.class_id
                 WHERE m.kind = 'FIELD' AND (' ' || m.modifiers || ' ') LIKE '% static %' AND c.lifecycle = 'current'
                   AND COALESCE(c.source_set, 'main') <> 'test' AND (m.type_name LIKE 'java.lang.ThreadLocal%'
-                  OR m.type_name LIKE 'java.lang.InheritableThreadLocal%') ORDER BY 1 LIMIT 6""")
-                .mapTo(String.class)
+                  OR m.type_name LIKE 'java.lang.InheritableThreadLocal%') ORDER BY 3 LIMIT 6""")
+                .map(
+                        (rs, ctx) ->
+                                new ThreadLocalField(
+                                        rs.getInt("id"),
+                                        rs.getString("name"),
+                                        rs.getString("shown")))
                 .list();
     }
 

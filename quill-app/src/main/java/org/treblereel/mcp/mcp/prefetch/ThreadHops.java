@@ -104,7 +104,13 @@ final class ThreadHops {
         List<String> source = root == null ? List.of() : source(db, root, classId);
         Set<String> fields = source.isEmpty() ? Set.of() : fields(db, classId);
         List<String> captures = new ArrayList<>();
-        for (var lambda : db.usages.findLambdaCalls(classId, method, descriptor)) {
+        var lambdas = db.usages.findLambdaCalls(classId, method, descriptor);
+        // What the handed-off code touches: static fields it reads, classes and external owners it
+        // calls.
+        Set<String> staticReads = new HashSet<>();
+        Set<Integer> calledClasses = new HashSet<>();
+        Set<String> externalOwners = new HashSet<>();
+        for (var lambda : lambdas) {
             queue.add(
                     new Object[] {lambda.toClassId(), lambda.toMethod(), lambda.toDescriptor(), 1});
             if (source.isEmpty() || lambda.evidenceLines() == null) continue;
@@ -143,8 +149,15 @@ final class ThreadHops {
                 if ("@RequestScoped".equals(scope) || "@SessionScoped".equals(scope))
                     requestScoped.add(bean);
             }
-            if (depth >= DEPTH) continue;
-            for (var call : db.usages.findCallTargets(id, name, desc))
+            staticReads.addAll(db.usages.findStaticFieldReads(id, name, desc));
+            for (JsonNode call :
+                    JSON.readTree(db.usages.findCallerExternalCalls(id, name, desc).orElse("[]"))) {
+                String[] parts = call.asText().split("\\|", -1);
+                if (parts.length >= 4) externalOwners.add(parts[2]);
+            }
+            for (var call : db.usages.findCallTargets(id, name, desc)) {
+                calledClasses.add(call.toClassId());
+                if (depth >= DEPTH) continue;
                 queue.add(
                         new Object[] {
                             call.toClassId(),
@@ -154,7 +167,14 @@ final class ThreadHops {
                                     ? depth
                                     : depth + 1
                         });
+            }
         }
+        // Only lambdas are walked; an object handed to an executor, a body without evidence or a
+        // walk cut at LIMIT leaves every holder possibly read.
+        boolean walked =
+                !lambdas.isEmpty()
+                        && queue.isEmpty()
+                        && !db.usages.hasLambdaCallWithoutEvidence(classId, method, descriptor);
         ArrayNode beans = fact.putArray("beans_reached_after");
         // Application beans and their scopes answer the question; unresolved framework fields go
         // last.
@@ -164,26 +184,44 @@ final class ThreadHops {
         // Apollo AQ-025: a static ThreadLocal set on the request thread (UserIdentityContextHolder)
         // is empty after the
         // switch; agents grepped for it in every session.
-        List<String> bound = new ArrayList<>(db.symbols.findStaticThreadLocalFields());
+        // CQ-025: a holder the walked code never reads drew answers away from the captured values.
+        List<String> bound = new ArrayList<>();
+        for (var holder : db.symbols.findStaticThreadLocalFields())
+            if (!walked
+                    || staticReads.contains(holder.classId() + "#" + holder.field())
+                    || calledClasses.contains(holder.classId())) bound.add(holder.shown());
         List<Path> jarNames = root == null ? List.of() : jars(db, root);
         if (root != null) {
             String propagation = propagation(jarNames);
             if (propagation != null) fact.put("context_propagation", propagation);
         }
-        if (jarNames.stream()
-                .anyMatch(jar -> jar.getFileName().toString().contains("spring-security-core")))
+        String springSecurity = "org.springframework.security.core.context.SecurityContextHolder";
+        String springRequest = "org.springframework.web.context.request.RequestContextHolder";
+        if ((!walked || externalOwners.contains(springSecurity))
+                && jarNames.stream()
+                        .anyMatch(
+                                jar ->
+                                        jar.getFileName()
+                                                .toString()
+                                                .contains("spring-security-core")))
             bound.add(
                     "org.springframework.security.core.context.SecurityContextHolder (thread-local strategy by default)");
-        if (jarNames.stream()
-                .anyMatch(jar -> jar.getFileName().toString().startsWith("spring-web-")))
+        if ((!walked || externalOwners.contains(springRequest))
+                && jarNames.stream()
+                        .anyMatch(jar -> jar.getFileName().toString().startsWith("spring-web-")))
             bound.add(
                     "org.springframework.web.context.request.RequestContextHolder (request attributes)");
         if (!bound.isEmpty()) {
             fact.set("thread_bound_state", JSON.valueToTree(bound));
             fact.put(
                     "thread_bound_state_basis",
-                    "static ThreadLocal holders in application code, and framework holders on "
-                            + "the classpath; what the calling thread set in them is not visible after the switch unless copied");
+                    (walked
+                                    ? "static ThreadLocal holders the handed-off code reads or calls into, "
+                                            + DEPTH
+                                            + " calls deep"
+                                    : "static ThreadLocal holders in application code, and framework holders on "
+                                            + "the classpath")
+                            + "; what the calling thread set in them is not visible after the switch unless copied");
         }
         fact.put(
                 "basis",

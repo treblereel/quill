@@ -922,6 +922,20 @@ public final class UsageRepository {
                 .list();
     }
 
+    /** Static fields one method reads, as {@code classId#field}. */
+    public List<String> findStaticFieldReads(int classId, String method, String descriptor) {
+        return handle.createQuery(
+                        """
+                SELECT to_class_id || '#' || field_name FROM field_accesses
+                WHERE from_class_id = :id AND from_method = :name AND from_descriptor = :descriptor
+                  AND access_kind = 'read_static'""")
+                .bind("id", classId)
+                .bind("name", method)
+                .bind("descriptor", descriptor)
+                .mapTo(String.class)
+                .list();
+    }
+
     /** Own instance fields one method reads. */
     public List<String> findOwnInstanceFieldReads(int classId, String method, String descriptor) {
         return handle.createQuery(

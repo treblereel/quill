@@ -48,6 +48,28 @@ serving after its own session left and all exited once the last session closed.
 - [ ] `--telemetry` is still one per process: daemon sessions share a telemetry session id.
 - [ ] Windows stays standalone until detaching the daemon and the file modes are tested there.
 
+## Spring lag (Apollo against Cryostat, Claude 20261123; analysed 2026-11-23)
+
+Apollo with Quill uses 0.57 of the baseline input against Cryostat's 0.46; 51 of 132 Apollo
+sessions answer from the packet alone (Cryostat 90), and 66 of 132 Apollo packets hit the 7,500-byte
+limit (Cryostat 15). Spring resolves its bean graph at run time and often by name (bean names,
+@Qualifier strings, SpEL @bean), so its facts are conditional and longer; Apollo also has 11 modules
+and 37 simple names shared by several classes (Cryostat: 1 and 2).
+
+- [x] Prompt parsing: Class#name without parentheses was read as an injected field only.
+  15defc64 resolves it to the constructor parameter that sets the field (AQ-015) or to the method
+  (AQ-028); 249e50a2 adds Spring event listeners (event_deliveries) to the method packet, as CDI
+  Event#fire observers already were. A/B springfix-claude-20261123 ($0.46): AQ-028 376k -> 166k
+  input per 3 sessions (baseline 286k), AQ-015 159k -> 44k (baseline 220k), strict 3/3 each.
+- [ ] A halved navigational list (calls 71 -> 14 on AQ-028) marks the whole packet partial and
+  agents re-query (3.6 Quill calls per truncated Apollo session against 0.7); calls are mostly
+  DTO accessors.
+- [ ] Bean-name facts: candidates' bean names and why a @Qualifier matches (AQ-012), string
+  references to a bean name for a rename (AQ-042), the component scan that admits a class
+  (AQ-003), find_cycles for cycle questions (AQ-030: 30 list_injection_points calls).
+- [ ] Spring facts as a conclusion under the prompt's profiles instead of every conditional
+  candidate.
+
 ## Claude runs 2026-11-23 (native bf8d756f / 3610239b, parameter_names, 3 repeats)
 
 Chain: benchmarks/results/chain-claude-20261123.{sh,log}; about $85 for four runs.

@@ -93,6 +93,18 @@ Source: `caseflows/.quill/debug` (project server, 27 sessions) and `casehub/.qui
 (workspace server over 33 projects, 47 sessions), Claude Code 2.1.319-2.1.330. Tools were called in
 one session of each; every other session only did the handshake and tools/list.
 
+### Low use since 2026-11-22 (checked 2026-11-23)
+
+- caseflows: 0 Quill calls in 16 sessions against 465 shell searches of the sources (about 40% for
+  identifiers Quill answers: implementations, usages); packets in 24% of prompts. casehub: no
+  prefetch hook at all, at the root or in its repositories. d962e6f3 installs the project hook in
+  each workspace repository and `prefetch --workspace` at the root (2.2 s over 41 repositories on
+  casehub); c1dff45f skips a repository refresh cannot write safely. Installed in casehub
+  2026-11-23 (39 repositories; quarkus-langchain4j skipped, its CLAUDE.md is a link).
+- [ ] Read `casehub/.quill/debug/prefetch.jsonl` and the repositories' after a day of use.
+- [ ] caseflows CLAUDE.md still carries instructions v5: the server never refreshes the managed
+  block; consider refreshing it on start, or run `quill client refresh` there.
+
 ### Workspace answers lose the result
 
 - [x] The response budget must cut diagnostics before data. A workspace `search_classes` for

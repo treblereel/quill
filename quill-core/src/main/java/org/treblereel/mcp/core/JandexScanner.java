@@ -434,7 +434,8 @@ public final class JandexScanner {
                                         + (synthetic(method.flags()) ? " synthetic" : "")
                                         + ((method.flags() & 0x0080) != 0 ? " varargs" : ""),
                                 methodAnnotations(method.annotations()),
-                                annotationDetails(method.annotations(), annotationTypes)));
+                                annotationDetails(method.annotations(), annotationTypes),
+                                parameterNames(method, parameters.size())));
             }
         }
         return result;
@@ -478,6 +479,22 @@ public final class JandexScanner {
                 .distinct()
                 .sorted()
                 .toList();
+    }
+
+    /**
+     * Names from the MethodParameters attribute or the LocalVariableTable (javac -g, the Maven and
+     * Gradle default). Empty unless every parameter is named, e.g. abstract methods without
+     * -parameters, so a name never lands on the wrong type.
+     */
+    private static List<String> parameterNames(MethodInfo method, int parameterCount) {
+        if (method.parametersCount() != parameterCount) return List.of();
+        List<String> names = new ArrayList<>(parameterCount);
+        for (int i = 0; i < parameterCount; i++) {
+            String name = method.parameterName(i);
+            if (name == null || name.isBlank()) return List.of();
+            names.add(name);
+        }
+        return names;
     }
 
     private static List<String> methodAnnotations(Collection<AnnotationInstance> annotations) {

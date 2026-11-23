@@ -409,7 +409,7 @@ public final class SymbolRepository {
         return handle.createQuery(
                         """
                         SELECT class_id, kind, name, signature, descriptor, type_name, parameter_types,
-                               modifiers, annotations, annotation_details
+                               modifiers, annotations, annotation_details, parameter_names
                         FROM class_members WHERE class_id = :classId
                         ORDER BY CASE kind WHEN 'FIELD' THEN 0 WHEN 'CONSTRUCTOR' THEN 1 ELSE 2 END,
                                  name, signature""")
@@ -719,7 +719,8 @@ public final class SymbolRepository {
                 fromJson(rs.getString("parameter_types")),
                 rs.getString("modifiers"),
                 fromJson(rs.getString("annotations")),
-                annotationDetailsFromJson(rs.getString("annotation_details")));
+                annotationDetailsFromJson(rs.getString("annotation_details")),
+                fromJson(rs.getString("parameter_names")));
     }
 
     static Integer nullableInteger(java.sql.ResultSet rs, String column)

@@ -156,6 +156,25 @@ class JandexScannerTest {
         assertEquals(1, classes.size());
     }
 
+    static class ParameterNamesFixture {
+        boolean charge(String customerId, int attempts) {
+            return customerId.length() > attempts;
+        }
+    }
+
+    @Test
+    void indexesMethodParameterNamesFromBytecode() throws Exception {
+        Indexer indexer = new Indexer();
+        indexer.indexClass(ParameterNamesFixture.class);
+
+        var charge = JandexScanner.extractClassMembers(indexer.complete(),
+                        Map.of(ParameterNamesFixture.class.getName(), 1)).stream()
+                .filter(member -> member.name().equals("charge"))
+                .findFirst().orElseThrow();
+
+        assertEquals(List.of("customerId", "attempts"), charge.parameterNames());
+    }
+
     @Test
     void retainsExactMethodParameterAnnotationLocation() throws Exception {
         Indexer indexer = new Indexer();

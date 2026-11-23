@@ -850,6 +850,74 @@ class IndexWriterReaderTest {
     }
 
     @Test
+    void persistsMethodParameterNames() {
+        Jdbi database = QuillDatabase.create(tempDir.resolve("parameter-names.db"));
+        List<ClassRecord> classes =
+                List.of(
+                        new ClassRecord(
+                                0,
+                                "example.PaymentService",
+                                "CLASS",
+                                "java.lang.Object",
+                                List.of(),
+                                "src/main/java/example/PaymentService.java",
+                                1,
+                                false,
+                                25));
+        List<ClassMemberRecord> members =
+                List.of(
+                        new ClassMemberRecord(
+                                1,
+                                "METHOD",
+                                "charge",
+                                "charge(example.Order,int):boolean",
+                                "(Lexample/Order;I)Z",
+                                "boolean",
+                                List.of("example.Order", "int"),
+                                "public",
+                                List.of(),
+                                List.of(),
+                                List.of("order", "attempts")),
+                        new ClassMemberRecord(
+                                1,
+                                "METHOD",
+                                "reset",
+                                "reset():void",
+                                "void",
+                                List.of(),
+                                "public",
+                                List.of()));
+        IndexWriter.writeFresh(
+                database, new IndexFixture().classes(classes).classMembers(members).snapshot());
+
+        var read =
+                database.withHandle(handle -> new SymbolRepository(handle).findJvmClassMembers(1));
+        var batch =
+                database.withHandle(
+                        handle -> new SymbolRepository(handle).findClassMembers(List.of(1)));
+
+        var charge =
+                read.stream()
+                        .filter(member -> member.name().equals("charge"))
+                        .findFirst()
+                        .orElseThrow();
+        var reset =
+                read.stream()
+                        .filter(member -> member.name().equals("reset"))
+                        .findFirst()
+                        .orElseThrow();
+        assertEquals(List.of("order", "attempts"), charge.parameterNames());
+        assertEquals(List.of(), reset.parameterNames());
+        assertEquals(
+                List.of("order", "attempts"),
+                batch.get(1).stream()
+                        .filter(member -> member.name().equals("charge"))
+                        .findFirst()
+                        .orElseThrow()
+                        .parameterNames());
+    }
+
+    @Test
     void searchesClassAndMemberSymbolsWithKindFiltering() {
         Jdbi database = QuillDatabase.create(tempDir.resolve("symbol-search.db"));
         List<ClassRecord> classes =

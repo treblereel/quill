@@ -89,6 +89,42 @@ class QuillToolsSymbolTest extends QuillToolsTestBase {
     }
 
     @Test
+    void getSymbolDetailsNamesMethodParametersWhenTheIndexKnowsThem() throws Exception {
+        jdbi.useHandle(
+                handle -> {
+                    handle.execute(
+                            """
+                    INSERT INTO class_members
+                      (class_id, kind, name, signature, type_name, parameter_types,
+                       modifiers, annotations, parameter_names)
+                    VALUES (1, 'METHOD', 'createOrder',
+                            'createOrder(java.lang.String,int):org.acme.Order',
+                            'org.acme.Order', '["java.lang.String","int"]', 'public', '[]',
+                            '["customerId","quantity"]')""");
+                    handle.execute(
+                            """
+                    INSERT INTO class_members
+                      (class_id, kind, name, signature, type_name, parameter_types,
+                       modifiers, annotations)
+                    VALUES (1, 'METHOD', 'cancel', 'cancel(java.lang.String):void',
+                            'void', '["java.lang.String"]', 'public', '[]')""");
+                });
+
+        JsonNode methods = JDBI_READS.getSymbolDetails(jdbi, "OrderService", true, "method", 10, 0);
+
+        JsonNode createOrder = member(methods, "createOrder");
+        assertEquals(
+                "[\"customerId\",\"quantity\"]", createOrder.path("parameter_names").toString());
+        assertFalse(member(methods, "cancel").has("parameter_names"));
+    }
+
+    private static JsonNode member(JsonNode details, String name) {
+        for (JsonNode member : details.path("members"))
+            if (name.equals(member.path("name").asText())) return member;
+        throw new AssertionError(name + " missing from " + details);
+    }
+
+    @Test
     void getSymbolDetailsCanSkipMembersAndValidatesMemberKind() throws Exception {
         JsonNode compact = JDBI_READS.getSymbolDetails(jdbi, "PaymentService", false, null, 10, 0);
 

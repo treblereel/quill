@@ -163,6 +163,9 @@ public final class SymbolToolQueries {
             // A method signature already names its parameter and return types.
             if ("FIELD".equals(member.kind())) node.put("type", member.typeName());
             else node.put("signature", member.signature());
+            // Types alone do not say which argument is which; javac -g records the names.
+            if (!member.parameterNames().isEmpty())
+                node.set("parameter_names", JSON.valueToTree(member.parameterNames()));
             node.put("descriptor", member.descriptor());
             if (member.modifiers() != null && !member.modifiers().isBlank())
                 node.put("modifiers", member.modifiers());

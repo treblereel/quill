@@ -110,7 +110,8 @@ public final class IndexWriter {
                     "parameter_types",
                     "modifiers",
                     "annotations",
-                    "annotation_details");
+                    "annotation_details",
+                    "parameter_names");
     private static final TableSpec JVM_API = new TableSpec("jvm_api", "class_id", "evidence");
     private static final TableSpec METHOD_CALLS =
             new TableSpec(
@@ -629,6 +630,11 @@ public final class IndexWriter {
                             9,
                             member.annotations().isEmpty() ? "[]" : toJson(member.annotations()));
                     statement.setString(10, annotationDetailsJson(member));
+                    statement.setString(
+                            11,
+                            member.parameterNames().isEmpty()
+                                    ? "[]"
+                                    : toJson(member.parameterNames()));
                 });
     }
 

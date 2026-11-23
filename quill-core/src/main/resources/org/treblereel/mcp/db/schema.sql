@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS class_members (
     modifiers TEXT NOT NULL,
     annotations TEXT NOT NULL,
     annotation_details TEXT NOT NULL DEFAULT '[]',
+    parameter_names TEXT NOT NULL DEFAULT '[]',
     UNIQUE(class_id, kind, signature)
 );
 

@@ -16,11 +16,12 @@ public final class IndexSchema {
     private IndexSchema() {}
 
     static void create(Jdbi database, boolean indexes) {
-        database.useTransaction(handle -> {
-            handle.createScript(TABLES).execute();
-            if (indexes) createIndexes(handle);
-            handle.execute("PRAGMA user_version = " + VERSION);
-        });
+        database.useTransaction(
+                handle -> {
+                    handle.createScript(TABLES).execute();
+                    if (indexes) createIndexes(handle);
+                    handle.execute("PRAGMA user_version = " + VERSION);
+                });
     }
 
     static void createIndexes(Handle handle) {
@@ -29,29 +30,51 @@ public final class IndexSchema {
 
     public static int inspectVersion(Path path) {
         if (!Files.isRegularFile(path)) return -1;
-        return QuillDatabase.database(path, true).withHandle(handle ->
-                handle.createQuery("PRAGMA user_version").mapTo(Integer.class).one());
+        return QuillDatabase.database(path, true)
+                .withHandle(
+                        handle ->
+                                handle.createQuery("PRAGMA user_version")
+                                        .mapTo(Integer.class)
+                                        .one());
     }
 
     static void requireCurrent(Jdbi database, Path path) {
-        int version = database.withHandle(handle ->
-                handle.createQuery("PRAGMA user_version").mapTo(Integer.class).one());
+        int version =
+                database.withHandle(
+                        handle ->
+                                handle.createQuery("PRAGMA user_version")
+                                        .mapTo(Integer.class)
+                                        .one());
         if (version > VERSION) {
-            throw new SchemaVersionException("Index at " + path + " was created by a newer Quill (schema v"
-                    + version + ", this build supports v" + VERSION + "). Upgrade Quill or re-run 'quill init'.");
+            throw new SchemaVersionException(
+                    "Index at "
+                            + path
+                            + " was created by a newer Quill (schema v"
+                            + version
+                            + ", this build supports v"
+                            + VERSION
+                            + "). Upgrade Quill or re-run 'quill init'.");
         }
         if (version < VERSION) {
-            throw new SchemaVersionException("Index at " + path + " uses an outdated schema (v"
-                    + version + ", current v" + VERSION + "). Re-run 'quill init' to rebuild.");
+            throw new SchemaVersionException(
+                    "Index at "
+                            + path
+                            + " uses an outdated schema (v"
+                            + version
+                            + ", current v"
+                            + VERSION
+                            + "). Re-run 'quill init' to rebuild.");
         }
     }
 
     private static String read(String resource) {
         try (var stream = IndexSchema.class.getResourceAsStream(resource)) {
-            if (stream == null) throw new IllegalStateException("Missing index schema resource: " + resource);
+            if (stream == null)
+                throw new IllegalStateException("Missing index schema resource: " + resource);
             return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException error) {
-            throw new IllegalStateException("Cannot read index schema resource: " + resource, error);
+            throw new IllegalStateException(
+                    "Cannot read index schema resource: " + resource, error);
         }
     }
 

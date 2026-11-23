@@ -529,6 +529,171 @@ class PrefetchContextTest {
                 "not_an_injection_point", pack.path("unavailable").get(0).path("status").asText());
     }
 
+    /**
+     * Apollo AQ-028 (20261123): "ReleaseController#createRelease" named a method without its
+     * parameter list; read as a field, it got not_an_injection_point and no packet at all.
+     */
+    @Test
+    void aMethodNamedWithoutItsParameterListGetsTheMethodImpact() throws Exception {
+        var db =
+                org.treblereel.mcp.mcp.JavaEvidenceFixture.index(
+                        root,
+                        "package p; class Fixture { void send() {} void caller() { send(); } }");
+        var withParameters =
+                TestReads.read(
+                        db,
+                        scope ->
+                                PrefetchContext.collect(
+                                        scope, root, "What calls p.Fixture#send()?"));
+        var withoutParameters =
+                TestReads.read(
+                        db,
+                        scope ->
+                                PrefetchContext.collect(scope, root, "What calls p.Fixture#send?"));
+        assertEquals(
+                "direct_method_impact",
+                withParameters.path("facts").path(0).path("kind").asText(),
+                withParameters.toString());
+        assertEquals(
+                "direct_method_impact",
+                withoutParameters.path("facts").path(0).path("kind").asText(),
+                withoutParameters.toString());
+        assertEquals(0, withoutParameters.path("unavailable").size(), withoutParameters.toString());
+    }
+
+    /**
+     * Apollo AQ-015 (20261123): "ConfigPublishListener#emailService" names a field its constructor
+     * sets; Spring injects the constructor parameter, so the field alone is no injection point.
+     */
+    @Test
+    void aFieldSetFromAnInjectedConstructorParameterGetsThatInjectionPoint() throws Exception {
+        var db = QuillDatabase.create(root.resolve("constructor.db"));
+        IndexWriter.writeIncremental(
+                db,
+                new IndexFixture()
+                        .classes(
+                                List.of(
+                                        new ClassRecord(
+                                                0,
+                                                "x.Consumer",
+                                                "CLASS",
+                                                "java.lang.Object",
+                                                List.of(),
+                                                "Consumer.java",
+                                                1,
+                                                true,
+                                                10),
+                                        new ClassRecord(
+                                                0,
+                                                "x.Message",
+                                                "CLASS",
+                                                "java.lang.Object",
+                                                List.of(),
+                                                "Message.java",
+                                                1,
+                                                true,
+                                                10),
+                                        new ClassRecord(
+                                                0,
+                                                "x.Clock",
+                                                "CLASS",
+                                                "java.lang.Object",
+                                                List.of(),
+                                                "Clock.java",
+                                                1,
+                                                true,
+                                                10)))
+                        .beans(
+                                List.of(
+                                        new BeanRecord(
+                                                0,
+                                                1,
+                                                "CLASS",
+                                                "singleton",
+                                                List.of(),
+                                                List.of(),
+                                                false,
+                                                null,
+                                                null,
+                                                null,
+                                                null,
+                                                List.of("x.Consumer")),
+                                        new BeanRecord(
+                                                0,
+                                                2,
+                                                "CLASS",
+                                                "singleton",
+                                                List.of(),
+                                                List.of(),
+                                                false,
+                                                null,
+                                                null,
+                                                null,
+                                                null,
+                                                List.of("x.Message")),
+                                        new BeanRecord(
+                                                0,
+                                                3,
+                                                "CLASS",
+                                                "singleton",
+                                                List.of(),
+                                                List.of(),
+                                                false,
+                                                null,
+                                                null,
+                                                null,
+                                                null,
+                                                List.of("x.Clock"))))
+                        .injectionPoints(
+                                List.of(
+                                        InjectionPointRecord.staticAnalysis(
+                                                0,
+                                                1,
+                                                "CONSTRUCTOR_PARAM",
+                                                "x.Clock",
+                                                List.of(),
+                                                "<init>",
+                                                3,
+                                                false,
+                                                InjectionPointRecord.STATIC_CDI),
+                                        InjectionPointRecord.staticAnalysis(
+                                                0,
+                                                1,
+                                                "CONSTRUCTOR_PARAM",
+                                                "x.Message",
+                                                List.of(),
+                                                "<init>",
+                                                2,
+                                                false,
+                                                InjectionPointRecord.STATIC_CDI)))
+                        .dependencies(List.of())
+                        .metadata(Map.of("index_id", "constructor"))
+                        .snapshot());
+        db.useHandle(
+                handle ->
+                        handle.execute(
+                                "INSERT INTO class_members(class_id,kind,name,signature,descriptor,type_name,parameter_types,modifiers,annotations,parameter_names) VALUES "
+                                        + "(1,'FIELD','message','message','Lx/Message;','x.Message','[]','private final','[]','[]'),"
+                                        + "(1,'CONSTRUCTOR','<init>','<init>(x.Clock,x.Message)','(Lx/Clock;Lx/Message;)V','void','[\"x.Clock\",\"x.Message\"]','public','[]','[\"clock\",\"message\"]')"));
+        var pack =
+                TestReads.read(
+                        db,
+                        scope ->
+                                PrefetchContext.collect(
+                                        scope, root, "How is x.Consumer#message chosen?"));
+        var fact = pack.path("facts").path(0);
+        assertEquals("injection_point", fact.path("kind").asText(), pack.toString());
+        assertEquals(
+                "CONSTRUCTOR_PARAM",
+                fact.path("injection_point").path("kind").asText(),
+                pack.toString());
+        assertEquals(
+                "x.Message",
+                fact.path("injection_point").path("required_type").asText(),
+                pack.toString());
+        assertEquals(0, pack.path("unavailable").size(), pack.toString());
+    }
+
     // V55 CQ-010: told the field resolves to a built-in bean, Codex still ran rg 'implements
     // Event|@Typed' to prove no application class does.
     @Test

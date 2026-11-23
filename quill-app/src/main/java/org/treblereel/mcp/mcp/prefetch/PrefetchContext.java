@@ -125,7 +125,7 @@ public final class PrefetchContext {
                         missing.addObject().put("status", "member_target_limit");
                         break;
                     }
-                    JsonNode point = injectionPointFact(db, owner, name, missing);
+                    JsonNode point = memberFact(db, root, hashes, owner, name, missing);
                     if (!point.isNull()) selected.add(point);
                 } while (field.find());
             if (methods)
@@ -136,44 +136,8 @@ public final class PrefetchContext {
                         missing.addObject().put("status", "method_target_limit");
                         break;
                     }
-                    var lookup = ClassTargetResolver.resolve(db, target);
-                    if (lookup.error() != null) {
-                        missing.add(ClassTargetResolver.errorResponse(JSON, lookup, target));
-                        continue;
-                    }
-                    String source = lookup.cls().sourceFile();
-                    if (source == null) {
-                        missing.addObject().put("status", "source_unknown");
-                        continue;
-                    }
-                    Path file = root.resolve(source).toRealPath();
-                    String hash =
-                            hashes.path(
-                                            root.toRealPath()
-                                                    .relativize(file)
-                                                    .toString()
-                                                    .replace('\\', '/'))
-                                    .asText();
-                    if (!file.startsWith(root.toRealPath())
-                            || hash.isBlank()
-                            || !hash.equals(SourceFileHashes.hash(file))) {
-                        missing.addObject().put("status", "source_hash_unavailable_or_changed");
-                        continue;
-                    }
-                    ObjectNode impact = new MethodImpactQueries().get(db, target, selector, 200);
-                    if (impact.has("error") || impact.has("error_code")) {
-                        missing.add(impact);
-                        continue;
-                    }
-                    if (!hash.equals(SourceFileHashes.hash(file))) {
-                        missing.addObject().put("status", "inputs_changed");
-                        continue;
-                    }
-                    impact.remove("_meta");
-                    MethodPrefetchRelations.compactImpact(impact);
-                    MethodPrefetchRelations.append(db, root, impact);
-                    impact.put("source_sha256", hash);
-                    selected.add(impact);
+                    JsonNode impact = methodFact(db, root, hashes, target, selector, missing);
+                    if (!impact.isNull()) selected.add(impact);
                 } while (method.find());
             ProfileActivation.annotate(result, prompt);
             return restated(result).put("status", "ready");
@@ -313,8 +277,131 @@ public final class PrefetchContext {
     }
 
     /** The injection point a field target names, with its owner's bean, or why there is none. */
+    /** The method impact of {@code target#selector}, or null after recording why not. */
+    private static JsonNode methodFact(
+            ReadQueryContext db,
+            Path root,
+            JsonNode hashes,
+            String target,
+            String selector,
+            ArrayNode missing)
+            throws Exception {
+        var lookup = ClassTargetResolver.resolve(db, target);
+        if (lookup.error() != null) {
+            missing.add(ClassTargetResolver.errorResponse(JSON, lookup, target));
+            return com.fasterxml.jackson.databind.node.NullNode.getInstance();
+        }
+        String source = lookup.cls().sourceFile();
+        if (source == null) {
+            missing.addObject().put("status", "source_unknown");
+            return com.fasterxml.jackson.databind.node.NullNode.getInstance();
+        }
+        Path file = root.resolve(source).toRealPath();
+        String hash =
+                hashes.path(root.toRealPath().relativize(file).toString().replace('\\', '/'))
+                        .asText();
+        if (!file.startsWith(root.toRealPath())
+                || hash.isBlank()
+                || !hash.equals(SourceFileHashes.hash(file))) {
+            missing.addObject().put("status", "source_hash_unavailable_or_changed");
+            return com.fasterxml.jackson.databind.node.NullNode.getInstance();
+        }
+        ObjectNode impact = new MethodImpactQueries().get(db, target, selector, 200);
+        if (impact.has("error") || impact.has("error_code")) {
+            missing.add(impact);
+            return com.fasterxml.jackson.databind.node.NullNode.getInstance();
+        }
+        if (!hash.equals(SourceFileHashes.hash(file))) {
+            missing.addObject().put("status", "inputs_changed");
+            return com.fasterxml.jackson.databind.node.NullNode.getInstance();
+        }
+        impact.remove("_meta");
+        MethodPrefetchRelations.compactImpact(impact);
+        MethodPrefetchRelations.append(db, root, impact);
+        impact.put("source_sha256", hash);
+        return impact;
+    }
+
+    /**
+     * {@code Class#name} without a parameter list: an injected field; else a field its constructor
+     * sets from an injected parameter (Apollo AQ-015: Spring constructor injection); else a method
+     * of that name (Apollo AQ-028: "ReleaseController#createRelease" got no packet).
+     */
+    private static JsonNode memberFact(
+            ReadQueryContext db,
+            Path root,
+            JsonNode hashes,
+            String owner,
+            String name,
+            ArrayNode missing)
+            throws Exception {
+        ArrayNode probe = JSON.createArrayNode();
+        JsonNode point =
+                injectionPointFact(
+                        db,
+                        owner,
+                        name,
+                        probe,
+                        candidate ->
+                                name.equals(candidate.path("field").asText())
+                                        || name.equals(candidate.path("member").asText()));
+        if (!point.isNull()) return point;
+        var lookup = ClassTargetResolver.resolve(db, owner);
+        if (lookup.error() == null) {
+            var members = db.symbols.findClassMembers(lookup.cls().id());
+            var field =
+                    members.stream()
+                            .filter(m -> "FIELD".equals(m.kind()) && name.equals(m.name()))
+                            .findFirst();
+            if (field.isPresent()) {
+                var select = constructorParameter(members, name, field.get().typeName());
+                if (select != null) {
+                    JsonNode viaConstructor =
+                            injectionPointFact(db, owner, name, JSON.createArrayNode(), select);
+                    if (!viaConstructor.isNull()) {
+                        ((ObjectNode) viaConstructor).put("set_by_constructor_parameter", name);
+                        return viaConstructor;
+                    }
+                }
+            } else if (members.stream()
+                    .anyMatch(m -> "METHOD".equals(m.kind()) && name.equals(m.name())))
+                return methodFact(db, root, hashes, owner, name, missing);
+        }
+        missing.addAll(probe);
+        return com.fasterxml.jackson.databind.node.NullNode.getInstance();
+    }
+
+    /**
+     * Picks the constructor-parameter injection point a field is set from: the parameter named like
+     * the field, else the only parameter of its type; points come in parameter order.
+     */
+    private static java.util.function.Predicate<JsonNode> constructorParameter(
+            List<org.treblereel.mcp.model.ClassMemberRecord> members, String field, String type) {
+        for (var constructor : members) {
+            if (!"CONSTRUCTOR".equals(constructor.kind())) continue;
+            List<String> types = constructor.parameterTypes();
+            int index = constructor.parameterNames().indexOf(field);
+            if (index < 0 && types.stream().filter(type::equals).count() == 1)
+                index = types.indexOf(type);
+            if (index < 0 || index >= types.size()) continue;
+            String required = types.get(index);
+            int rank = (int) types.subList(0, index).stream().filter(required::equals).count();
+            int[] seen = {0};
+            return point ->
+                    "CONSTRUCTOR_PARAM".equals(point.path("kind").asText())
+                            && required.equals(point.path("required_type").asText())
+                            && seen[0]++ == rank;
+        }
+        return null;
+    }
+
     private static JsonNode injectionPointFact(
-            ReadQueryContext db, String owner, String name, ArrayNode missing) throws Exception {
+            ReadQueryContext db,
+            String owner,
+            String name,
+            ArrayNode missing,
+            java.util.function.Predicate<JsonNode> select)
+            throws Exception {
         JsonNode points = new StructureToolQueries().getInjectionPoints(db, owner);
         if (points.has("error") || points.has("error_code")) {
             ObjectNode gap = missing.addObject().put("target", owner + "#" + name);
@@ -324,8 +411,7 @@ public final class PrefetchContext {
             return com.fasterxml.jackson.databind.node.NullNode.getInstance();
         }
         for (JsonNode point : points.path("injection_points")) {
-            if (!name.equals(point.path("field").asText())
-                    && !name.equals(point.path("member").asText())) continue;
+            if (!select.test(point)) continue;
             ObjectNode fact =
                     JSON.createObjectNode()
                             .put("kind", "injection_point")
@@ -347,7 +433,8 @@ public final class PrefetchContext {
             ClassPrefetchRelations.appendCandidateConditions(fact, candidates);
             var observers = ClassPrefetchRelations.eventObservers(db, required);
             if (!observers.isEmpty()) fact.set("observers", JSON.valueToTree(observers));
-            if ("FIELD".equals(point.path("kind").asText())) {
+            if ("FIELD".equals(point.path("kind").asText())
+                    || "CONSTRUCTOR_PARAM".equals(point.path("kind").asText())) {
                 var used = fieldReads(db, points.path("target").asText(), name);
                 if (!used.isEmpty()) fact.set("used_in", JSON.valueToTree(used));
             }

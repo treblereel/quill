@@ -499,6 +499,73 @@ class MethodPrefetchRelationsTest {
                 fact.toString());
     }
 
+    /**
+     * Apollo AQ-028 (20261123): 71 calls, mostly DTO accessors, were halved and marked the packet
+     * partial; a short list of what the method does, with the rest on get_call_hierarchy, keeps it
+     * whole.
+     */
+    @Test
+    void theCallListSkipsDataAccessorsAndPointsToTheFullListBeyondItsLength() throws Exception {
+        var db =
+                JavaEvidenceFixture.index(
+                        root,
+                        """
+                package p;
+                class Dto { private int id; int getId() { return id; } void setId(int id) { this.id = id; } }
+                class Fixture {
+                    Dto dto = new Dto();
+                    int getEntry() { return 1; }
+                    void start() { dto.setId(dto.getId()); getEntry(); step0(); step1(); step2(); step3(); step4(); step5(); step6(); step7(); step8(); step9(); step10(); step11(); step12(); step13(); step14(); step15(); step16(); step17(); step18(); step19(); }
+                    void step0() {}
+                    void step1() {}
+                    void step2() {}
+                    void step3() {}
+                    void step4() {}
+                    void step5() {}
+                    void step6() {}
+                    void step7() {}
+                    void step8() {}
+                    void step9() {}
+                    void step10() {}
+                    void step11() {}
+                    void step12() {}
+                    void step13() {}
+                    void step14() {}
+                    void step15() {}
+                    void step16() {}
+                    void step17() {}
+                    void step18() {}
+                    void step19() {}
+                }
+                """);
+        ObjectNode fact =
+                JSON.createObjectNode()
+                        .put("class", "p.Fixture")
+                        .put("name", "start")
+                        .put("descriptor", "()V");
+        TestReads.read(
+                db,
+                reader -> {
+                    MethodPrefetchRelations.append(reader, fact);
+                    return null;
+                });
+        List<String> calls = fact.path("calls").valueStream().map(node -> node.asText()).toList();
+        assertTrue(calls.size() <= 15, calls.toString());
+        assertTrue(
+                calls.stream()
+                        .noneMatch(
+                                call -> call.contains("Dto#getId") || call.contains("Dto#setId")),
+                calls.toString());
+        assertTrue(
+                calls.contains("1 p.Fixture#getEntry [virtual]"),
+                "a getter without its field is a call: " + calls);
+        var more = fact.path("calls_more");
+        assertEquals(2, more.path("data_accessors").asInt(), fact.toString());
+        assertTrue(more.path("not_listed").asInt() >= 6, fact.toString());
+        assertTrue(more.path("full_list").asText().contains("get_call_hierarchy"), fact.toString());
+        assertFalse(fact.has("calls_truncated"), fact.toString());
+    }
+
     @Test
     void methodFactListsAnnotationValuesAndCallsTwoLevelsDownThroughLambdas() throws Exception {
         var db =

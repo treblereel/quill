@@ -31,6 +31,13 @@ public final class MethodPrefetchRelations {
 
     private static final ObjectMapper JSON = Json.MAPPER;
     private static final int LIMIT = 40;
+
+    /**
+     * Calls the packet lists; the rest are counted and left to get_call_hierarchy (Apollo AQ-028:
+     * 71 calls, mostly DTO accessors, were halved and marked the packet partial).
+     */
+    private static final int LISTED_CALLS = 15;
+
     private static final int DEPTH = 2;
 
     private MethodPrefetchRelations() {}
@@ -589,6 +596,8 @@ public final class MethodPrefetchRelations {
                 new ArrayDeque<>(List.of(new Method(classId, name, descriptor, 1)));
         seen.add(classId + "#" + name + descriptor);
         List<String[]> visited = new java.util.ArrayList<>();
+        java.util.Map<Integer, Set<String>> fieldsByClass = new java.util.HashMap<>();
+        int accessors = 0;
         while (!queue.isEmpty() && lines.size() < LIMIT * 2) {
             Method method = queue.removeFirst();
             if (method.classId() == classId)
@@ -599,6 +608,11 @@ public final class MethodPrefetchRelations {
                 int calleeClass = call.toClassId();
                 String calleeDescriptor = String.valueOf(call.toDescriptor());
                 boolean lambda = callee.startsWith("lambda$");
+                if (!lambda
+                        && dataAccessor(db, fieldsByClass, calleeClass, callee, calleeDescriptor)) {
+                    accessors++;
+                    continue;
+                }
                 if (!lambda)
                     lines.add(
                             method.depth()
@@ -666,11 +680,55 @@ public final class MethodPrefetchRelations {
                 .sorted(
                         java.util.Comparator.comparingInt(
                                 line -> Integer.parseInt(line.substring(0, line.indexOf(' ')))))
-                .limit(LIMIT)
+                .limit(LISTED_CALLS)
                 .forEach(values::add);
         fact.put("calls_basis", "depth, callee, invocation; depth 2 = called by a depth-1 callee");
-        if (lines.size() > LIMIT)
-            fact.putObject("calls_truncated").put("shown", LIMIT).put("total", lines.size());
+        int notListed = Math.max(0, lines.size() - LISTED_CALLS);
+        if (notListed > 0 || accessors > 0) {
+            ObjectNode more = fact.putObject("calls_more");
+            if (notListed > 0) more.put("not_listed", notListed);
+            if (accessors > 0) more.put("data_accessors", accessors);
+            more.put(
+                    "full_list",
+                    "get_call_hierarchy(target="
+                            + fact.path("class").asText(fact.path("target").asText())
+                            + ", method="
+                            + name
+                            + ", direction=outbound)");
+        }
+    }
+
+    /**
+     * A getter or setter of a class that is no bean and has the field it names: data, not a step of
+     * the method. A getter without such a field (a service's getEntry) stays a call.
+     */
+    private static boolean dataAccessor(
+            ReadQueryContext db,
+            java.util.Map<Integer, Set<String>> fieldsByClass,
+            int classId,
+            String method,
+            String descriptor) {
+        String property;
+        if (method.matches("get[A-Z]\\w*") && descriptor.startsWith("()"))
+            property = method.substring(3);
+        else if (method.matches("is[A-Z]\\w*") && descriptor.startsWith("()Z"))
+            property = method.substring(2);
+        else if (method.matches("set[A-Z]\\w*")
+                && descriptor.endsWith(")V")
+                && !descriptor.startsWith("()")) property = method.substring(3);
+        else return false;
+        var cls = db.symbols.findClassById(classId);
+        if (cls.isEmpty() || cls.get().isBean()) return false;
+        Set<String> fields =
+                fieldsByClass.computeIfAbsent(
+                        classId,
+                        id -> {
+                            Set<String> names = new java.util.HashSet<>();
+                            for (var member : db.symbols.findClassMembers(id))
+                                if ("FIELD".equals(member.kind())) names.add(member.name());
+                            return names;
+                        });
+        return fields.contains(Character.toLowerCase(property.charAt(0)) + property.substring(1));
     }
 
     /**

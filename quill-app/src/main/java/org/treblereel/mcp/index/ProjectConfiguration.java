@@ -21,7 +21,7 @@ public final class ProjectConfiguration {
     private static final String QUILL_CLAUDE_MD =
             """
             <!-- quill:managed:start -->
-            <!-- quill:instructions:v10 -->
+            <!-- quill:instructions:v11 -->
             ## Quill — Codebase Intelligence (MCP)
 
             Prefer Quill over broad search for project-wide questions: implementations, annotations,
@@ -32,9 +32,9 @@ public final class ProjectConfiguration {
             Send independent queries as parallel calls in one message. Follow `next_page_request`.
             Search the tool catalog by exact name only for an unlisted tool.
 
-            Repeat `change_session` after edits in this checkout. `phase_gate` evidence and required
-            `review_checklist` items are blockers; for stale builds run `quick_compile`.
-            Report completion only when the phase is `complete` and the receipt is verified. For
+            After edits in this checkout, a build or tests you ran that passed are enough to report
+            completion; otherwise repeat `change_session` until its phase is `complete`
+            (`phase_gate` and `review_checklist` items block; stale build: `quick_compile`). For
             edits in another checkout, pass `checkout=<path>` once, verify with its build, and say
             Quill evidence does not cover it.
             <!-- quill:managed:end -->
@@ -42,7 +42,7 @@ public final class ProjectConfiguration {
     private static final String QUILL_AGENTS_MD_TEMPLATE =
             """
             <!-- quill:managed:start -->
-            <!-- quill:instructions:v10 -->
+            <!-- quill:instructions:v11 -->
             ## Quill MCP
 
             Prefer Quill over broad search for symbols, usages, hierarchies, DI, endpoints, affected
@@ -58,9 +58,10 @@ public final class ProjectConfiguration {
             `next_page_request`.
 
             For a code change, call `mcp__quill__change_session(change, targets)` before editing or
-            choosing a build, repeat it after edits in this checkout, and follow `directive.primary_action`. Required
-            `phase_gate` evidence and `review_checklist` items are blockers. For stale build evidence
-            run `quick_compile`; Quill never runs builds. Run `focused` or
+            choosing a build and follow `directive.primary_action`. After edits in this checkout, a
+            build or tests you ran that passed are enough to report completion; otherwise repeat it;
+            `phase_gate` and `review_checklist` items block. For stale builds run
+            `quick_compile`; Quill never runs builds. Run `focused` or
             `module_fallback` tests only when the task asks; incomplete test evidence alone does not. Report completion only when the phase is
             `complete` and the receipt is verified. For edits in another checkout, pass
             `checkout=<path>` once, verify with its build, and say Quill evidence does not cover it.

@@ -29,7 +29,15 @@ class ProjectConfigurationTest {
                 ProjectConfiguration.inspectClaudeMd(root));
         assertTrue(installed.contains("exact name only for an unlisted tool"));
         assertTrue(installed.contains("`next_page_request`"));
-        assertTrue(installed.contains("Repeat `change_session` after edits in this checkout"));
+        // AQ-049/CQ-049 (20261123): every patch session ended with one or two change_session turns
+        // after its own passing build, each re-reading the whole context.
+        String claudeFlat = installed.replaceAll("\\s+", " ");
+        assertTrue(
+                claudeFlat.contains(
+                        "After edits in this checkout, a build or tests you ran that passed are"
+                                + " enough to report completion"),
+                installed);
+        assertTrue(claudeFlat.contains("otherwise repeat `change_session`"), installed);
         assertTrue(installed.contains("`phase_gate`"));
         assertTrue(installed.contains("`review_checklist`"));
         String flat = installed.replaceAll("\\s+", " ");
@@ -112,7 +120,11 @@ class ProjectConfigurationTest {
         assertTrue(installed.contains("`review_checklist`"));
         String flat = installed.replaceAll("\\s+", " ");
         assertTrue(flat.contains("Report completion only when the phase is `complete`"));
-        assertTrue(flat.contains("repeat it after edits in this checkout"));
+        assertTrue(
+                flat.contains(
+                        "After edits in this checkout, a build or tests you ran that passed are"
+                                + " enough to report completion; otherwise repeat it"),
+                installed);
         assertTrue(flat.contains("pass `checkout=<path>` once, verify with its build"));
         assertTrue(installed.contains("`quick_compile`"));
         assertTrue(installed.contains("never runs builds"));
@@ -155,7 +167,7 @@ class ProjectConfigurationTest {
                 ProjectConfiguration.InstructionsState.CURRENT,
                 ProjectConfiguration.inspectAgentsMd(root));
         assertTrue(refreshed.contains("# User instructions"));
-        assertTrue(refreshed.contains("<!-- quill:instructions:v10 -->"));
+        assertTrue(refreshed.contains("<!-- quill:instructions:v11 -->"));
         assertTrue(refreshed.contains("`list_beans({class_name?"), refreshed);
         assertFalse(refreshed.contains("Old guidance."));
     }
@@ -201,7 +213,7 @@ class ProjectConfigurationTest {
                 ProjectConfiguration.inspectClaudeMd(root));
         assertTrue(refreshed.startsWith("# User head\n"));
         assertTrue(refreshed.endsWith("# User tail\n"));
-        assertTrue(refreshed.contains("<!-- quill:instructions:v10 -->"));
+        assertTrue(refreshed.contains("<!-- quill:instructions:v11 -->"));
         assertFalse(refreshed.contains("<!-- quill:instructions:v6 -->"));
     }
 

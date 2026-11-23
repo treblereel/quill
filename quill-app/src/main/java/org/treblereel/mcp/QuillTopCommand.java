@@ -148,37 +148,7 @@ public class QuillTopCommand implements Callable<Integer> {
         if (daemon) return runDaemon();
         if (mcp && servedByDaemon()) return CommandLine.ExitCode.OK;
         if (mcp) {
-            DebugTrace.configure(debug || debugEnvironmentEnabled(), diagnosticRoot());
-            org.treblereel.mcp.diagnostics.SessionCapture.configure(
-                    debug || debugEnvironmentEnabled(), diagnosticRoot());
-            org.treblereel.mcp.diagnostics.SessionCapture.started(
-                    java.util.Map.of(
-                            "version", version(),
-                            "mode", workspace != null ? "workspace" : "project",
-                            "tools", toolProfiles == null ? "default" : toolProfiles));
-            // A client that terminates the server instead of closing stdin still leaves an end
-            // line.
-            Runtime.getRuntime()
-                    .addShutdownHook(
-                            new Thread(
-                                    () ->
-                                            org.treblereel.mcp.diagnostics.SessionCapture.ended(
-                                                    "shutdown_signal"),
-                                    "quill-session-end"));
-            if (debug) org.treblereel.mcp.diagnostics.QuillLog.enableDebug();
-            UxTelemetry.configure(
-                    telemetry || telemetryEnvironmentEnabled(), diagnosticRoot(), toolProfiles);
-            Served served = openRegistry();
-            ProjectRegistry registry = served.registry();
-            try (WorkspaceLock lock = served.lock()) {
-                McpStdioServer.start(
-                        registry, System.in, System.out, McpToolProfile.parse(toolProfiles));
-                org.treblereel.mcp.diagnostics.SessionCapture.ended("stdin_eof");
-            } catch (RuntimeException failure) {
-                org.treblereel.mcp.diagnostics.SessionCapture.ended(
-                        "failed: " + failure.getClass().getSimpleName());
-                throw failure;
-            }
+            serveStandalone(System.in, System.out);
             return CommandLine.ExitCode.OK;
         }
         System.err.println(
@@ -186,6 +156,40 @@ public class QuillTopCommand implements Callable<Integer> {
                         + " or --mcp to start the MCP server.");
         System.err.println("Run 'quill --help' for more information.");
         return CommandLine.ExitCode.USAGE;
+    }
+
+    /** Today's server: this process owns the registry and answers the client itself. */
+    private void serveStandalone(InputStream in, java.io.OutputStream out) throws IOException {
+        DebugTrace.configure(debug || debugEnvironmentEnabled(), diagnosticRoot());
+        org.treblereel.mcp.diagnostics.SessionCapture.configure(
+                debug || debugEnvironmentEnabled(), diagnosticRoot());
+        org.treblereel.mcp.diagnostics.SessionCapture.started(
+                java.util.Map.of(
+                        "version", version(),
+                        "mode", workspace != null ? "workspace" : "project",
+                        "tools", toolProfiles == null ? "default" : toolProfiles));
+        // A client that terminates the server instead of closing stdin still leaves an end
+        // line.
+        Runtime.getRuntime()
+                .addShutdownHook(
+                        new Thread(
+                                () ->
+                                        org.treblereel.mcp.diagnostics.SessionCapture.ended(
+                                                "shutdown_signal"),
+                                "quill-session-end"));
+        if (debug) org.treblereel.mcp.diagnostics.QuillLog.enableDebug();
+        UxTelemetry.configure(
+                telemetry || telemetryEnvironmentEnabled(), diagnosticRoot(), toolProfiles);
+        Served served = openRegistry();
+        ProjectRegistry registry = served.registry();
+        try (WorkspaceLock lock = served.lock()) {
+            McpStdioServer.start(registry, in, out, McpToolProfile.parse(toolProfiles));
+            org.treblereel.mcp.diagnostics.SessionCapture.ended("stdin_eof");
+        } catch (RuntimeException failure) {
+            org.treblereel.mcp.diagnostics.SessionCapture.ended(
+                    "failed: " + failure.getClass().getSimpleName());
+            throw failure;
+        }
     }
 
     /** The registry of the served roots, with the workspace lock that keeps them from removal. */
@@ -261,7 +265,8 @@ public class QuillTopCommand implements Callable<Integer> {
                             timeout,
                             () ->
                                     org.treblereel.mcp.daemon.DaemonLauncher.start(
-                                            key.get(), rootOptions));
+                                            key.get(), rootOptions),
+                            this::standaloneSession);
             if (outcome == org.treblereel.mcp.daemon.DaemonProxy.Outcome.SERVED) return true;
             System.err.println(
                     "[quill] Daemon unavailable (none answered within "
@@ -274,6 +279,45 @@ public class QuillTopCommand implements Callable<Integer> {
                             + "); serving standalone.");
         }
         return false;
+    }
+
+    /**
+     * The last resort of a proxy that lost its daemon for good: this process becomes the server for
+     * the rest of the session, behind a pair of pipes.
+     */
+    private org.treblereel.mcp.daemon.DaemonProxy.StandaloneSession standaloneSession() {
+        try {
+            var toServer = new java.io.PipedOutputStream();
+            var serverIn = new java.io.PipedInputStream(toServer, 1 << 16);
+            var fromServer = new java.io.PipedInputStream(1 << 16);
+            var serverOut = new java.io.PipedOutputStream(fromServer);
+            System.err.println("[quill] Daemon lost; serving the rest of the session standalone.");
+            Thread server =
+                    new Thread(
+                            () -> {
+                                try (serverOut) {
+                                    serveStandalone(serverIn, serverOut);
+                                } catch (IOException | RuntimeException failed) {
+                                    System.err.println("[quill] " + rootMessage(failed));
+                                }
+                            },
+                            "quill-standalone");
+            server.setDaemon(true);
+            server.start();
+            return new org.treblereel.mcp.daemon.DaemonProxy.StandaloneSession() {
+                @Override
+                public java.io.OutputStream toServer() {
+                    return toServer;
+                }
+
+                @Override
+                public InputStream fromServer() {
+                    return fromServer;
+                }
+            };
+        } catch (IOException failed) {
+            return null;
+        }
     }
 
     /** The one working process of a root: serves every session that connects, exits when unused. */

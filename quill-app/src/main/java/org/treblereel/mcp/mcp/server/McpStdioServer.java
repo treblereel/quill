@@ -53,6 +53,35 @@ public final class McpStdioServer {
     }
 
     /**
+     * What the sessions of a shared daemon have in common: the registry's warm-ups and the semantic
+     * workers. Closing it closes the registry and those workers, as a stdio server does at its end.
+     */
+    public static AutoCloseable sharedRuntime(ProjectRegistry registry) {
+        var lock = new Object();
+        var stopped = new java.util.concurrent.atomic.AtomicBoolean();
+        var stopWarmups = new java.util.ArrayList<Runnable>();
+        registry.prewarmAsync()
+                .thenRun(
+                        () -> {
+                            synchronized (lock) {
+                                if (stopped.get()) return;
+                                stopWarmups.add(KotlinSemanticQueries.startWarmup(registry));
+                                stopWarmups.add(JavaSemanticQueries.startWarmup(registry));
+                            }
+                        });
+        return () -> {
+            synchronized (lock) {
+                stopped.set(true);
+                stopWarmups.forEach(Runnable::run);
+            }
+            registry.close();
+            KotlinSemanticQueries.closeWarmup();
+            JavaSemanticQueries.close();
+            org.treblereel.mcp.kotlin.KotlinWorkerClient.shared().close();
+        };
+    }
+
+    /**
      * Runs one MCP session over a registry it does not own, until {@code input} ends: the shared
      * daemon's connections. The registry, its warm-ups and the shared workers outlive the session;
      * its traffic goes to a capture file of its own.

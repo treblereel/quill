@@ -26,6 +26,11 @@ public record DaemonHello(
         return new DaemonHello(token, null, false, null, false, 0, version, true);
     }
 
+    public DaemonHello withToken(String value) {
+        return new DaemonHello(
+                value, tools, debug, debugRoot, telemetry, clientPid, version, probe);
+    }
+
     public String toLine() {
         var node = JSON.createObjectNode();
         node.put("quill_daemon_hello", 1);

@@ -53,6 +53,16 @@ public class QuillTopCommand implements Callable<Integer> {
     @Option(names = "--mcp", description = "Start an MCP server (stdio transport)")
     boolean mcp;
 
+    @Option(names = "--daemon", hidden = true)
+    boolean daemon;
+
+    @Option(
+            names = "--standalone",
+            description =
+                    "Serve MCP from this process alone instead of sharing one daemon per root"
+                            + " (also QUILL_DAEMON=0)")
+    boolean standalone;
+
     @Option(names = "--project", description = "Project path(s) to serve via MCP (repeatable)")
     List<Path> projects;
 
@@ -135,6 +145,8 @@ public class QuillTopCommand implements Callable<Integer> {
                     .start()
                     .waitFor();
         }
+        if (daemon) return runDaemon();
+        if (mcp && servedByDaemon()) return CommandLine.ExitCode.OK;
         if (mcp) {
             DebugTrace.configure(debug || debugEnvironmentEnabled(), diagnosticRoot());
             org.treblereel.mcp.diagnostics.SessionCapture.configure(
@@ -156,29 +168,9 @@ public class QuillTopCommand implements Callable<Integer> {
             if (debug) org.treblereel.mcp.diagnostics.QuillLog.enableDebug();
             UxTelemetry.configure(
                     telemetry || telemetryEnvironmentEnabled(), diagnosticRoot(), toolProfiles);
-            ProjectRegistry registry;
-            WorkspaceLock workspaceLock = null;
-            if (workspace != null) {
-                if (projects != null && !projects.isEmpty()) {
-                    throw new IllegalArgumentException(
-                            "--workspace cannot be combined with --project");
-                }
-                WorkspaceProjectScope workspaceScope = new WorkspaceProjectScope(workspace);
-                workspaceLock = WorkspaceLock.tryAcquireShared(workspaceScope.root());
-                if (workspaceLock == null) {
-                    throw new IllegalStateException(
-                            "Workspace is being cleared: " + workspaceScope.root());
-                }
-                registry = new ProjectRegistry(workspaceScope);
-            } else {
-                registry = new ProjectRegistry();
-                if (projects != null && !projects.isEmpty()) {
-                    for (Path p : projects) registry.register(p);
-                } else {
-                    registry.register(null);
-                }
-            }
-            try (WorkspaceLock lock = workspaceLock) {
+            Served served = openRegistry();
+            ProjectRegistry registry = served.registry();
+            try (WorkspaceLock lock = served.lock()) {
                 McpStdioServer.start(
                         registry, System.in, System.out, McpToolProfile.parse(toolProfiles));
                 org.treblereel.mcp.diagnostics.SessionCapture.ended("stdin_eof");
@@ -194,6 +186,138 @@ public class QuillTopCommand implements Callable<Integer> {
                         + " or --mcp to start the MCP server.");
         System.err.println("Run 'quill --help' for more information.");
         return CommandLine.ExitCode.USAGE;
+    }
+
+    /** The registry of the served roots, with the workspace lock that keeps them from removal. */
+    private record Served(ProjectRegistry registry, WorkspaceLock lock) {}
+
+    private Served openRegistry() throws IOException {
+        if (workspace != null) {
+            if (projects != null && !projects.isEmpty()) {
+                throw new IllegalArgumentException("--workspace cannot be combined with --project");
+            }
+            WorkspaceProjectScope workspaceScope = new WorkspaceProjectScope(workspace);
+            WorkspaceLock workspaceLock = WorkspaceLock.tryAcquireShared(workspaceScope.root());
+            if (workspaceLock == null) {
+                throw new IllegalStateException(
+                        "Workspace is being cleared: " + workspaceScope.root());
+            }
+            return new Served(new ProjectRegistry(workspaceScope), workspaceLock);
+        }
+        ProjectRegistry registry = new ProjectRegistry();
+        if (projects != null && !projects.isEmpty()) {
+            for (Path p : projects) registry.register(p);
+        } else {
+            registry.register(null);
+        }
+        return new Served(registry, null);
+    }
+
+    /**
+     * Runs this session through the daemon shared by every Quill of the same root and build,
+     * starting it if needed. False when this process must serve on its own: asked to, no single
+     * root, or no daemon answered in time.
+     */
+    private boolean servedByDaemon() {
+        if (workspace != null && projects != null && !projects.isEmpty()) return false;
+        var reason =
+                org.treblereel.mcp.daemon.DaemonProxy.standaloneReason(
+                        standalone,
+                        System::getenv,
+                        System.getProperty("os.name"),
+                        workspace,
+                        projects);
+        if (reason.isPresent()) return false;
+        try {
+            var key =
+                    org.treblereel.mcp.daemon.DaemonKey.of(
+                            workspace,
+                            projects,
+                            org.treblereel.mcp.daemon.DaemonLauncher.selfIdentity(),
+                            version());
+            if (key.isEmpty()) return false;
+            var hello =
+                    new org.treblereel.mcp.daemon.DaemonHello(
+                            "",
+                            toolProfiles,
+                            debug || debugEnvironmentEnabled(),
+                            diagnosticRoot().toAbsolutePath().normalize().toString(),
+                            telemetry || telemetryEnvironmentEnabled(),
+                            ProcessHandle.current().pid(),
+                            version(),
+                            false);
+            java.time.Duration timeout =
+                    java.time.Duration.ofSeconds(seconds("QUILL_DAEMON_START_SECONDS", 10));
+            List<String> rootOptions =
+                    List.of(
+                            workspace != null ? "--workspace" : "--project",
+                            key.get().root().toString());
+            var outcome =
+                    org.treblereel.mcp.daemon.DaemonProxy.run(
+                            key.get(),
+                            hello,
+                            System.in,
+                            System.out,
+                            timeout,
+                            () ->
+                                    org.treblereel.mcp.daemon.DaemonLauncher.start(
+                                            key.get(), rootOptions));
+            if (outcome == org.treblereel.mcp.daemon.DaemonProxy.Outcome.SERVED) return true;
+            System.err.println(
+                    "[quill] Daemon unavailable (none answered within "
+                            + timeout.toSeconds()
+                            + " s); serving standalone.");
+        } catch (RuntimeException unavailable) {
+            System.err.println(
+                    "[quill] Daemon unavailable ("
+                            + rootMessage(unavailable)
+                            + "); serving standalone.");
+        }
+        return false;
+    }
+
+    /** The one working process of a root: serves every session that connects, exits when unused. */
+    private Integer runDaemon() throws Exception {
+        var key =
+                org.treblereel.mcp.daemon.DaemonKey.of(
+                                workspace,
+                                projects,
+                                org.treblereel.mcp.daemon.DaemonLauncher.selfIdentity(),
+                                version())
+                        .orElseThrow(
+                                () ->
+                                        new IllegalArgumentException(
+                                                "--daemon needs one --workspace or --project root"));
+        Served served = openRegistry();
+        try (WorkspaceLock lock = served.lock()) {
+            var server =
+                    org.treblereel.mcp.daemon.DaemonServer.open(
+                            key,
+                            served.registry(),
+                            version(),
+                            java.time.Duration.ofSeconds(seconds("QUILL_DAEMON_IDLE_SECONDS", 60)));
+            if (server.isEmpty()) {
+                // Another daemon already serves this root and build.
+                served.registry().close();
+                return CommandLine.ExitCode.OK;
+            }
+            Runtime.getRuntime()
+                    .addShutdownHook(new Thread(server.get()::close, "quill-daemon-stop"));
+            try (AutoCloseable runtime = McpStdioServer.sharedRuntime(served.registry())) {
+                server.get().awaitExit();
+            }
+        }
+        return CommandLine.ExitCode.OK;
+    }
+
+    private static long seconds(String name, long fallback) {
+        try {
+            String value = System.getenv(name);
+            long parsed = value == null ? fallback : Long.parseLong(value.trim());
+            return parsed > 0 ? parsed : fallback;
+        } catch (NumberFormatException invalid) {
+            return fallback;
+        }
     }
 
     private Path diagnosticRoot() {

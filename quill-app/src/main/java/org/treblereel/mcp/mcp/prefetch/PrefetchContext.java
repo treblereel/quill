@@ -531,6 +531,7 @@ public final class PrefetchContext {
                     "class",
                     "method",
                     "signature",
+                    "parameter_names",
                     "jvm_name",
                     "source",
                     "location",

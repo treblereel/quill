@@ -39,6 +39,7 @@ public final class MethodImpactQueries {
                 "name",
                 "descriptor",
                 "signature",
+                "parameter_names",
                 "symbol_id",
                 "location",
                 "coverage",

@@ -541,6 +541,8 @@ public final class SymbolUsageQueries {
         root.put("kind", selected.kind().toLowerCase(Locale.ROOT));
         root.put("name", selected.name());
         root.put("signature", selected.signature());
+        if (!selected.parameterNames().isEmpty())
+            root.set("parameter_names", JSON.valueToTree(selected.parameterNames()));
         root.put("descriptor", selected.descriptor());
         SymbolContract.appendMember(
                 root,

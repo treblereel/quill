@@ -256,6 +256,11 @@ class MethodImpactQueriesTest {
             assertEquals("exact indexed method impact", data.path("basis").asText());
             assertEquals(1, data.path("facts").size(), data.toString());
             assertEquals("direct_method_impact", data.path("facts").get(0).path("kind").asText());
+            // Types alone do not say which argument is which (Cryostat CQ-025).
+            assertEquals(
+                    "[\"x\"]",
+                    data.path("facts").get(0).path("parameter_names").toString(),
+                    data.toString());
             Files.writeString(
                     root.resolve("src/main/java/p/Fixture.java"),
                     SOURCE.replace("x.length()", "0"));

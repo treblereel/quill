@@ -79,6 +79,11 @@ Chain: benchmarks/results/chain-claude-20261123.{sh,log}; about $85 for four run
   1,970 vs 2,660 (-26%), cost $0.130 vs $0.187 (-30%), Quill calls 2.2 vs 4.0; strict 3/6 vs 2/6
   (noise). Answers still omit permissionName half the time; not chased further.
 - Quill-arm misses this run: CQ-005 r1, CQ-025 r2/r3, CQ-027 r3.
+- CQ-005 and CQ-027 checked 2026-11-23, no Quill change: CQ-005 is 5/6 with Quill and 0/6
+  without (baseline never names the client proxy or _Bean); the one miss lists real limits (stale
+  build, extension vetoes) in words the LIMIT pattern lacks. CQ-027 is 4/6 with Quill and 5/6
+  without; the packet names readValue in all six Quill sessions, the two misses answered from the
+  packet alone and listed only the calls that can change propagation.
 
 ## Real-use findings from the --debug captures (caseflows, casehub workspace; 2026-11-21)
 

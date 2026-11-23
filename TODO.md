@@ -9,6 +9,27 @@
 - [ ] После завершения интеграции измерить эффективность всего набора на независимых эталонах; платные прогоны ожидают отдельной команды пользователя.
 - [ ] Проверить доставку hook-контекста установленными CLI в сырых модельных запросах; сейчас проверены локальные stdin/stdout, конфигурация и жизненный цикл cache.
 
+## Shared daemon (2026-11-22)
+
+Design and plan: docs/superpowers/specs|plans/2026-11-22-shared-daemon*. `quill --mcp` is a proxy to
+one daemon per root and build (loopback TCP, announcement in `<root>/.quill/daemon-<key>.json`).
+
+Measured on casehub (33 projects, native 6a78b767): four `--workspace` sessions run one daemon;
+each proxy holds 25 MB and 0.0% CPU (before: four servers of 200-300 MB each, 115-160% CPU each).
+
+- [ ] The daemon itself measured 2.7 GB and 262% CPU in its first minute on casehub: it led all 33
+  projects at once after the schema bump to v36, and the preparation loop below was still there.
+  Re-measure its idle cost once that is fixed and the indexes are rebuilt.
+- [ ] Fix the workspace preparation loop found the same day: preparations fail with "Input
+  preparation interrupted" and are rescheduled, some fail with a NullPointerException because
+  `ProjectPreparation.projects` is still null, and each preparation walks the whole workspace
+  (WorkspaceCoordinateCatalog.discover, SubmoduleInventory via JGit). A fresh standalone casehub
+  server sat at 115% CPU after a minute; no project got a v36 index in 1.5 hours.
+- [ ] An index waits for a running build without a limit: a hung `mvn` (caseflows, 1.5 h) keeps
+  the index from ever rebuilding. Decide on a bound.
+- [ ] `--telemetry` is still one per process: daemon sessions share a telemetry session id.
+- [ ] Windows stays standalone until detaching the daemon and the file modes are tested there.
+
 ## Real-use findings from the --debug captures (caseflows, casehub workspace; 2026-11-21)
 
 Source: `caseflows/.quill/debug` (project server, 27 sessions) and `casehub/.quill/debug`

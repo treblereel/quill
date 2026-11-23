@@ -895,6 +895,24 @@ configuration. See the official [Claude Code MCP documentation](https://code.cla
 and [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 for client-specific scopes and configuration options.
 
+### One Quill process per project or workspace
+
+Every client session starts `quill --mcp`, but sessions on the same root share one working
+process. The first session starts a daemon for the root; each session's own `quill --mcp` is then
+a thin proxy that copies its stdio to the daemon over a loopback TCP connection. The daemon keeps
+the index, the watchers and the caches once, however many sessions are open, and exits about a
+minute after the last one closes.
+
+- The daemon announces its port and an access token in `<root>/.quill/daemon-<key>.json`
+  (owner-only) and logs to `<root>/.quill/daemon-<key>.log`. It listens on `127.0.0.1` only and
+  closes any connection that does not present the token.
+- A rebuilt or upgraded Quill gets its own daemon; the old one exits when its sessions end.
+- If the daemon cannot be reached or goes away, the session's process serves it alone, as before.
+- `--standalone` or `QUILL_DAEMON=0` keeps a server to itself. Quill also runs standalone on
+  Windows, with several `--project` roots, and when `.quill/` cannot be written.
+- `QUILL_DAEMON_IDLE_SECONDS` (default 60) and `QUILL_DAEMON_START_SECONDS` (default 10) tune
+  how long an unused daemon stays and how long a session waits for one to start.
+
 ## Immutable Index Generations
 
 Quill keeps up to five immutable database generations and selects the active one via

@@ -41,15 +41,80 @@ public final class SessionCapture {
     public static void configure(boolean enabled, Path root) {
         synchronized (LOCK) {
             if (sink != null) sink.close();
-            sink = null;
-            if (!enabled) return;
-            Path directory = root.toAbsolutePath().normalize().resolve(".quill/debug/sessions");
-            String base = STAMP.format(Instant.now()) + "-" + ProcessHandle.current().pid();
-            try {
-                sink = Sink.open(directory, base);
-            } catch (IOException | RuntimeException error) {
-                warn(directory.resolve(base + ".jsonl"), error);
-            }
+            sink = enabled ? open(root) : null;
+        }
+    }
+
+    private static Sink open(Path root) {
+        Path directory = root.toAbsolutePath().normalize().resolve(".quill/debug/sessions");
+        String base = STAMP.format(Instant.now()) + "-" + ProcessHandle.current().pid();
+        try {
+            return Sink.open(directory, base);
+        } catch (IOException | RuntimeException error) {
+            warn(directory.resolve(base + ".jsonl"), error);
+            return null;
+        }
+    }
+
+    /**
+     * The capture of one MCP session. A stdio server has one per process (the static methods); the
+     * shared daemon has one per connection, each with its own file.
+     */
+    public static class Session implements AutoCloseable {
+        private final Sink sink;
+
+        private Session(Sink sink) {
+            this.sink = sink;
+        }
+
+        /** Capturing under {@code root} when {@code enabled}; otherwise every call is a no-op. */
+        public static Session open(boolean enabled, Path root) {
+            return new Session(enabled && root != null ? SessionCapture.open(root) : null);
+        }
+
+        /** This process's own capture, as configured by {@link SessionCapture#configure}. */
+        public static Session process() {
+            return new Session(null) {
+                @Override
+                Sink sink() {
+                    return current();
+                }
+            };
+        }
+
+        Sink sink() {
+            return sink == null || sink.dead ? null : sink;
+        }
+
+        public Path file() {
+            Sink current = sink();
+            return current == null ? null : current.file;
+        }
+
+        public void started(Map<String, ?> details) {
+            SessionCapture.started(sink(), details);
+        }
+
+        public void ended(String reason) {
+            SessionCapture.ended(sink(), reason);
+        }
+
+        public void incoming(McpSchema.JSONRPCMessage message) {
+            SessionCapture.incoming(sink(), message);
+        }
+
+        public void outgoing(McpSchema.JSONRPCMessage message) {
+            SessionCapture.outgoing(sink(), message);
+        }
+
+        public void cancelled(Object rpcId) {
+            SessionCapture.cancelled(sink(), rpcId);
+        }
+
+        /** Closes this session's own file; the process capture is left to its owner. */
+        @Override
+        public void close() {
+            if (sink != null) sink.close();
         }
     }
 
@@ -71,7 +136,10 @@ public final class SessionCapture {
      * it explains a session that holds no request at all.
      */
     public static void started(Map<String, ?> details) {
-        Sink current = current();
+        started(current(), details);
+    }
+
+    private static void started(Sink current, Map<String, ?> details) {
         if (current == null) return;
         guard(
                 current,
@@ -98,7 +166,10 @@ public final class SessionCapture {
      * was still answering.
      */
     public static void ended(String reason) {
-        Sink current = current();
+        ended(current(), reason);
+    }
+
+    private static void ended(Sink current, String reason) {
         if (current == null || !current.end()) return;
         guard(
                 current,
@@ -125,7 +196,10 @@ public final class SessionCapture {
     }
 
     public static void incoming(McpSchema.JSONRPCMessage message) {
-        Sink current = current();
+        incoming(current(), message);
+    }
+
+    private static void incoming(Sink current, McpSchema.JSONRPCMessage message) {
         if (current == null) return;
         guard(current, () -> recordIncoming(current, message));
     }
@@ -156,7 +230,10 @@ public final class SessionCapture {
     }
 
     public static void outgoing(McpSchema.JSONRPCMessage message) {
-        Sink current = current();
+        outgoing(current(), message);
+    }
+
+    private static void outgoing(Sink current, McpSchema.JSONRPCMessage message) {
         if (current == null) return;
         guard(current, () -> recordOutgoing(current, message));
     }
@@ -195,7 +272,10 @@ public final class SessionCapture {
 
     /** Records that the client cancelled a request; the SDK sends no response for it. */
     public static void cancelled(Object rpcId) {
-        Sink current = current();
+        cancelled(current(), rpcId);
+    }
+
+    private static void cancelled(Sink current, Object rpcId) {
         if (current == null || rpcId == null) return;
         guard(current, () -> recordCancelled(current, rpcId));
     }
@@ -273,6 +353,7 @@ public final class SessionCapture {
         synchronized (LOCK) {
             if (sink == failed) sink = null;
         }
+        failed.dead = true;
         failed.close();
     }
 
@@ -335,6 +416,9 @@ public final class SessionCapture {
                 new java.util.concurrent.atomic.AtomicBoolean();
         private long seq;
         private boolean closed;
+
+        /** Set when a write failed: its session stops capturing. */
+        private volatile boolean dead;
 
         /** True for the first caller only: a session ends once. */
         boolean end() {

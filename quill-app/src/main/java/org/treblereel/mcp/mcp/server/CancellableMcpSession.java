@@ -14,24 +14,30 @@ final class CancellableMcpSession extends McpServerSession {
     private final McpServerSession delegate;
     private final Map<Object, Sinks.Empty<Void>> active = new ConcurrentHashMap<>();
 
+    private final SessionCapture.Session capture;
+
     CancellableMcpSession(
-            McpServerSession delegate, McpServerTransport transport, Duration timeout) {
+            McpServerSession delegate,
+            McpServerTransport transport,
+            Duration timeout,
+            SessionCapture.Session capture) {
         super(delegate.getId(), timeout, transport, null, Map.of(), Map.of());
         this.delegate = delegate;
+        this.capture = capture;
     }
 
     @Override
     public Mono<Void> handle(McpSchema.JSONRPCMessage message) {
         return Mono.defer(
                 () -> {
-                    SessionCapture.incoming(message);
+                    capture.incoming(message);
                     if (message instanceof McpSchema.JSONRPCNotification notification
                             && "notifications/cancelled".equals(notification.method())) {
                         if (notification.params() instanceof Map<?, ?> params
                                 && params.get("requestId") != null) {
                             var pending = active.get(params.get("requestId"));
                             if (pending != null) {
-                                SessionCapture.cancelled(params.get("requestId"));
+                                capture.cancelled(params.get("requestId"));
                                 pending.tryEmitEmpty();
                             }
                         }

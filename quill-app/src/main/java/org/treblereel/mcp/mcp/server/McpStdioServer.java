@@ -47,7 +47,46 @@ public final class McpStdioServer {
                 output,
                 positiveEnvironmentDuration("QUILL_MCP_REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT),
                 profile,
-                registry);
+                registry,
+                org.treblereel.mcp.diagnostics.SessionCapture.Session.process(),
+                true);
+    }
+
+    /**
+     * Runs one MCP session over a registry it does not own, until {@code input} ends: the shared
+     * daemon's connections. The registry, its warm-ups and the shared workers outlive the session;
+     * its traffic goes to a capture file of its own.
+     */
+    public static void serve(
+            ProjectRegistry registry,
+            InputStream input,
+            OutputStream output,
+            McpToolProfile profile,
+            org.treblereel.mcp.diagnostics.SessionDiagnostics diagnostics) {
+        try (var capture =
+                org.treblereel.mcp.diagnostics.SessionCapture.Session.open(
+                        diagnostics.debug(), diagnostics.debugRoot())) {
+            capture.started(diagnostics.details());
+            String reason = "stdin_eof";
+            try {
+                startServer(
+                        new QuillTools(registry),
+                        QuillTools.class,
+                        input,
+                        output,
+                        positiveEnvironmentDuration(
+                                "QUILL_MCP_REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT),
+                        profile,
+                        registry,
+                        capture,
+                        false);
+            } catch (RuntimeException failure) {
+                reason = "failed: " + failure.getClass().getSimpleName();
+                throw failure;
+            } finally {
+                capture.ended(reason);
+            }
+        }
     }
 
     static void start(
@@ -56,7 +95,16 @@ public final class McpStdioServer {
             InputStream input,
             OutputStream output,
             Duration requestTimeout) {
-        startServer(tools, toolType, input, output, requestTimeout, McpToolProfile.full(), null);
+        startServer(
+                tools,
+                toolType,
+                input,
+                output,
+                requestTimeout,
+                McpToolProfile.full(),
+                null,
+                org.treblereel.mcp.diagnostics.SessionCapture.Session.process(),
+                true);
     }
 
     private static void startServer(
@@ -66,7 +114,9 @@ public final class McpStdioServer {
             OutputStream output,
             Duration requestTimeout,
             McpToolProfile profile,
-            ProjectRegistry registry) {
+            ProjectRegistry registry,
+            org.treblereel.mcp.diagnostics.SessionCapture.Session capture,
+            boolean owner) {
         CountDownLatch eof = new CountDownLatch(1);
         InputStream serverInput = new EofAwareInputStream(input, eof);
         var mapper = new JacksonMcpJsonMapper(new ObjectMapper());
@@ -102,10 +152,7 @@ public final class McpStdioServer {
                                                     // the SDK's single-producer sink.
                                                     return reactor.core.publisher.Mono.defer(
                                                                     () -> {
-                                                                        org.treblereel.mcp
-                                                                                .diagnostics
-                                                                                .SessionCapture
-                                                                                .outgoing(message);
+                                                                        capture.outgoing(message);
                                                                         return delegate.sendMessage(
                                                                                 message);
                                                                     })
@@ -132,7 +179,10 @@ public final class McpStdioServer {
                                                 }
                                             };
                                     return new CancellableMcpSession(
-                                            factory.create(serialized), serialized, requestTimeout);
+                                            factory.create(serialized),
+                                            serialized,
+                                            requestTimeout,
+                                            capture);
                                 });
                     }
                 };
@@ -157,8 +207,8 @@ public final class McpStdioServer {
                         .validateToolInputs(false)
                         .build();
         router.observeModern(
-                line -> captureModern(mapper, line, true),
-                line -> captureModern(mapper, line, false));
+                line -> captureModern(capture, mapper, line, true),
+                line -> captureModern(capture, mapper, line, false));
         var modern =
                 ModernMcpServer.start(
                         specifications, mapper, QuillTopCommand.version(), instructions, router);
@@ -166,7 +216,7 @@ public final class McpStdioServer {
         var startupLock = new Object();
         var stopped = new java.util.concurrent.atomic.AtomicBoolean();
         var stopWarmups = new java.util.ArrayList<Runnable>();
-        if (registry != null)
+        if (owner && registry != null)
             registry.prewarmAsync()
                     .thenRun(
                             () -> {
@@ -192,32 +242,39 @@ public final class McpStdioServer {
                 modern.close(SHUTDOWN_TIMEOUT);
                 server.closeGracefully().block(SHUTDOWN_TIMEOUT);
             } finally {
-                if (registry != null) registry.close();
                 responseScheduler.dispose();
-                KotlinSemanticQueries.closeWarmup();
-                JavaSemanticQueries.close();
-                org.treblereel.mcp.kotlin.KotlinWorkerClient.shared().close();
+                // A session of the shared daemon leaves the registry and the workers to it.
+                if (owner) {
+                    if (registry != null) registry.close();
+                    KotlinSemanticQueries.closeWarmup();
+                    JavaSemanticQueries.close();
+                    org.treblereel.mcp.kotlin.KotlinWorkerClient.shared().close();
+                }
             }
         }
     }
 
     /** Records a modern-era line the way the legacy session records its own messages. */
-    private static void captureModern(JacksonMcpJsonMapper mapper, String line, boolean incoming) {
-        if (org.treblereel.mcp.diagnostics.SessionCapture.file() == null) return;
+    private static void captureModern(
+            org.treblereel.mcp.diagnostics.SessionCapture.Session capture,
+            JacksonMcpJsonMapper mapper,
+            String line,
+            boolean incoming) {
+        if (capture.file() == null) return;
         try {
             var message =
                     io.modelcontextprotocol.spec.McpSchema.deserializeJsonRpcMessage(mapper, line);
             if (!incoming) {
-                org.treblereel.mcp.diagnostics.SessionCapture.outgoing(message);
+                capture.outgoing(message);
                 return;
             }
-            org.treblereel.mcp.diagnostics.SessionCapture.incoming(message);
+            capture.incoming(message);
             if (message
                             instanceof
                             io.modelcontextprotocol.spec.McpSchema.JSONRPCNotification notification
                     && "notifications/cancelled".equals(notification.method())
                     && notification.params() instanceof java.util.Map<?, ?> params)
-                org.treblereel.mcp.diagnostics.SessionCapture.cancelled(params.get("requestId"));
+                capture.cancelled(params.get("requestId"));
         } catch (java.io.IOException | RuntimeException unreadable) {
             org.treblereel.mcp.diagnostics.QuillLog.swallowed(unreadable);
         }

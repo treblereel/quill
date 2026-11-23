@@ -19,8 +19,9 @@ A lost master is replaced by a remaining session.
 
 Measured on casehub (33 projects, native 6a78b767): four `--workspace` sessions run one daemon;
 each proxy holds 25 MB and 0.0% CPU (before: four servers of 200-300 MB each, 115-160% CPU each).
-Re-measured with native 37edecf1 once the v36 indexes existed: the daemon idles at 55 MB and 2.4%
-CPU, so four sessions cost about 160 MB and 2.4% CPU in all.
+Measured again with the in-process master (native bf8d756f, v36 indexes ready): four sessions are
+four processes, the master at 52 MB and 3.4% CPU, each client at 25 MB and 0.0%; the master kept
+serving after its own session left and all exited once the last session closed.
 
 - [x] The daemon measured 2.7 GB and 262% CPU in its first minute on casehub. Cause found
   2026-11-22: not a loop. After the schema bump to v36 the one leader re-indexed all 33 projects;
@@ -38,6 +39,10 @@ CPU, so four sessions cost about 160 MB and 2.4% CPU in all.
   (2.7 GB peak on casehub). Consider bounding concurrency or rebuilding on first use.
 - [ ] An index waits for a running build without a limit: a hung `mvn` (caseflows, 1.5 h) keeps
   the index from ever rebuilding. Decide on a bound.
+- [ ] McpStdioIT.nativeMcpReadsSurviveRepeatedConcurrentIndexPublications failed once in three
+  full-class runs on 2026-11-23 (WORKTREE_CHANGED, "compiled outputs or ignored sources may have
+  changed") and passed twice alone and twice in the class. Not root-caused; check whether a
+  master of the previous test, still within its idle period, touches `.quill` during the next.
 - [ ] `--telemetry` is still one per process: daemon sessions share a telemetry session id.
 - [ ] Windows stays standalone until detaching the daemon and the file modes are tested there.
 

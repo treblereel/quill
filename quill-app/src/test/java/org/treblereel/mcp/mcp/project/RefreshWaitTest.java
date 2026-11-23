@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -42,8 +43,11 @@ class RefreshWaitTest {
     @Test
     void aRunningBuildIsNamedWithItsAgeAndALongerRetry() throws Exception {
         Path markers = Files.createDirectories(root.resolve(RunningBuilds.DIRECTORY));
-        // After this JVM started: a marker older than its process reads as a reused pid.
-        Instant started = Instant.now().minusSeconds(1);
+        // Not before this JVM started (a marker older than its process reads as a reused pid), yet
+        // a second old: a fork that started under a second ago has to wait for it.
+        Instant started = ProcessHandle.current().info().startInstant().orElseThrow();
+        long young = Duration.between(started, Instant.now()).toMillis();
+        if (young < 1_000) Thread.sleep(1_000 - young);
         Files.writeString(
                 markers.resolve("build-1.properties"),
                 "pid=" + ProcessHandle.current().pid() + "\nstarted=" + started + "\n");

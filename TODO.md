@@ -286,6 +286,10 @@ Rubric: CQ-038 accepts "Explicit in-memory override" and "Application fixture"; 
 - [ ] CQ-027 Codex 1/3: answers say "JSON deserialization" and drop `readValue`.
 - [ ] CQ-042 Claude r2: a 656-char answer names only the `Producers.BASE64_URL` constant, not the
   five injection sites.
+- [ ] Measure parameter_names (commit 4acef3c4) in the next paired run: get_symbol_details and
+  get_context now name method parameters, +5.2% on Cryostat's 30 largest classes (~108 tokens per
+  call). Motivated by CQ-025 2026-11-22, where two Claude repeats never saw `permissionName`.
+  Keep it only if accuracy rises on cases like CQ-025 without a broad token cost.
 - [ ] Single misses: CQ-001 Claude (quinoa), CQ-025 Claude, CQ-035 Codex (StartupEvent), CQ-038
   Claude (fixture source unnamed), CQ-044 Codex (Producers), CQ-047 Codex (enabled key).
 

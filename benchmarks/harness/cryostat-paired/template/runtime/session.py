@@ -11,6 +11,7 @@ from isolation import profile,probe
 ROOT=Path.home()/'.cache/quill-bench/cryostat-v8/project'
 RUNTIME=Path.home()/'.cache/quill-bench/cryostat-v8/runtime'
 INDEX=Path.home()/'.cache/quill-bench/cryostat-v8/ready-index'
+JVM_ATTACH=r'(allow network-outbound (remote unix-socket (regex #"^/private/var/folders/[^/]+/[^/]+/T/\.java_pid[0-9]+$")))'+'\n'
 CONFIG=['.claude/settings.local.json','.claude/quill-permissions.json','AGENTS.md','CLAUDE.md','.mcp.json','.codex/config.toml','.codex/hooks.json','.claude/settings.json','.mvn/extensions.xml']
 def load(p):return json.loads(Path(p).read_text())
 def write(p,v):Path(p).parent.mkdir(parents=True,exist_ok=True);Path(p).write_text(json.dumps(v,ensure_ascii=False,indent=2)+'\n')
@@ -171,7 +172,8 @@ def isolated(entry,d,p,preflight=False):
   # Prevent writes to the actual checkout or user data, while allowing this disposable copy.
   paths=' '.join('(subpath '+json.dumps(str(f.resolve()))+')' for f in [ROOT,d,home,claude_home,scratch])
   text+='\n(deny file-write* (require-all (subpath "/Users") (require-not (require-any '+paths+'))))\n'
-  if entry['client']=='claude':text+='\n(deny network-outbound)\n(allow network-outbound (remote ip "localhost:*"))\n'
+  # Mockito's inline mock maker self-attaches to its JVM through the attach socket in the user temp dir.
+  if entry['client']=='claude':text+='\n(deny network-outbound)\n(allow network-outbound (remote ip "localhost:*"))\n'+JVM_ATTACH
   sb.write_text(text)
   blocked=[OUT/'protocol.json',next(q for q in OUT.parents if (q/'cdi-quarkus-50').is_dir())/'cdi-quarkus-50/cryostat/oracles.json',Path('/Users/treblereel/workspace/redhat/cryostat/pom.xml')]
   for f in blocked:assert f.exists(),f

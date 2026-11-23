@@ -103,6 +103,9 @@ def worktree(index, tree=None):
     return subprocess.check_output(['git', 'diff', '--cached', '--binary', tree], cwd=ROOT, env=env)
 
 
+JVM_ATTACH = r'(allow network-outbound (remote unix-socket (regex #"^/private/var/folders/[^/]+/[^/]+/T/\.java_pid[0-9]+$")))' + '\n'
+
+
 def sandbox_text(entry, allowed, writable):
     paths = [*allowed, F / 'build-settings']
     if entry['arm'] == 'with_quill':
@@ -124,6 +127,9 @@ def sandbox_text(entry, allowed, writable):
              + ' '.join(f'(subpath {json.dumps(str(x.resolve()))})' for x in writable) + '))))\n')
     if entry['client'] == 'claude':
         text += '\n(deny network-outbound)\n(allow network-outbound (remote ip "localhost:*"))\n'
+        # Mockito's inline mock maker self-attaches to its JVM through the attach socket in the
+        # user temp dir; denying it failed every Mockito test (AQ-049, both arms, 2026-11-22).
+        text += JVM_ATTACH
     return text
 
 

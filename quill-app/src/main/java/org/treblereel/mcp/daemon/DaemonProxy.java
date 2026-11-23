@@ -248,7 +248,6 @@ public final class DaemonProxy {
             Thread upstream = new Thread(this::upstream, "quill-proxy-upstream");
             upstream.setDaemon(true);
             upstream.start();
-            int reconnects = 0;
             while (true) {
                 downstream(fromServer);
                 close(socket);
@@ -257,7 +256,9 @@ public final class DaemonProxy {
                     if (clientClosed) break;
                     failPending();
                 }
-                Socket next = reconnects++ == 0 ? reach(key, hello, startTimeout, starter) : null;
+                // Whoever serves may be lost again; each time the session looks for, or becomes,
+                // the next.
+                Socket next = standaloneOnly ? null : reach(key, hello, startTimeout, starter);
                 try {
                     if (next != null) {
                         fromServer = new BufferedInputStream(next.getInputStream());
@@ -269,7 +270,6 @@ public final class DaemonProxy {
                     if (last == null) break;
                     fromServer = last.fromServer();
                     switchTo(last.toServer());
-                    reconnects = Integer.MAX_VALUE / 2; // a lost standalone server ends the session
                     standaloneOnly = true;
                 } catch (IOException | RuntimeException failed) {
                     break;

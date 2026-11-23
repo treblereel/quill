@@ -53,9 +53,6 @@ public class QuillTopCommand implements Callable<Integer> {
     @Option(names = "--mcp", description = "Start an MCP server (stdio transport)")
     boolean mcp;
 
-    @Option(names = "--daemon", hidden = true)
-    boolean daemon;
-
     @Option(
             names = "--standalone",
             description =
@@ -145,7 +142,6 @@ public class QuillTopCommand implements Callable<Integer> {
                     .start()
                     .waitFor();
         }
-        if (daemon) return runDaemon();
         if (mcp && servedByDaemon()) return CommandLine.ExitCode.OK;
         if (mcp) {
             serveStandalone(System.in, System.out);
@@ -237,7 +233,7 @@ public class QuillTopCommand implements Callable<Integer> {
                     org.treblereel.mcp.daemon.DaemonKey.of(
                             workspace,
                             projects,
-                            org.treblereel.mcp.daemon.DaemonLauncher.selfIdentity(),
+                            org.treblereel.mcp.daemon.DaemonKey.selfIdentity(),
                             version());
             if (key.isEmpty()) return false;
             var hello =
@@ -252,10 +248,6 @@ public class QuillTopCommand implements Callable<Integer> {
                             false);
             java.time.Duration timeout =
                     java.time.Duration.ofSeconds(seconds("QUILL_DAEMON_START_SECONDS", 10));
-            List<String> rootOptions =
-                    List.of(
-                            workspace != null ? "--workspace" : "--project",
-                            key.get().root().toString());
             var outcome =
                     org.treblereel.mcp.daemon.DaemonProxy.run(
                             key.get(),
@@ -263,11 +255,12 @@ public class QuillTopCommand implements Callable<Integer> {
                             System.in,
                             System.out,
                             timeout,
-                            () ->
-                                    org.treblereel.mcp.daemon.DaemonLauncher.start(
-                                            key.get(), rootOptions),
+                            () -> becomeMaster(key.get()),
                             this::standaloneSession);
-            if (outcome == org.treblereel.mcp.daemon.DaemonProxy.Outcome.SERVED) return true;
+            if (outcome == org.treblereel.mcp.daemon.DaemonProxy.Outcome.SERVED) {
+                retireMaster();
+                return true;
+            }
             System.err.println(
                     "[quill] Daemon unavailable (none answered within "
                             + timeout.toSeconds()
@@ -320,40 +313,53 @@ public class QuillTopCommand implements Callable<Integer> {
         }
     }
 
-    /** The one working process of a root: serves every session that connects, exits when unused. */
-    private Integer runDaemon() throws Exception {
-        var key =
-                org.treblereel.mcp.daemon.DaemonKey.of(
-                                workspace,
-                                projects,
-                                org.treblereel.mcp.daemon.DaemonLauncher.selfIdentity(),
-                                version())
-                        .orElseThrow(
-                                () ->
-                                        new IllegalArgumentException(
-                                                "--daemon needs one --workspace or --project root"));
-        // Before anything else: a signal to the starter's process group must not reach the daemon.
-        org.treblereel.mcp.daemon.DaemonLauncher.leaveStarterSession();
+    private org.treblereel.mcp.daemon.DaemonServer master;
+    private AutoCloseable masterRuntime;
+    private WorkspaceLock masterLock;
+
+    /**
+     * No Quill serves this root yet, or the one that did is gone: this process becomes the master.
+     * It opens the registry, listens on a loopback port and announces it in the root's .quill, so
+     * every other Quill of the same root and build connects here. If another process announced
+     * itself first, this one stays a client of it.
+     */
+    private synchronized void becomeMaster(org.treblereel.mcp.daemon.DaemonKey key)
+            throws IOException {
+        if (master != null) return;
+        if (debug) org.treblereel.mcp.diagnostics.QuillLog.enableDebug();
         Served served = openRegistry();
-        try (WorkspaceLock lock = served.lock()) {
-            var server =
-                    org.treblereel.mcp.daemon.DaemonServer.open(
-                            key,
-                            served.registry(),
-                            version(),
-                            java.time.Duration.ofSeconds(seconds("QUILL_DAEMON_IDLE_SECONDS", 60)));
-            if (server.isEmpty()) {
-                // Another daemon already serves this root and build.
-                served.registry().close();
-                return CommandLine.ExitCode.OK;
-            }
-            Runtime.getRuntime()
-                    .addShutdownHook(new Thread(server.get()::close, "quill-daemon-stop"));
-            try (AutoCloseable runtime = McpStdioServer.sharedRuntime(served.registry())) {
-                server.get().awaitExit();
-            }
+        var server =
+                org.treblereel.mcp.daemon.DaemonServer.open(
+                        key,
+                        served.registry(),
+                        version(),
+                        java.time.Duration.ofSeconds(seconds("QUILL_DAEMON_IDLE_SECONDS", 2)));
+        if (server.isEmpty()) {
+            served.registry().close();
+            if (served.lock() != null) served.lock().close();
+            return;
         }
-        return CommandLine.ExitCode.OK;
+        master = server.get();
+        masterLock = served.lock();
+        masterRuntime = McpStdioServer.sharedRuntime(served.registry());
+        Runtime.getRuntime().addShutdownHook(new Thread(master::close, "quill-master-stop"));
+    }
+
+    /**
+     * This process's own session ended. As master it keeps serving the sessions still connected and
+     * leaves once none has been for the idle period.
+     */
+    private synchronized void retireMaster() {
+        if (master == null) return;
+        try {
+            master.awaitExit();
+            masterRuntime.close();
+            if (masterLock != null) masterLock.close();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Exception failed) {
+            org.treblereel.mcp.diagnostics.QuillLog.swallowed(failed);
+        }
     }
 
     private static long seconds(String name, long fallback) {

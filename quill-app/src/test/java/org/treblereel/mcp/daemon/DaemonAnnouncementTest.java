@@ -40,7 +40,6 @@ class DaemonAnnouncementTest {
         assertEquals(
                 a.toRealPath().resolve(".quill/daemon-" + key.key16() + ".json"),
                 key.announcement());
-        assertEquals(a.toRealPath().resolve(".quill/daemon-" + key.key16() + ".log"), key.log());
 
         assertNotEquals(
                 key.key16(), DaemonKey.of(root("b"), null, binary, "1.0").orElseThrow().key16());

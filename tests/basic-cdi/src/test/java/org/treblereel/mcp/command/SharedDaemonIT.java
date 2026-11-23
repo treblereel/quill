@@ -33,7 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Real quill processes: sessions on one project share a single daemon and stay thin themselves.
+ * Real quill processes: the first session on a project is the master, the others its thin clients.
  * Runs the built -all.jar, or the native binary named by -Dquill.binary.
  */
 @Tag("e2e")
@@ -202,14 +202,6 @@ class SharedDaemonIT {
         assertTrue(condition.getAsBoolean(), what);
     }
 
-    private static String ps(String field, long pid) throws Exception {
-        Process ps = new ProcessBuilder("ps", "-o", field, "-p", String.valueOf(pid)).start();
-        String value =
-                new String(ps.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
-        ps.waitFor();
-        return value;
-    }
-
     private static String openFiles(long pid) throws Exception {
         Process lsof =
                 new ProcessBuilder("lsof", "-p", String.valueOf(pid))
@@ -221,63 +213,75 @@ class SharedDaemonIT {
     }
 
     @Test
-    void twoSessionsOneDaemon() throws Exception {
+    void theFirstSessionIsTheMasterAndTheSecondIsThin() throws Exception {
         Session a = session();
-        Session b = session();
         a.initialize();
-        b.initialize();
         a.call(2);
+        Session b = session();
+        b.initialize();
         b.call(2);
-        List<JsonNode> daemons = announcements();
-        assertEquals(1, daemons.size(), "one daemon for both sessions: " + daemons);
-        long daemon = daemons.getFirst().path("pid").asLong();
-        assertTrue(alive(daemon));
-        assertNotEquals(a.process.pid(), daemon);
-        assertNotEquals(b.process.pid(), daemon);
-        // The daemon left its starter's session: a signal to that group does not reach it.
-        assertEquals(String.valueOf(daemon), ps("pgid=", daemon), "the daemon leads its own group");
-        assertNotEquals(ps("pgid=", a.process.pid()), ps("pgid=", daemon));
-        for (Session session : List.of(a, b)) {
-            String files = openFiles(session.process.pid());
-            assertFalse(files.contains("leader-v"), "a proxy holds no leader lock:\n" + files);
-            assertFalse(files.contains(".db"), "a proxy opens no index:\n" + files);
-        }
-        a.close();
+        List<JsonNode> masters = announcements();
+        assertEquals(1, masters.size(), "one master for both sessions: " + masters);
+        assertEquals(
+                a.process.pid(),
+                masters.getFirst().path("pid").asLong(),
+                "the first session's own process is the master");
+        String files = openFiles(b.process.pid());
+        assertFalse(files.contains("leader-v"), "a client holds no leader lock:\n" + files);
+        assertFalse(files.contains(".db"), "a client opens no index:\n" + files);
         b.close();
+        a.close();
+        assertTrue(announcements().isEmpty(), "the master withdrew its announcement");
     }
 
     @Test
-    void closingOneSessionMidRequestLeavesTheOther() throws Exception {
+    void theMasterOutlivesItsOwnSessionWhileOthersAreConnected() throws Exception {
         Session a = session();
-        Session b = session();
         a.initialize();
+        Session b = session();
         b.initialize();
         b.send(b.searchTools(7));
         a.send(a.searchTools(7));
-        a.in.close(); // gone while its request is in flight
+        a.in.close(); // the master's own client leaves, mid-request
         assertTrue(b.read(7).has("result"), "the other session's pending request completes");
-        assertTrue(a.process.waitFor(30, TimeUnit.SECONDS));
         b.call(8);
+        assertTrue(a.process.isAlive(), "the master keeps serving the session still connected");
+        b.close();
+        assertTrue(
+                a.process.waitFor(30, TimeUnit.SECONDS), "and leaves once no session is connected");
+        assertTrue(announcements().isEmpty());
+    }
+
+    @Test
+    void whenTheMasterIsKilledAnotherSessionTakesOver() throws Exception {
+        Session a = session();
+        a.initialize();
+        a.call(2);
+        Session b = session();
+        b.initialize();
+        b.call(2);
+        a.process.destroyForcibly().waitFor();
+
+        b.call(3); // no re-initialize: the client never notices
+        eventually(
+                "the surviving session announces itself as the master",
+                30,
+                () ->
+                        announcements().stream()
+                                .anyMatch(m -> m.path("pid").asLong() == b.process.pid()));
+        Session c = session();
+        c.initialize();
+        c.call(2);
+        assertEquals(1, announcements().size(), announcements().toString());
+        c.close();
         b.close();
     }
 
     @Test
-    void daemonExitsWhenUnused() throws Exception {
-        Session a = session();
-        a.initialize();
-        a.call(2);
-        long daemon = announcements().getFirst().path("pid").asLong();
-        a.close();
-        eventually("the idle daemon exits", 30, () -> !alive(daemon));
-        assertTrue(announcements().isEmpty(), "and withdraws its announcement");
-    }
-
-    @Test
-    void removedQuillDirectoryGetsANewDaemonAndTheOldOneLeavesQuietly() throws Exception {
-        Session first = new Session(quill, Map.of("QUILL_DAEMON_IDLE_SECONDS", "8"));
+    void aRecreatedQuillDirectoryGetsANewMaster() throws Exception {
+        Session first = session();
         first.initialize();
         first.call(2);
-        long old = announcements().getFirst().path("pid").asLong();
         first.close();
         try (var walk = Files.walk(project.resolve(".quill"))) {
             walk.sorted(Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
@@ -285,20 +289,12 @@ class SharedDaemonIT {
         assertFalse(Files.exists(project.resolve(".quill")));
         Files.createDirectories(project.resolve(".quill")); // as quill init would
 
-        Session second = new Session(quill, Map.of("QUILL_DAEMON_IDLE_SECONDS", "60"));
+        Session second = session();
         second.initialize();
         second.call(2);
         List<JsonNode> now = announcements();
         assertEquals(1, now.size(), now.toString());
-        long fresh = now.getFirst().path("pid").asLong();
-        assertNotEquals(old, fresh, "a new daemon serves the recreated .quill");
-
-        eventually("the old daemon exits on idle", 40, () -> !alive(old));
-        assertEquals(
-                fresh,
-                announcements().getFirst().path("pid").asLong(),
-                "the old one left the new announcement alone");
-        second.call(3);
+        assertEquals(second.process.pid(), now.getFirst().path("pid").asLong());
         second.close();
     }
 
@@ -311,15 +307,15 @@ class SharedDaemonIT {
                         temp.resolve("quill-copy.jar"),
                         StandardCopyOption.COPY_ATTRIBUTES);
         List<String> launcher = List.of("java", "-jar", copy.toString());
-        Session before = new Session(launcher, Map.of("QUILL_DAEMON_IDLE_SECONDS", "60"));
+        Session before = new Session(launcher, Map.of());
         before.initialize();
         before.call(2);
         Files.setLastModifiedTime(copy, FileTime.from(Instant.now().plusSeconds(120)));
-        Session after = new Session(launcher, Map.of("QUILL_DAEMON_IDLE_SECONDS", "60"));
+        Session after = new Session(launcher, Map.of());
         after.initialize();
         after.call(2);
         List<JsonNode> daemons = announcements();
-        assertEquals(2, daemons.size(), "each build has its own daemon: " + daemons);
+        assertEquals(2, daemons.size(), "each build has its own master: " + daemons);
         assertNotEquals(daemons.get(0).path("pid").asLong(), daemons.get(1).path("pid").asLong());
         before.call(3);
         after.call(3);

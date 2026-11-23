@@ -212,6 +212,42 @@ class DaemonProxyRecoveryTest {
         client.finish();
     }
 
+    /** Sessions come and go: whoever serves may be lost more than once in a long session. */
+    @Test
+    void everyLossIsFollowedByANewServer() throws Exception {
+        var doomed = new DoomedDaemon();
+        var starts = new AtomicInteger();
+        var standalones = new AtomicInteger();
+        var client =
+                new Client(
+                        () -> {
+                            starts.incrementAndGet();
+                            DaemonServer.open(key, registry, "test", Duration.ofSeconds(30))
+                                    .ifPresent(daemons::add);
+                        },
+                        () -> {
+                            standalones.incrementAndGet();
+                            return null;
+                        });
+        client.send(INITIALIZE);
+        client.read();
+        client.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+        eventually(() -> doomed.received.size() == 2);
+        doomed.lose();
+        client.send("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\",\"params\":{}}");
+        assertFalse(names(client.read()).isEmpty());
+        assertEquals(1, starts.get());
+
+        daemons.getFirst().close(); // the second server goes away too
+        client.send("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{}}");
+        JsonNode listed = client.read();
+        assertEquals(7, listed.path("id").asInt(), listed.toString());
+        assertFalse(names(listed).isEmpty(), listed.toString());
+        assertEquals(2, starts.get(), "A third server was started");
+        assertEquals(0, standalones.get(), "The last resort was not needed");
+        client.finish();
+    }
+
     @Test
     void whenNoDaemonComesBackTheSessionFinishesStandalone() throws Exception {
         var doomed = new DoomedDaemon();

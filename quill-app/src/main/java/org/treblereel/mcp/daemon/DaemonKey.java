@@ -51,13 +51,27 @@ public record DaemonKey(String key16, Path root, String mode) {
         }
     }
 
+    /** The file whose size and time tell one Quill build from another: the executable or jar. */
+    public static Path selfIdentity() {
+        if (System.getProperty("org.graalvm.nativeimage.imagecode") != null)
+            return Path.of(
+                    ProcessHandle.current()
+                            .info()
+                            .command()
+                            .orElseThrow(
+                                    () ->
+                                            new IllegalStateException(
+                                                    "Cannot tell how this Quill was started")));
+        try {
+            return Path.of(
+                    DaemonKey.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        } catch (java.net.URISyntaxException | RuntimeException unknown) {
+            throw new IllegalStateException("Cannot tell how this Quill was started", unknown);
+        }
+    }
+
     /** Where the daemon says which port it listens on, inside the root's own {@code .quill}. */
     public Path announcement() {
         return root.resolve(".quill").resolve("daemon-" + key16 + ".json");
-    }
-
-    /** The daemon's stderr. */
-    public Path log() {
-        return root.resolve(".quill").resolve("daemon-" + key16 + ".log");
     }
 }

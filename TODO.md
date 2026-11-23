@@ -11,8 +11,11 @@
 
 ## Shared daemon (2026-11-22)
 
-Design and plan: docs/superpowers/specs|plans/2026-11-22-shared-daemon*. `quill --mcp` is a proxy to
-one daemon per root and build (loopback TCP, announcement in `<root>/.quill/daemon-<key>.json`).
+Design and plan: docs/superpowers/specs|plans/2026-11-22-shared-daemon* (written for a separate
+daemon process; changed the same day at the user's request). The first `quill --mcp` of a root and
+build is the master, in its own process: it listens on loopback TCP and announces the port in
+`<root>/.quill/daemon-<key>.json`; later ones are thin clients. No separate process, no setsid.
+A lost master is replaced by a remaining session.
 
 Measured on casehub (33 projects, native 6a78b767): four `--workspace` sessions run one daemon;
 each proxy holds 25 MB and 0.0% CPU (before: four servers of 200-300 MB each, 115-160% CPU each).

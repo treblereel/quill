@@ -46,6 +46,32 @@ serving after its own session left and all exited once the last session closed.
 - [ ] `--telemetry` is still one per process: daemon sessions share a telemetry session id.
 - [ ] Windows stays standalone until detaching the daemon and the file modes are tested there.
 
+## Claude runs 2026-11-23 (native bf8d756f / 3610239b, parameter_names, 3 repeats)
+
+Chain: benchmarks/results/chain-claude-20261123.{sh,log}; about $85 for four runs.
+
+| Suite | Run | Strict | Input | Output | Cost | Quill calls |
+|---|---|---|---|---|---|---|
+| Cryostat | full-claude-20261123 | 101/105 | 5,759,924 | 159,328 | 12.05 | 146 |
+| Cryostat | base-claude-20261123 | 77/104 | 12,385,744 | 246,957 | 19.87 | 0 |
+| Cryostat | full-claude-20261122b | 99/105 | 5,882,330 | 165,314 | 12.14 | 139 |
+| Cryostat | base-claude-20261122b | 84/105 | 13,488,356 | 262,886 | 21.67 | 0 |
+| Apollo | full-claude-20261123 | 132/132 | 14,021,361 | 250,017 | 23.31 | 297 |
+| Apollo | base-claude-20261123 | 120/132 | 24,767,346 | 316,699 | 29.84 | 0 |
+| Apollo | full-claude-20261122 | 132/132 | 14,038,905 | 253,209 | 22.97 | 314 |
+| Apollo | base-claude-20261122 | 118/132 | 26,309,432 | 326,071 | 31.65 | 0 |
+
+- With against without Quill: input -53% and cost -39% on Cryostat, input -43% and cost -22% on
+  Apollo; strict 101 vs 77 and 132 vs 120.
+- Against 20261122 the Quill arm is within noise (Cryostat input -2%, +2 strict; Apollo input
+  flat, cost +1.5%, calls -5%). parameter_names neither helped nor hurt measurably.
+- The Cryostat base arm fell from 84 to 77 strict with no Quill code involved: model variance.
+  Pooled over both runs: about 95% strict with Quill, about 77% without.
+- cq-012-claude-without_quill-r3 was excluded: the model's `rm -rf` of its own temp directory was
+  denied by the run policy (no retry); its answer was correct.
+- [ ] CQ-025 fails with Quill in both runs (r2, r3 now; r1, r2 before). Analyse.
+- Quill-arm misses this run: CQ-005 r1, CQ-025 r2/r3, CQ-027 r3.
+
 ## Real-use findings from the --debug captures (caseflows, casehub workspace; 2026-11-21)
 
 Source: `caseflows/.quill/debug` (project server, 27 sessions) and `casehub/.quill/debug`

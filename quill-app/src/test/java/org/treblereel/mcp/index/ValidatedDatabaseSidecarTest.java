@@ -52,6 +52,36 @@ class ValidatedDatabaseSidecarTest {
         assertFalse(Files.exists(Path.of(db + ".validated")));
     }
 
+    /**
+     * caseflows (2026-11-22): after an upgrade to schema v36, prefetch opened the v35 index because
+     * the old Quill's sidecar vouched for it, and failed with SchemaVersionException. A check only
+     * carries over within the schema version that made it.
+     */
+    @Test
+    void aSidecarOfAnotherSchemaVersionDoesNotSpareTheCheck() throws Exception {
+        Path db = published();
+        ProjectIndexStore.forgetValidations();
+        assertNotNull(ProjectIndexStore.findBestAvailableDb(root));
+        Path sidecar = Path.of(db + ".validated");
+        String written = Files.readString(sidecar);
+        assertTrue(
+                written.contains("schema=" + org.treblereel.mcp.db.IndexSchema.VERSION), written);
+
+        for (String older :
+                new String[] {
+                    written.replaceAll("(?m)^schema=.*\\R", ""),
+                    written.replace(
+                            "schema=" + org.treblereel.mcp.db.IndexSchema.VERSION,
+                            "schema=" + (org.treblereel.mcp.db.IndexSchema.VERSION - 1))
+                }) {
+            Files.writeString(sidecar, older);
+            ProjectIndexStore.forgetValidations();
+            int before = ProjectIndexStore.QUICK_CHECKS.get();
+            assertNotNull(ProjectIndexStore.findBestAvailableDb(root));
+            assertEquals(before + 1, ProjectIndexStore.QUICK_CHECKS.get(), older);
+        }
+    }
+
     @Test
     void aStagedDatabaseIsAlwaysCheckedAndGetsNoSidecar() throws Exception {
         Path db = published();

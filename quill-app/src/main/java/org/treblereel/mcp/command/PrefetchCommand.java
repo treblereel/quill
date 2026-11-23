@@ -103,7 +103,8 @@ public final class PrefetchCommand implements Callable<Integer> {
                 }
                 Path index = ProjectIndexStore.findBestAvailableDb(root);
                 if (index == null) {
-                    skip(record, "no_index");
+                    // After an upgrade, until the server rebuilds the index: expected, not a fault.
+                    skip(record, otherSchemaIndex() ? "index_outdated" : "no_index");
                     return;
                 }
                 ObjectNode delivered =
@@ -217,6 +218,22 @@ public final class PrefetchCommand implements Callable<Integer> {
                 record.put("outcome", "delivered");
                 record.put("chars", data.toString().length());
             }
+        }
+    }
+
+    /** Whether .quill holds a published index of another schema version than this Quill reads. */
+    private boolean otherSchemaIndex() {
+        try (var files = Files.list(root.resolve(".quill"))) {
+            return files.filter(path -> path.getFileName().toString().endsWith(".db"))
+                    .filter(path -> !path.getFileName().toString().startsWith("."))
+                    .mapToInt(org.treblereel.mcp.db.IndexSchema::inspectVersion)
+                    .anyMatch(
+                            version ->
+                                    version >= 0
+                                            && version
+                                                    != org.treblereel.mcp.db.IndexSchema.VERSION);
+        } catch (java.io.IOException | RuntimeException unreadable) {
+            return false;
         }
     }
 

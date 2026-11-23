@@ -694,7 +694,11 @@ public final class ProjectIndexStore {
                 values.load(reader);
             }
             String indexId = values.getProperty("index_id", "");
-            if (!expected.equals(values.getProperty("identity")) || indexId.isBlank()) return null;
+            // The check ran under the writer's schema; another version would reject this file.
+            if (!expected.equals(values.getProperty("identity"))
+                    || indexId.isBlank()
+                    || !String.valueOf(org.treblereel.mcp.db.IndexSchema.VERSION)
+                            .equals(values.getProperty("schema"))) return null;
             return new ValidatedDatabase(
                     identity, indexId, values.getProperty("last_commit", "unknown"));
         } catch (IOException | RuntimeException absent) {
@@ -711,6 +715,7 @@ public final class ProjectIndexStore {
         try {
             java.util.Properties values = new java.util.Properties();
             values.setProperty("identity", identity);
+            values.setProperty("schema", String.valueOf(org.treblereel.mcp.db.IndexSchema.VERSION));
             values.setProperty("index_id", validated.indexId());
             values.setProperty("last_commit", validated.lastCommit());
             try (var writer = Files.newBufferedWriter(temporary)) {

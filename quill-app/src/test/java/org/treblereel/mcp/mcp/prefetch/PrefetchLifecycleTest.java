@@ -131,6 +131,35 @@ class PrefetchLifecycleTest {
     }
 
     /**
+     * Real use (2026-11-22): after a Quill upgrade every prompt hit the previous schema's index and
+     * was recorded as an error until the server rebuilt it. That is the expected state after any
+     * upgrade, so it is a skip with its reason, like no_index.
+     */
+    @Test
+    void anIndexOfAnotherSchemaIsSkippedNotAnError() throws Exception {
+        JavaEvidenceFixture.index(root, "package p; class Fixture {int value;}");
+        Files.createDirectories(root.resolve(".quill/debug/sessions"));
+        Files.copy(root.resolve("index.db"), root.resolve(".quill/fixture.db"));
+        Files.writeString(root.resolve(".quill/refs.json"), "{\"@worktree\":\"fixture\"}");
+        try (var connection =
+                        java.sql.DriverManager.getConnection(
+                                "jdbc:sqlite:" + root.resolve(".quill/fixture.db"));
+                var statement = connection.createStatement()) {
+            statement.execute(
+                    "PRAGMA user_version = " + (org.treblereel.mcp.db.IndexSchema.VERSION - 1));
+        }
+
+        assertEquals("", hook("UserPromptSubmit", "one", "Explain Fixture please"));
+
+        var line =
+                new ObjectMapper()
+                        .readTree(
+                                Files.readAllLines(root.resolve(".quill/debug/prefetch.jsonl"))
+                                        .getLast());
+        assertEquals("index_outdated", line.path("outcome").asText(), line.toString());
+    }
+
+    /**
      * Real use (2026-11-21): every caseflows prompt got a bare {"status":"index_stale"} while its
      * index lagged the commits after it, which is most of the time during active work. A target
      * whose own source is unchanged is still described, with the files its relations may miss.

@@ -17,14 +17,20 @@ one daemon per root and build (loopback TCP, announcement in `<root>/.quill/daem
 Measured on casehub (33 projects, native 6a78b767): four `--workspace` sessions run one daemon;
 each proxy holds 25 MB and 0.0% CPU (before: four servers of 200-300 MB each, 115-160% CPU each).
 
-- [ ] The daemon itself measured 2.7 GB and 262% CPU in its first minute on casehub: it led all 33
-  projects at once after the schema bump to v36, and the preparation loop below was still there.
-  Re-measure its idle cost once that is fixed and the indexes are rebuilt.
-- [ ] Fix the workspace preparation loop found the same day: preparations fail with "Input
-  preparation interrupted" and are rescheduled, some fail with a NullPointerException because
-  `ProjectPreparation.projects` is still null, and each preparation walks the whole workspace
-  (WorkspaceCoordinateCatalog.discover, SubmoduleInventory via JGit). A fresh standalone casehub
-  server sat at 115% CPU after a minute; no project got a v36 index in 1.5 hours.
+- [x] The daemon measured 2.7 GB and 262% CPU in its first minute on casehub. Cause found
+  2026-11-22: not a loop. After the schema bump to v36 the one leader re-indexed all 33 projects;
+  a standalone server took 4.5 minutes (33 projects at v36, 7 without compiled classes left) and
+  then idled at 4% CPU and 45 MB. The "Input preparation interrupted" lines were the server's own
+  shutdown in the earlier capture, misread as a loop.
+- [x] Every workspace project's first preparation failed with a NullPointerException
+  (`ProjectPreparation.projects` is published after the first discovery pass) and ran again a
+  second later. Fixed: preparations read the snapshot being reconciled.
+  WorkspaceFirstPreparationTest.
+- [ ] Each project preparation in a workspace calls WorkspaceCoordinateCatalog.discover, which
+  walks the workspace and its submodules before its cache check: 70-200 ms warm on casehub, per
+  preparation. Not urgent; cache by the workspace snapshot if startup needs it.
+- [ ] After a schema bump every index of a workspace is rebuilt at once, on up to all cores
+  (2.7 GB peak on casehub). Consider bounding concurrency or rebuilding on first use.
 - [ ] An index waits for a running build without a limit: a hung `mvn` (caseflows, 1.5 h) keeps
   the index from ever rebuilding. Decide on a bound.
 - [ ] `--telemetry` is still one per process: daemon sessions share a telemetry session id.

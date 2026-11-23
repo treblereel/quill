@@ -43,6 +43,14 @@ final class ProjectPreparation implements AutoCloseable {
     private static final long CONTROL_POLL_NANOS = TimeUnit.SECONDS.toNanos(1);
 
     private volatile ProjectScope.Snapshot projects;
+
+    /**
+     * The snapshot being reconciled, set before any of its projects starts preparing. {@link
+     * #projects} is published only after the whole pass, so a preparation that reads it during the
+     * first pass finds null (casehub, 2026-11-22: every project's first preparation failed).
+     */
+    private volatile ProjectScope.Snapshot discovered;
+
     private volatile boolean closed;
     private long nextReconcile;
     private final CompletableFuture<Void> initial = new CompletableFuture<>();
@@ -185,6 +193,7 @@ final class ProjectPreparation implements AutoCloseable {
             integrationsUpgraded = true;
         }
         registry.expectProjects(snapshot.projects().size());
+        discovered = snapshot;
         Set<Path> retained = new HashSet<>();
         for (var project : snapshot.projects()) {
             retained.add(project.root());
@@ -913,7 +922,7 @@ final class ProjectPreparation implements AutoCloseable {
                                                     modules.stream()
                                                             .map(
                                                                     module ->
-                                                                            projects
+                                                                            discovered
                                                                                     .projects()
                                                                                     .stream()
                                                                                     .filter(

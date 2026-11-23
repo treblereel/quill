@@ -8,8 +8,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Starts the daemon as a process of its own. It runs in a new session, so ending the client that
- * needed it, or that client's whole process group, leaves it serving the other sessions.
+ * Starts the daemon as a process of its own. The daemon then leaves the starter's session itself
+ * ({@link ProcessSession#leave}), so ending the client that needed it, or that client's whole
+ * process group, leaves it serving the other sessions.
  */
 public final class DaemonLauncher {
 
@@ -17,8 +18,7 @@ public final class DaemonLauncher {
 
     /** Spawns {@code <this Quill> --daemon <rootOptions>}; returns without waiting for it. */
     public static void start(DaemonKey key, List<String> rootOptions) throws IOException {
-        List<String> command = new ArrayList<>(detach());
-        command.addAll(selfCommand());
+        List<String> command = new ArrayList<>(selfCommand());
         command.add("--daemon");
         command.addAll(rootOptions);
         Files.createDirectories(key.log().getParent());
@@ -30,19 +30,9 @@ public final class DaemonLauncher {
                 .start();
     }
 
-    /**
-     * A command prefix that runs the rest in a new session. Java cannot call setsid itself; the
-     * system's own tools can. Without either the daemon stays in the starter's session, which still
-     * survives the starter exiting but not a signal to its whole group.
-     */
-    static List<String> detach() {
-        for (String setsid : List.of("/usr/bin/setsid", "/bin/setsid")) {
-            if (Files.isExecutable(Path.of(setsid))) return List.of(setsid);
-        }
-        if (Files.isExecutable(Path.of("/usr/bin/perl")))
-            return List.of(
-                    "/usr/bin/perl", "-MPOSIX", "-e", "POSIX::setsid(); exec { $ARGV[0] } @ARGV;");
-        return List.of();
+    /** Called by the daemon itself as it starts; see {@link ProcessSession#leave}. */
+    public static boolean leaveStarterSession() {
+        return ProcessSession.leave();
     }
 
     /** How this very Quill was started: the native executable, or this JVM with its classpath. */

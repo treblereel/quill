@@ -2,7 +2,6 @@ package org.treblereel.mcp.daemon;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.File;
 import java.nio.file.Files;
@@ -32,9 +31,6 @@ class DaemonLauncherTest {
 
     @Test
     void daemonSurvivesTheGroupOfItsStarter() throws Exception {
-        assumeTrue(
-                Files.isExecutable(Path.of("/usr/bin/perl")), "needs perl to make a process group");
-        assumeTrue(!DaemonLauncher.detach().isEmpty(), "no way to start a new session here");
         Files.createDirectories(root.resolve(".quill"));
         DaemonKey key =
                 DaemonKey.of(
@@ -44,12 +40,9 @@ class DaemonLauncherTest {
                                 QuillTopCommand.version())
                         .orElseThrow();
         String java = ProcessHandle.current().info().command().orElseThrow();
-        // The starter leads a process group of its own, as a client session's server may.
+        // The starter makes itself the leader of a process group of its own.
         ProcessBuilder builder =
                 new ProcessBuilder(
-                        "/usr/bin/perl",
-                        "-e",
-                        "setpgrp(0,0); exec { $ARGV[0] } @ARGV;",
                         java,
                         "-cp",
                         System.getProperty("java.class.path"),

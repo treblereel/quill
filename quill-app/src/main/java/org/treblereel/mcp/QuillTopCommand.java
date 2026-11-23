@@ -332,6 +332,8 @@ public class QuillTopCommand implements Callable<Integer> {
                                 () ->
                                         new IllegalArgumentException(
                                                 "--daemon needs one --workspace or --project root"));
+        // Before anything else: a signal to the starter's process group must not reach the daemon.
+        org.treblereel.mcp.daemon.DaemonLauncher.leaveStarterSession();
         Served served = openRegistry();
         try (WorkspaceLock lock = served.lock()) {
             var server =

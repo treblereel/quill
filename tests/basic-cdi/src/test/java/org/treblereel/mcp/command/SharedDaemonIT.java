@@ -202,6 +202,14 @@ class SharedDaemonIT {
         assertTrue(condition.getAsBoolean(), what);
     }
 
+    private static String ps(String field, long pid) throws Exception {
+        Process ps = new ProcessBuilder("ps", "-o", field, "-p", String.valueOf(pid)).start();
+        String value =
+                new String(ps.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+        ps.waitFor();
+        return value;
+    }
+
     private static String openFiles(long pid) throws Exception {
         Process lsof =
                 new ProcessBuilder("lsof", "-p", String.valueOf(pid))
@@ -226,6 +234,9 @@ class SharedDaemonIT {
         assertTrue(alive(daemon));
         assertNotEquals(a.process.pid(), daemon);
         assertNotEquals(b.process.pid(), daemon);
+        // The daemon left its starter's session: a signal to that group does not reach it.
+        assertEquals(String.valueOf(daemon), ps("pgid=", daemon), "the daemon leads its own group");
+        assertNotEquals(ps("pgid=", a.process.pid()), ps("pgid=", daemon));
         for (Session session : List.of(a, b)) {
             String files = openFiles(session.process.pid());
             assertFalse(files.contains("leader-v"), "a proxy holds no leader lock:\n" + files);

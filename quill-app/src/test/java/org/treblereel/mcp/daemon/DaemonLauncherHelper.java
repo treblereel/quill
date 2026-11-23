@@ -9,6 +9,12 @@ public final class DaemonLauncherHelper {
     private DaemonLauncherHelper() {}
 
     public static void main(String[] args) throws Exception {
+        // Lead a process group of its own, as a client session's server may: setpgid(0, 0).
+        int result =
+                com.sun.jna.NativeLibrary.getInstance("c")
+                        .getFunction("setpgid")
+                        .invokeInt(new Object[] {0, 0});
+        if (result != 0) throw new IllegalStateException("setpgid failed");
         Path root = Path.of(args[0]);
         DaemonKey key =
                 DaemonKey.of(

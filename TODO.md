@@ -263,8 +263,16 @@ Every miss below had the fact in the packet or in Quill results; the answer left
   Rescored full-20261118: Claude 125/132, Codex 127/132; base: Claude 120/132, Codex 118/132.
 - [ ] CQ-049: Claude applies the rename in the benchmark checkout in all 6 sessions although the
   question requires a disposable checkout; Codex always uses one. The rubric does not score it.
-- [ ] Re-queries of a prefetched target: 23% of Codex and 33% of Claude Quill calls. Measure any change
+- [x] Re-queries of a prefetched target: 23% of Codex and 33% of Claude Quill calls. Measure any change
   to the instructions sentence alone (see 7f5071b6).
+  Analysed 2026-11-22 (Claude 20261122 runs, Codex/Claude 20261118-20 runs; 792 sessions, 1769 calls):
+  21% of calls re-target a packet class for both clients, but 62% of those return mostly new
+  identifiers (members, injection points, callers the packet never held). Truly redundant calls,
+  under 20% new, are about 3% (Claude) and 4% (Codex) of all calls, mostly list_injection_points
+  and Codex trace_state_lifecycle. Truncated packet facts precede 35% of re-queries, yet targets with
+  a truncated fact are re-queried 38% vs 25% (Claude) and 48% vs 45% (Codex), with too few cases
+  holding both kinds to separate it from target size. No change made: neither a bigger packet nor
+  new wording has evidence enough to justify a paid run on its own.
 - [ ] Codex answers with Quill got shorter (median 2036 -> 1851 chars) and drop names they had.
 - [x] CQ-012 (Codex 0/3 with and without Quill): answers wrote `@Identifier(...)` instead of
   `io.smallrye.common.annotation.Identifier`. 34d7e7f2 states the qualifier type match by FQCN;

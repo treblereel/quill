@@ -73,6 +73,42 @@ class PrefetchContextTest {
                         .size());
     }
 
+    /**
+     * Apollo AQ-028 (20261123): a hundred bytes over, the cut took name_in_source and
+     * declaring_class_tests whole and marked the packet partial, though the listeners it asked
+     * about were all there.
+     */
+    @Test
+    void navigationFieldsGoFirstAndLeaveThePacketWhole() {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var packet = json.createObjectNode().put("status", "ready");
+        var fact =
+                packet.putArray("facts")
+                        .addObject()
+                        .put("kind", "direct_method_impact")
+                        .put("target", "a.B#m")
+                        .put("answer", "x".repeat(PrefetchContext.CONTEXT_LIMIT_BYTES - 600));
+        fact.putObject("name_in_source").put("file", "a/B.java").put("other", "n".repeat(500));
+        fact.putArray("declaring_class_tests").add("a.BTest " + "t".repeat(500));
+        PrefetchContext.boundContext(packet, "Which listeners receive the event?");
+        assertEquals("ready", packet.path("status").asText(), packet.toString());
+        assertTrue(packet.toString().length() <= PrefetchContext.CONTEXT_LIMIT_BYTES, packet.toString());
+        assertFalse(packet.path("facts").get(0).has("name_in_source"), packet.toString());
+        assertFalse(packet.path("facts").get(0).has("declaring_class_tests"), packet.toString());
+
+        var asked = json.createObjectNode().put("status", "ready");
+        var tested =
+                asked.putArray("facts")
+                        .addObject()
+                        .put("kind", "direct_method_impact")
+                        .put("target", "a.B#m")
+                        .put("answer", "x".repeat(PrefetchContext.CONTEXT_LIMIT_BYTES - 600));
+        tested.putObject("name_in_source").put("file", "a/B.java").put("other", "n".repeat(500));
+        tested.putArray("declaring_class_tests").add("a.BTest " + "t".repeat(500));
+        PrefetchContext.boundContext(asked, "Which tests cover a.B#m?");
+        assertTrue(asked.path("facts").get(0).has("declaring_class_tests"), "asked: " + asked);
+    }
+
     @Test
     void oversizedFactLosesItsLargestFieldInsteadOfDisappearing() {
         var json = new com.fasterxml.jackson.databind.ObjectMapper();

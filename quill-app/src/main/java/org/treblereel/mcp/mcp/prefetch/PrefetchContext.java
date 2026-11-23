@@ -581,6 +581,11 @@ public final class PrefetchContext {
                     "external_dependency_breakdown",
                     "test_classes",
                     "related_source_files",
+                    // Apollo AQ-028: a hundred bytes over, these went whole in the shrink step and
+                    // marked a packet partial whose asked-for facts were all there. A question
+                    // about tests keeps declaring_class_tests (QuestionFocus).
+                    "name_in_source",
+                    "declaring_class_tests",
                     "symbol_id",
                     "descriptor",
                     "_meta",

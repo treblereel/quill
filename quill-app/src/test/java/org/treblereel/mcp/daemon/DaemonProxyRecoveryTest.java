@@ -234,11 +234,14 @@ class DaemonProxyRecoveryTest {
         client.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
         eventually(() -> doomed.received.size() == 2);
         doomed.lose();
+        // A request sent before the proxy sees the loss is in flight and gets the retry error.
+        eventually(() -> starts.get() == 1);
         client.send("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\",\"params\":{}}");
         assertFalse(names(client.read()).isEmpty());
         assertEquals(1, starts.get());
 
         daemons.getFirst().close(); // the second server goes away too
+        eventually(() -> starts.get() == 2);
         client.send("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{}}");
         JsonNode listed = client.read();
         assertEquals(7, listed.path("id").asInt(), listed.toString());
@@ -289,6 +292,7 @@ class DaemonProxyRecoveryTest {
         client.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
         eventually(() -> doomed.received.size() == 2);
         doomed.lose();
+        eventually(() -> standalones.get() == 1);
 
         client.send("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{}}");
         JsonNode listed = client.read();

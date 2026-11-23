@@ -68,10 +68,16 @@ public final class DaemonProxy {
                                 ? Path.of("")
                                 : projects.getFirst();
         Path quill = root.toAbsolutePath().normalize().resolve(".quill");
-        try {
-            Files.createDirectories(quill);
-        } catch (IOException | RuntimeException denied) {
-            return Optional.of(".quill cannot be created");
+        if (workspace == null) {
+            // Serving a directory must not leave a .quill in it: only an initialized project has
+            // one.
+            if (!Files.isDirectory(quill)) return Optional.of("project has no .quill");
+        } else {
+            try {
+                Files.createDirectories(quill);
+            } catch (IOException | RuntimeException denied) {
+                return Optional.of(".quill cannot be created");
+            }
         }
         if (!Files.isWritable(quill)) return Optional.of(".quill is not writable");
         return Optional.empty();

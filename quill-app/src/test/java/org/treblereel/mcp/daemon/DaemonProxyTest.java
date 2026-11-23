@@ -269,12 +269,17 @@ class DaemonProxyTest {
         } finally {
             Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
+        // A project that was never initialized is not given a .quill by merely being served.
         Path fresh = Files.createDirectories(root.resolve("fresh"));
         assertTrue(
                 DaemonProxy.standaloneReason(false, none::get, "Linux", null, List.of(fresh))
-                        .isEmpty());
+                        .isPresent());
+        assertFalse(
+                Files.exists(fresh.resolve(".quill")), "No .quill appears in a plain directory");
+        // A workspace root is Quill's own: its .quill is created for the daemon.
+        Path workspace = Files.createDirectories(root.resolve("workspace"));
         assertTrue(
-                Files.isDirectory(fresh.resolve(".quill")),
-                "A missing .quill is created for the daemon");
+                DaemonProxy.standaloneReason(false, none::get, "Linux", workspace, null).isEmpty());
+        assertTrue(Files.isDirectory(workspace.resolve(".quill")));
     }
 }

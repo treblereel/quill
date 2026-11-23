@@ -909,7 +909,8 @@ minute after the last one closes.
 - A rebuilt or upgraded Quill gets its own daemon; the old one exits when its sessions end.
 - If the daemon cannot be reached or goes away, the session's process serves it alone, as before.
 - `--standalone` or `QUILL_DAEMON=0` keeps a server to itself. Quill also runs standalone on
-  Windows, with several `--project` roots, and when `.quill/` cannot be written.
+  Windows, with several `--project` roots, for a project that has no `.quill/` yet (not
+  initialized), and when `.quill/` cannot be written.
 - `QUILL_DAEMON_IDLE_SECONDS` (default 60) and `QUILL_DAEMON_START_SECONDS` (default 10) tune
   how long an unused daemon stays and how long a session waits for one to start.
 

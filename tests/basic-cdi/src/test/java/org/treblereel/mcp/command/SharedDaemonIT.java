@@ -49,6 +49,8 @@ class SharedDaemonIT {
     @BeforeEach
     void setUp() throws Exception {
         project = Files.createDirectories(temp.resolve("project"));
+        // As an initialized project has: without .quill a server keeps to itself.
+        Files.createDirectories(project.resolve(".quill"));
         String binary = System.getProperty("quill.binary");
         if (binary != null && !binary.isBlank()) {
             Assumptions.assumeTrue(Files.isExecutable(Path.of(binary)), "no native binary");
@@ -270,6 +272,7 @@ class SharedDaemonIT {
             walk.sorted(Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
         }
         assertFalse(Files.exists(project.resolve(".quill")));
+        Files.createDirectories(project.resolve(".quill")); // as quill init would
 
         Session second = new Session(quill, Map.of("QUILL_DAEMON_IDLE_SECONDS", "60"));
         second.initialize();

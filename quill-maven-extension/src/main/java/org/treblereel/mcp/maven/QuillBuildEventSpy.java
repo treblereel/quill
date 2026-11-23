@@ -44,6 +44,10 @@ public final class QuillBuildEventSpy extends AbstractEventSpy {
             try { JavaCompilerCapture.capture(javaEvent); }
             catch (Exception error) { System.err.println("[quill] Could not capture Java compiler settings: " + error.getMessage()); }
         }
+        if (event instanceof ExecutionEvent step && (step.getType() == ExecutionEvent.Type.ProjectStarted
+                || step.getType() == ExecutionEvent.Type.MojoStarted)) {
+            BuildMarker.progress(step.getSession());
+        }
         if (event instanceof ExecutionEvent started && started.getType() == ExecutionEvent.Type.SessionStarted
                 && started.getSession() != null && !isInternal(started.getSession().getUserProperties())) {
             BuildMarker.start(started.getSession(), root(started.getSession()));

@@ -40,6 +40,28 @@ class QuillBuildEventSpyTest {
         }
     }
 
+    /** Quill stops holding its preparation for a build that has gone quiet; each step says it has not. */
+    @Test
+    void everyModuleAndMojoStartMarksProgress() throws Exception {
+        Files.createDirectories(tempDir.resolve(".quill"));
+        var spy = new QuillBuildEventSpy();
+        var session = session(false);
+        spy.onEvent(event(org.apache.maven.execution.ExecutionEvent.Type.SessionStarted, session));
+        Path marker;
+        try (var markers = Files.list(tempDir.resolve(BuildMarker.DIRECTORY))) {
+            marker = markers.findFirst().orElseThrow();
+        }
+        assertTrue(Files.readString(marker).contains("progress=mtime"), Files.readString(marker));
+        var old = java.nio.file.attribute.FileTime.from(java.time.Instant.now().minusSeconds(3600));
+        for (var type : java.util.List.of(org.apache.maven.execution.ExecutionEvent.Type.ProjectStarted,
+                org.apache.maven.execution.ExecutionEvent.Type.MojoStarted)) {
+            Files.setLastModifiedTime(marker, old);
+            spy.onEvent(event(type, session));
+            assertTrue(Files.getLastModifiedTime(marker).compareTo(old) > 0, type + " did not mark progress");
+        }
+        spy.onEvent(event(org.apache.maven.execution.ExecutionEvent.Type.SessionEnded, session));
+    }
+
     private org.apache.maven.execution.MavenSession session(boolean internal) {
         var model = new org.apache.maven.model.Model();
         model.setGroupId("t"); model.setArtifactId("app"); model.setVersion("1");

@@ -37,8 +37,10 @@ serving after its own session left and all exited once the last session closed.
   preparation. Not urgent; cache by the workspace snapshot if startup needs it.
 - [ ] After a schema bump every index of a workspace is rebuilt at once, on up to all cores
   (2.7 GB peak on casehub). Consider bounding concurrency or rebuilding on first use.
-- [ ] An index waits for a running build without a limit: a hung `mvn` (caseflows, 1.5 h) keeps
-  the index from ever rebuilding. Decide on a bound.
+- [x] An index waited up to 3 hours (RunningBuilds.MAX_AGE) for a live marked build, and agents
+  were told to wait for it. The extension now touches its marker at every module and mojo start
+  (`progress=mtime`); a live build with no step for 15 minutes stops holding preparation and its
+  marker stays. Markers of older extensions keep the 3-hour limit. Needs extension 0.1.6.
 - [ ] McpStdioIT.nativeMcpReadsSurviveRepeatedConcurrentIndexPublications failed once in three
   full-class runs on 2026-11-23 (WORKTREE_CHANGED, "compiled outputs or ignored sources may have
   changed") and passed twice alone and twice in the class. Not root-caused; check whether a

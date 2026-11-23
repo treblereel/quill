@@ -11,7 +11,10 @@ import org.treblereel.mcp.diagnostics.QuillLog;
 /**
  * Builds the Quill Maven extension marked as running in {@code .quill/builds-running}. A marker
  * counts only while its process is alive, is the process that wrote it, and is younger than any
- * plausible build; others are left from a killed build and are removed.
+ * plausible build; others are left from a killed build and are removed. A live build whose
+ * extension marks progress (each module and mojo start touches the marker) stops holding
+ * preparation once no step has started for {@link #QUIET}: a hung test or a stuck plugin must not
+ * keep agents waiting. Its marker stays, so a build that resumes holds again.
  */
 public final class RunningBuilds {
 
@@ -19,6 +22,9 @@ public final class RunningBuilds {
     static final String DIRECTORY = ".quill/builds-running";
 
     static final Duration MAX_AGE = Duration.ofHours(3);
+
+    /** No module or mojo started for this long: the build no longer holds preparation. */
+    static final Duration QUIET = Duration.ofMinutes(15);
 
     private RunningBuilds() {}
 
@@ -28,7 +34,8 @@ public final class RunningBuilds {
         boolean running = false;
         try (var markers = Files.list(directory)) {
             for (Path marker : markers.toList()) {
-                if (live(marker, Instant.now())) running = true;
+                Instant now = Instant.now();
+                if (live(marker, now)) running |= !quiet(marker, now);
                 else
                     try {
                         Files.deleteIfExists(marker);
@@ -51,7 +58,7 @@ public final class RunningBuilds {
         if (!Files.isDirectory(directory)) return java.util.Optional.empty();
         Instant now = Instant.now();
         try (var markers = Files.list(directory)) {
-            return markers.filter(marker -> live(marker, now))
+            return markers.filter(marker -> live(marker, now) && !quiet(marker, now))
                     .map(RunningBuilds::read)
                     .filter(java.util.Objects::nonNull)
                     .min(java.util.Comparator.comparing(Build::started));
@@ -70,6 +77,18 @@ public final class RunningBuilds {
                     Instant.parse(properties.getProperty("started", "")));
         } catch (IOException | RuntimeException unreadable) {
             return null;
+        }
+    }
+
+    /** Whether a marker that records progress has had no step for {@link #QUIET}. */
+    static boolean quiet(Path marker, Instant now) {
+        Properties properties = new Properties();
+        try (var input = Files.newBufferedReader(marker)) {
+            properties.load(input);
+            return "mtime".equals(properties.getProperty("progress"))
+                    && Files.getLastModifiedTime(marker).toInstant().plus(QUIET).isBefore(now);
+        } catch (IOException | RuntimeException unreadable) {
+            return false;
         }
     }
 

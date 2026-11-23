@@ -10,7 +10,7 @@ import json, subprocess, sys, time
 
 def warm(binary, project, timeout=600, tolerated_stale=()):
     """tolerated_stale: modules whose build_required warning is a known Quill defect."""
-    child = subprocess.Popen([binary, '--mcp', '--tools', 'codex', '--project', project],
+    child = subprocess.Popen([binary, '--mcp', '--standalone', '--tools', 'codex', '--project', project],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     ids = iter(range(1, 10**6))
 

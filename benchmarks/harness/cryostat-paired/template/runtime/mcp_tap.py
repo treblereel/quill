@@ -6,7 +6,8 @@ binary, root, target = sys.argv[1:]
 directory = Path(target); directory.mkdir(parents=True, exist_ok=False)
 cache=directory/'jna';cache.mkdir()
 profile=json.loads((directory.parent/'native-profile.json').read_text())['profile'];assert profile in ['codex','claude']
-child = subprocess.Popen([binary, '-Djna.tmpdir='+str(cache), '--mcp', '--tools',profile,'--project', root], stdin=subprocess.PIPE,
+# --standalone: one isolated server per session, never the daemon other sessions would share.
+child = subprocess.Popen([binary, '-Djna.tmpdir='+str(cache), '--mcp', '--standalone', '--tools',profile,'--project', root], stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=(directory/'native-stderr.log').open('ab'), bufsize=0)
 (directory/'process.json').write_text(json.dumps({'pid':child.pid,'binary':binary})+'\n')
 selector=selectors.DefaultSelector();selector.register(sys.stdin.fileno(),selectors.EVENT_READ,'client');selector.register(child.stdout.fileno(),selectors.EVENT_READ,'native')

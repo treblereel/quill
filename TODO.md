@@ -69,7 +69,15 @@ Chain: benchmarks/results/chain-claude-20261123.{sh,log}; about $85 for four run
   Pooled over both runs: about 95% strict with Quill, about 77% without.
 - cq-012-claude-without_quill-r3 was excluded: the model's `rm -rf` of its own temp directory was
   denied by the run policy (no retry); its answer was correct.
-- [ ] CQ-025 fails with Quill in both runs (r2, r3 now; r1, r2 before). Analyse.
+- [x] CQ-025 fails with Quill in both runs (r2, r3 now; r1, r2 before). Cause: thread_bound_state
+  listed every static ThreadLocal of the application; all 6 Quill answers discussed
+  SecurityContextHolder (never read on the path) and 4 of 6 dropped the captured permissionName,
+  while all 6 baseline answers named both captured values. c382cb84 lists only holders the walked
+  lambdas read or call into (an object handed to an executor keeps all; the Apollo AQ-025 packet is
+  byte-identical). A/B cq025-claude-20261123 (6 Quill sessions, $0.78) against the 6 earlier Quill
+  sessions: SecurityContextHolder 0/6 vs 6/6, input 45.8k vs 88.8k per session (-48%), output
+  1,970 vs 2,660 (-26%), cost $0.130 vs $0.187 (-30%), Quill calls 2.2 vs 4.0; strict 3/6 vs 2/6
+  (noise). Answers still omit permissionName half the time; not chased further.
 - Quill-arm misses this run: CQ-005 r1, CQ-025 r2/r3, CQ-027 r3.
 
 ## Real-use findings from the --debug captures (caseflows, casehub workspace; 2026-11-21)

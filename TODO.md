@@ -321,8 +321,18 @@ Every miss below had the fact in the packet or in Quill results; the answer left
   constructor parameter) to the line; check first that the index keeps the injection annotation.
   Done: field and method points now name @Autowired, @Value, @Inject, @Resource or
   @PersistenceContext, read from the declaring class (the superclass for "Base.field"). Not yet rerun.
-- [ ] Apollo AQ-049 costs more with Quill: Claude 631k vs 396k input, Codex 466k vs 318k. Patch case in
+- [x] Apollo AQ-049 costs more with Quill: Claude 631k vs 396k input, Codex 466k vs 318k. Patch case in
   a disposable checkout; find what the agent does with Quill there.
+  Found 2026-11-23 (Claude 20261123, AQ-049 691k vs 501k, CQ-049 687k vs 526k per 3 sessions): every
+  Quill session called change_session only at the end, after its own passing build (instructions
+  v10 "Repeat change_session after edits ... Report completion only when the phase is complete"),
+  one turn in Apollo and two in Cryostat (search_tools first), each re-reading ~85 KB of context.
+  1c0f90de (instructions v11): a passing build or test run of the agent's own is enough. A/B
+  aq049/cq049-claude-20261123 ($1.39): change_session 0 of 6 sessions; AQ-049 513k (-26%, baseline
+  501k), CQ-049 632k (-8%, baseline 526k); strict 3/3 and 2/3 (the miss names the three call
+  sites by line but not `resolve`, the chronic CQ-049 rubric point). Codex not measured.
+- [ ] What remains on patch cases is the fixed per-request cost of the Quill arm (packet, tool
+  schemas, CLAUDE.md block: 3-4k tokens over ~13 requests) in sessions that make no Quill call.
 - [ ] Apollo: Codex with Quill costs more than without on 15 of 44 cases (AQ-040, AQ-026, AQ-028,
   AQ-036, AQ-043: +30-50k each); Codex saves 10% on Apollo against 43% on Cryostat.
 - [x] Cryostat CQ-041 (Claude r2, r3, no Quill calls): the blast-radius answer omits that `resolve`

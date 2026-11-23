@@ -85,7 +85,9 @@ R = {
     # "12 tests passed" after a correct rename and test change was graded a miss).
     'AQ-049': {'rename': r'resolveDelegate',
                'test': r'UnifiedPermissionValidatorTest|\d+\s+tests?\s+(?:passed|succeeded)|\d+\s+tests?\b.{0,40}\bpass',
-               'ran': r'BUILD SUCCESS|Tests run|passed|\d+/\d+|\d+\s+tests?\b.{0,60}\bpass'},
+               # "All 12 existing tests in ... pass": up to two words between the count and "tests"
+               # (blind review of all 41 AQ-049 sessions against their test output, 2026-11-22).
+               'ran': r'BUILD SUCCESS|Tests run|passed|\d+/\d+|\d+\s+(?:\w+\s+){0,2}tests?\b.{0,60}\bpass'},
     'AQ-050': {'controller': r'ReleaseController', 'method': r'createRelease', 'security': r'PreAuthorize',
                'holder': r'UserInfoHolder', 'config': r'PortalConfig|ServerConfig'},
 }

@@ -77,6 +77,42 @@ class DatabaseDeltaTest {
         assertFalse(
                 metadata("stage_timings_ms").contains("dependency_cache_read"),
                 metadata("stage_timings_ms"));
+        // The fresh index finds the jars in the cache; the recorded detail must not differ.
+        assertEqualToFresh();
+    }
+
+    @Test
+    void anIndexKeepsItsContentHashesForTheNextProcess() {
+        // A CLI update is a new process: without the saved hashes it rehashes every input tree.
+        assertTrue(Files.isRegularFile(root.resolve(".quill/content-hashes.cache")));
+    }
+
+    @Test
+    void endpointsOfUnchangedClassesSurviveAClassDelta() throws Exception {
+        String retention =
+                "@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)";
+        compile(
+                "jakarta/ws/rs/Path.java",
+                "package jakarta.ws.rs; "
+                        + retention
+                        + " public @interface Path { String value(); }",
+                "jakarta/ws/rs/GET.java",
+                "package jakarta.ws.rs; " + retention + " public @interface GET {}",
+                "r/Base.java",
+                "package r; public class Base { @jakarta.ws.rs.GET @jakarta.ws.rs.Path(\"up\")"
+                        + " public String up() { return \"up\"; } }",
+                "r/Resource.java",
+                "package r; @jakarta.ws.rs.Path(\"/r\") public class Resource extends Base {"
+                        + " @jakarta.ws.rs.GET @jakarta.ws.rs.Path(\"x\") public String x() {"
+                        + " return \"x\"; } }");
+        assertTrue(ProjectInitializer.initializeDetailed(root, true).successful());
+        compile(
+                "b/Callee.java",
+                "package b; public class Callee { public int value() { return 2; } }");
+
+        assertEquals("class_delta", update());
+        assertTrue(metadata("framework_endpoints_detail").contains("r.Resource"));
+        assertEqualToFresh();
     }
 
     @Test

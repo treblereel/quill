@@ -31,6 +31,14 @@ final class FrameworkEndpointScanner {
 
     static List<FrameworkEndpointRecord> extract(
             IndexView owners, IndexView lookup, Map<String, Integer> ids) {
+        return extract(owners, lookup, ids, null);
+    }
+
+    /**
+     * Endpoints of the owners named in {@code only} (all when null); {@code ids} names every class.
+     */
+    static List<FrameworkEndpointRecord> extract(
+            IndexView owners, IndexView lookup, Map<String, Integer> ids, Set<String> only) {
         FrameworkEndpointScanner scanner = new FrameworkEndpointScanner(lookup);
         List<FrameworkEndpointRecord> result = new ArrayList<>();
         for (ClassInfo owner :
@@ -39,6 +47,7 @@ final class FrameworkEndpointScanner {
                         .toList()) {
             Integer id = ids.get(owner.name().toString());
             if (id == null || owner.isAnnotation()) continue;
+            if (only != null && !only.contains(owner.name().toString())) continue;
             EndpointHierarchy hierarchy = new EndpointHierarchy(owner, lookup);
             SpringSelection classSelection =
                     scanner.springSelection(hierarchy, owner.name(), null, new HashSet<>());

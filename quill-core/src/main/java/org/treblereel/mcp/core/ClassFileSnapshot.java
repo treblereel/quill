@@ -17,7 +17,8 @@ import java.util.stream.Stream;
 /** Immutable bytecode captured once for all application-indexing passes. */
 public final class ClassFileSnapshot {
 
-    record Entry(Path classesDirectory, Path path, byte[] bytecode) {}
+    /** A class file, its bytes and their SHA-256, taken once for every fingerprint. */
+    record Entry(Path classesDirectory, Path path, byte[] bytecode, String sha256) {}
 
     private final List<Path> classesDirectories;
     private final List<Entry> entries;
@@ -32,19 +33,30 @@ public final class ClassFileSnapshot {
     public static ClassFileSnapshot capture(List<Path> classesDirectories) {
         List<Path> normalizedDirectories =
                 classesDirectories.stream().map(path -> path.toAbsolutePath().normalize()).toList();
-        List<Entry> entries = new ArrayList<>();
+        List<Path[]> files = new ArrayList<>();
         for (Path directory : normalizedDirectories) {
             try (Stream<Path> walk = Files.walk(directory)) {
-                for (Path path :
-                        walk.filter(Files::isRegularFile)
-                                .filter(file -> file.toString().endsWith(".class"))
-                                .toList()) {
-                    entries.add(new Entry(directory, path, Files.readAllBytes(path)));
-                }
+                walk.filter(Files::isRegularFile)
+                        .filter(file -> file.toString().endsWith(".class"))
+                        .forEach(path -> files.add(new Path[] {directory, path}));
             } catch (IOException e) {
                 throw new RuntimeException("Failed to capture bytecode from " + directory, e);
             }
         }
+        List<Entry> entries =
+                files.parallelStream()
+                        .map(
+                                file -> {
+                                    try {
+                                        byte[] bytecode = Files.readAllBytes(file[1]);
+                                        return new Entry(
+                                                file[0], file[1], bytecode, contentHash(bytecode));
+                                    } catch (IOException e) {
+                                        throw new RuntimeException(
+                                                "Failed to capture bytecode from " + file[0], e);
+                                    }
+                                })
+                        .toList();
         return new ClassFileSnapshot(normalizedDirectories, entries);
     }
 
@@ -80,7 +92,7 @@ public final class ClassFileSnapshot {
                             .forEach(
                                     e -> {
                                         update(digest, "file", e.path().toString());
-                                        digest.update(e.bytecode());
+                                        update(digest, "sha256", e.sha256());
                                     });
                     result.put(name, HexFormat.of().formatHex(digest.digest()).substring(0, 16));
                 });
@@ -197,13 +209,13 @@ public final class ClassFileSnapshot {
 
     private static String fingerprint(List<Path> directories, List<Entry> entries) {
         Map<Path, List<Path>> files = new HashMap<>();
-        Map<Path, byte[]> bytecode = new HashMap<>();
+        Map<Path, String> hashes = new HashMap<>();
         for (Entry entry : entries) {
             files.computeIfAbsent(entry.classesDirectory(), ignored -> new ArrayList<>())
                     .add(entry.path());
-            bytecode.put(entry.path(), entry.bytecode());
+            hashes.put(entry.path(), entry.sha256());
         }
-        return fingerprint(directories, files, path -> contentHash(bytecode.get(path)));
+        return fingerprint(directories, files, hashes::get);
     }
 
     /**

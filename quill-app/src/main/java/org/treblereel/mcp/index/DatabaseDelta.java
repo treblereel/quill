@@ -37,6 +37,7 @@ import org.treblereel.mcp.model.ClassOccurrenceRecord;
 import org.treblereel.mcp.model.ClassRecord;
 import org.treblereel.mcp.model.DependencyRecord;
 import org.treblereel.mcp.model.ExternalBeanRecord;
+import org.treblereel.mcp.model.FrameworkEndpointRecord;
 import org.treblereel.mcp.model.ModuleClasspathRecord;
 
 /**
@@ -323,6 +324,58 @@ final class DatabaseDelta {
                 stored.commits(),
                 stored.scanned(),
                 stored.repository());
+    }
+
+    /**
+     * The base's framework endpoints of classes the plan does not recompute and that still exist.
+     * An endpoint depends on its owner and the owner's supertypes, which the plan treats as one.
+     */
+    static List<FrameworkEndpointRecord> keptEndpoints(Plan plan, Map<String, Integer> classIds) {
+        String detail = plan.base().metadata().get("framework_endpoints_detail");
+        if (detail == null || detail.isBlank() || detail.equals("null")) return List.of();
+        List<Map<String, Object>> rows =
+                json(detail, new TypeReference<List<Map<String, Object>>>() {});
+        List<FrameworkEndpointRecord> result = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            String owner = (String) row.get("className");
+            if (plan.affected().contains(owner) || !classIds.containsKey(owner)) continue;
+            result.add(
+                    new FrameworkEndpointRecord(
+                            ((Number) row.get("classId")).intValue(),
+                            owner,
+                            (String) row.get("methodName"),
+                            (String) row.get("signature"),
+                            (String) row.get("descriptor"),
+                            (String) row.get("framework"),
+                            strings(row.get("httpMethods")),
+                            strings(row.get("classPaths")),
+                            strings(row.get("methodPaths")),
+                            strings(row.get("annotations")),
+                            row.get("declaringClassId") == null
+                                    ? null
+                                    : ((Number) row.get("declaringClassId")).intValue(),
+                            (String) row.get("declaringClassName"),
+                            strings(row.get("mappingSources"))));
+        }
+        return result;
+    }
+
+    /** Endpoints ordered as a full extraction orders them: by owner name, owners kept whole. */
+    static List<FrameworkEndpointRecord> mergeEndpoints(
+            List<FrameworkEndpointRecord> kept, List<FrameworkEndpointRecord> extracted) {
+        java.util.SortedMap<String, List<FrameworkEndpointRecord>> byOwner = new TreeMap<>();
+        for (List<FrameworkEndpointRecord> part : List.of(kept, extracted))
+            for (FrameworkEndpointRecord endpoint : part)
+                byOwner.computeIfAbsent(endpoint.className(), owner -> new ArrayList<>())
+                        .add(endpoint);
+        List<FrameworkEndpointRecord> result = new ArrayList<>();
+        byOwner.values().forEach(result::addAll);
+        return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> strings(Object value) {
+        return value == null ? null : List.copyOf((List<String>) value);
     }
 
     private static Map<String, ClassRecord> classes(Handle h) {

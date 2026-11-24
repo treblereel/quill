@@ -453,6 +453,15 @@ public final class JandexScanner {
         return FrameworkEndpointScanner.extract(index, annotationLookup, classNameToId);
     }
 
+    /** Endpoints of the named owners only; declaring classes are still looked up in all ids. */
+    public static List<FrameworkEndpointRecord> extractFrameworkEndpoints(
+            IndexView index,
+            IndexView annotationLookup,
+            Map<String, Integer> classNameToId,
+            Set<String> owners) {
+        return FrameworkEndpointScanner.extract(index, annotationLookup, classNameToId, owners);
+    }
+
     private static boolean synthetic(short flags) {
         return (flags & 0x1000) != 0;
     }

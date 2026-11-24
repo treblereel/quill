@@ -139,3 +139,33 @@ seconds (git_analysis ms), before / after:
 
 Class changes are within noise; their critical path is now the application scan, class facts,
 configuration and the database write.
+
+## Class change path (2026-11-24)
+
+Native probes on a class change found work repeated on every update:
+
+- CLI `quill init` / `update` never loaded `.quill/content-hashes.cache` (only server preparations
+  did), so verifying the test compile receipts rehashed `src/test` and `target/test-classes` each
+  time: 0.13-0.26 s on a class change, 0.4-0.85 s on an unchanged update. The indexer now loads and
+  saves the cache itself.
+- each class file was hashed three times (snapshot fingerprint, delta class hashes, application
+  index shard fingerprints); it is now hashed once, in parallel, at capture.
+- framework endpoints were extracted for every class; a delta extracts them for the affected
+  classes and keeps the base's for the rest.
+- the recorded `dependency_index_detail` of a complete classpath is now "N JARs": "loaded from
+  cache" versus "indexed" made an unchanged update after a cold cache differ from a fresh index.
+
+Same clones, native binaries, two passes, all 24 runs of the new build equal to a fresh index.
+Mean wall seconds, before / after:
+
+| scenario | Apollo | cryostat |
+|---|---|---|
+| no_change | 2.5 / **2.2** | 1.9 / **1.4** |
+| class_added | 3.8 / 3.7 | 2.4 / 2.2 |
+| class_body | 3.8 / **3.5** | 2.4 / 2.2 |
+| class_removed | 4.3 / **3.3** | 2.2 / 3.2 (one slow run) |
+
+Stage timings on an Apollo class change: class_snapshot 120 -> 32 ms, delta_base_read 300 -> 26 ms,
+class_facts 360 -> 30 ms. What remains on the critical path: the application scan (0.8-0.9 s, the
+jandex shard cache load), file inventory with configuration (~0.8 s on Apollo), delta inputs
+(~0.2 s) and the database write and validation (~0.5 s).

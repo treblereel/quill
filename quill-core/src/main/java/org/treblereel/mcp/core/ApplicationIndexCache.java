@@ -29,7 +29,7 @@ import org.treblereel.mcp.diagnostics.QuillLog;
 /** Content-addressed, fixed-shard cache for application Jandex indexes. */
 final class ApplicationIndexCache {
 
-    private static final String FORMAT = "quill-application-jandex-v1";
+    private static final String FORMAT = "quill-application-jandex-v2";
     private static final int SHARDS = 8;
 
     private ApplicationIndexCache() {}
@@ -100,7 +100,7 @@ final class ApplicationIndexCache {
             for (ClassFileSnapshot.Entry entry : entries) {
                 digest.update(key(entry).getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) 0);
-                digest.update(entry.bytecode());
+                digest.update(entry.sha256().getBytes(StandardCharsets.UTF_8));
                 digest.update((byte) 0);
             }
             return HexFormat.of().formatHex(digest.digest());

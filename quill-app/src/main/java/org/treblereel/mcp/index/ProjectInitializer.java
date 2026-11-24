@@ -455,6 +455,8 @@ public class ProjectInitializer {
             long startedAtNanos,
             PhaseTimings timings,
             boolean commitOnly) {
+        // Hashes of unchanged files carry over between processes, as in a server preparation.
+        org.treblereel.mcp.core.ContentHashes.load(root);
         try {
             return indexLocked(
                     root,
@@ -470,6 +472,7 @@ public class ProjectInitializer {
             // and before a CLI exit can kill the daemon writer mid-file.
             timings.record(
                     "dependency_cache_write_wait", DependencyIndexer.awaitPendingCacheWrites());
+            org.treblereel.mcp.core.ContentHashes.save(root);
         }
     }
 
@@ -1102,7 +1105,16 @@ public class ProjectInitializer {
                 JandexScanner.extractClassMembers(
                         scan.index(), annotationLookup, extractedClassIds);
         List<FrameworkEndpointRecord> frameworkEndpoints =
-                JandexScanner.extractFrameworkEndpoints(scan.index(), annotationLookup, classIds);
+                deltaPlan == null
+                        ? JandexScanner.extractFrameworkEndpoints(
+                                scan.index(), annotationLookup, classIds)
+                        : DatabaseDelta.mergeEndpoints(
+                                DatabaseDelta.keptEndpoints(deltaPlan, classIds),
+                                JandexScanner.extractFrameworkEndpoints(
+                                        scan.index(),
+                                        annotationLookup,
+                                        classIds,
+                                        deltaPlan.affected()));
         List<ClassOccurrenceRecord> extractedOccurrences =
                 ClassOccurrenceScanner.scan(
                         run.root(),
@@ -1328,6 +1340,17 @@ public class ProjectInitializer {
                 : GitAnalyzer.GitAnalysisResult.empty();
     }
 
+    /**
+     * The dependency detail an index records. A complete index says only how many jars it holds:
+     * whether this run read them or found them in the cache is not a fact of the project.
+     */
+    private static String recordedDetail(DependencyIndexer.DependencyIndexResult dependencies) {
+        return dependencies.status() == DependencyIndexer.Status.COMPLETE
+                        && !dependencies.jars().isEmpty()
+                ? dependencies.jars().size() + " JARs"
+                : dependencies.detail();
+    }
+
     /** Counts and details of what the analysis found. */
     private static void putAnalysisMetadata(
             Map<String, String> metadata,
@@ -1374,7 +1397,7 @@ public class ProjectInitializer {
                 serviceRegistrationsJson(code.services().registrations()));
         metadata.put("framework", scan.framework());
         metadata.put("external_beans", Integer.toString(beans.external().size()));
-        metadata.put("dependency_index_detail", scan.dependencies().detail());
+        metadata.put("dependency_index_detail", recordedDetail(scan.dependencies()));
     }
 
     /** How a delta update writes the cloned base: table scopes and the classes it owns. */

@@ -7,13 +7,15 @@ otherwise; 2 when the schema versions differ.
 A surrogate id (an INTEGER PRIMARY KEY referenced by other tables) is replaced by the referenced
 row's content, so two indexes that number classes, beans or injection points differently but hold
 the same facts compare equal. Columns named like references without a REFERENCES clause
-(class_id, to_class_id, ...) are mapped the same way through the classes table.
+(class_id, to_class_id, ...) are mapped the same way through the classes table, and so are ids inside
+JSON text columns: keys beanId/...BeanId through beans, classId/...ClassId through classes.
 """
-import collections, sqlite3, sys
+import collections, json, sqlite3, sys
 
 IGNORED_METADATA = {'indexed_at', 'index_id', 'stage_timings_ms', 'database_write_mode',
                     'application_index_cache_hits', 'application_index_cache_shards', 'project_root'}
 IMPLICIT_CLASS_COLUMNS = ('class_id',)
+JSON_ID_KEYS = (('beanId', 'BeanId', 'beans'), ('classId', 'ClassId', 'classes'))
 
 
 class Index:
@@ -62,8 +64,35 @@ class Index:
             if column == id_column and (table in self.referenced or column == 'id'):
                 continue
             target = self.refs[table].get(column)
-            out.append((column, self.key(target, value, depth) if target and depth < 6 else value))
+            if target and depth < 6:
+                value = self.key(target, value, depth)
+            elif isinstance(value, str) and value[:1] in '[{':
+                value = self.json_ids(value, depth)
+            out.append((column, value))
         return tuple(out)
+
+    def json_ids(self, text, depth):
+        """JSON text with the ids it holds replaced by the referenced rows' content."""
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            return text
+
+        def walk(node):
+            if isinstance(node, list):
+                return [walk(item) for item in node]
+            if not isinstance(node, dict):
+                return node
+            mapped = {}
+            for name, item in node.items():
+                table = next((t for exact, suffix, t in JSON_ID_KEYS
+                              if (name == exact or name.endswith(suffix)) and t in self.tables), None)
+                if table and isinstance(item, int) and depth < 6:
+                    item = repr(self.key(table, item, depth))
+                mapped[name] = walk(item)
+            return mapped
+
+        return json.dumps(walk(parsed), sort_keys=True)
 
     def rows(self, table):
         for row in self.con.execute(f'SELECT * FROM "{table}"'):

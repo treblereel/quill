@@ -112,3 +112,30 @@ fresh index. Mean wall seconds (user CPU) of `quill update`:
 
 On a class change Apollo saves ~2 s and cryostat ~1 s of wall and CPU; no_change was already the
 path without analysis.
+
+## Global stages: git and the dependency index (2026-11-24)
+
+Native stage timings (now split into class_snapshot, delta_base_read, stable_ids, delta_inputs,
+delta_plan and class_facts) showed git analysis walking the whole history on every update
+(Apollo 0.7-0.9 s for 3068 commits) and the unchanged path waiting for the dependency index although
+its fingerprint needs only the jar list. Changes:
+
+- git history is rebuilt from the base generation's commit rows when HEAD is the base's HEAD or a
+  single-parent chain on top of it and the history fits the 5000-commit window; only the new commits
+  are diffed, the class of each file is looked up again, and the result equals a full walk.
+- the dependency task publishes the classpath first; an unchanged update takes its fingerprint
+  from it and cancels the index read.
+- the complete-classpath detail ("loaded from cache" / "indexed") is no longer a delta input, so the
+  update after a cold dependency cache no longer falls back to the full path.
+
+Same clones, native binaries, two passes, every one of the 48 runs equal to a fresh index. Mean wall
+seconds (git_analysis ms), before / after:
+
+| scenario | Apollo | cryostat |
+|---|---|---|
+| no_change | 2.9 / **2.4** | 2.2 / **1.8** (249 / 12) |
+| commit_only | 3.7 (894) / **2.3** (156) | 2.5 (602) / **1.7** (58) |
+| class_body | 4.1 / 4.4 | 2.8 / 3.0 |
+
+Class changes are within noise; their critical path is now the application scan, class facts,
+configuration and the database write.

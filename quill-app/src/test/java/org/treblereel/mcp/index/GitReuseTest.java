@@ -1,6 +1,7 @@
 package org.treblereel.mcp.index;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.nio.file.Files;
@@ -43,18 +44,54 @@ class GitReuseTest {
 
         assertEquals(
                 GitAnalyzer.analyze(project, 5_000, current),
-                DatabaseDelta.reusableGit(base, inputs("1.0"), project, current));
+                DatabaseDelta.reusableGit(base, inputs("1.0"), project, current, 5_000));
     }
 
     @Test
-    void aNewCommitOrAnotherIndexerReanalyzes() throws Exception {
+    void newLinearCommitsExtendTheBaseHistory() throws Exception {
+        Map<String, Integer> classes = Map.of("src/A.java", 1, "src/B.java", 2);
+        Path base = base(classes);
+        commit("service/src/B.java", "class B { int y; }", "change B");
+        commit("NOTES.md", "outside", "notes");
+        commit("service/src/C.java", "class C {}", "add C");
+        Map<String, Integer> current = Map.of("src/A.java", 1, "src/B.java", 2, "src/C.java", 3);
+
+        GitAnalyzer.GitAnalysisResult extended =
+                DatabaseDelta.reusableGit(base, inputs("1.0"), project, current, 5_000);
+
+        assertNotNull(extended);
+        assertEquals(GitAnalyzer.analyze(project, 5_000, current), extended);
+    }
+
+    @Test
+    void aMergeOrAFullWindowWalksTheWholeHistory() throws Exception {
+        Map<String, Integer> classes = Map.of("src/A.java", 1, "src/B.java", 2);
+        Path base = base(classes);
+        commit("service/src/B.java", "class B { int y; }", "change B");
+        assertNull(DatabaseDelta.reusableGit(base, inputs("1.0"), project, classes, 4));
+
+        String main = git.getRepository().getBranch();
+        git.checkout().setCreateBranch(true).setName("side").call();
+        commit("service/src/D.java", "class D {}", "add D");
+        git.checkout().setName(main).call();
+        commit("service/src/E.java", "class E {}", "add E");
+        git.merge().include(git.getRepository().resolve("side")).setCommit(false).call();
+        git.commit()
+                .setMessage("merge side")
+                .setAuthor("Ann", "ann@example.com")
+                .setSign(false)
+                .call();
+        assertEquals(2, git.log().setMaxCount(1).call().iterator().next().getParentCount());
+        assertNull(DatabaseDelta.reusableGit(base, inputs("1.0"), project, classes, 5_000));
+    }
+
+    @Test
+    void anotherIndexerOrNoBaseReanalyzes() throws Exception {
         Map<String, Integer> classes = Map.of("src/A.java", 1, "src/B.java", 2);
         Path base = base(classes);
 
-        assertNull(DatabaseDelta.reusableGit(base, inputs("1.1"), project, classes));
-        commit("service/src/B.java", "class B { int y; }", "change B");
-        assertNull(DatabaseDelta.reusableGit(base, inputs("1.0"), project, classes));
-        assertNull(DatabaseDelta.reusableGit(null, inputs("1.0"), project, classes));
+        assertNull(DatabaseDelta.reusableGit(base, inputs("1.1"), project, classes, 5_000));
+        assertNull(DatabaseDelta.reusableGit(null, inputs("1.0"), project, classes, 5_000));
     }
 
     private Path base(Map<String, Integer> classes) {

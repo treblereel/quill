@@ -1317,7 +1317,11 @@ public class ProjectInitializer {
             Run run, Map<String, String> deltaInputs, Map<String, Integer> sourceFileToClassId) {
         GitAnalyzer.GitAnalysisResult reused =
                 DatabaseDelta.reusableGit(
-                        run.incrementalBase(), deltaInputs, run.root(), sourceFileToClassId);
+                        run.incrementalBase(),
+                        deltaInputs,
+                        run.root(),
+                        sourceFileToClassId,
+                        MAX_GIT_COMMITS);
         if (reused != null) return reused;
         return GitAnalyzer.hasGitRepo(run.root())
                 ? GitAnalyzer.analyze(run.root(), MAX_GIT_COMMITS, sourceFileToClassId)

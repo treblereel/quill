@@ -61,9 +61,19 @@ and 37 simple names shared by several classes (Cryostat: 1 and 2).
   (AQ-028); 249e50a2 adds Spring event listeners (event_deliveries) to the method packet, as CDI
   Event#fire observers already were. A/B springfix-claude-20261123 ($0.46): AQ-028 376k -> 166k
   input per 3 sessions (baseline 286k), AQ-015 159k -> 44k (baseline 220k), strict 3/3 each.
-- [ ] A halved navigational list (calls 71 -> 14 on AQ-028) marks the whole packet partial and
+- [x] A halved navigational list (calls 71 -> 14 on AQ-028) marks the whole packet partial and
   agents re-query (3.6 Quill calls per truncated Apollo session against 0.7); calls are mostly
-  DTO accessors.
+  DTO accessors. a45ba84e lists at most 15 calls, counts data accessors and points to
+  get_call_hierarchy (calls_more); 3d5cd783 drops name_in_source and declaring_class_tests before
+  marking a packet partial.
+- Full Apollo A/B full-claude-20261123b (native 3d5cd783, $23.03): input 13.41M against 14.02M
+  (-4%), 0.54 of the baseline (was 0.57); cases costlier than the baseline 12 -> 8; AQ-028 376k ->
+  71k, AQ-031 258k -> 92k, AQ-015 158k -> 32k; packets partial in 41 of 131 sessions. Strict
+  127/131 (was 132/132): AQ-009 and AQ-029 got the same packets as before (model variance),
+  AQ-018 is chronic (baseline 2/3), AQ-035's packet holds the missed key.
+- [ ] AQ-043 rose 212k -> 462k and AQ-013 90k -> 195k per 3 sessions; check whether variance.
+- [ ] AQ-014 r1 never started (rc=1 after 620 s): the warm-up get_overview timed out at 30 s while
+  the server prepared a new generation, and tools/list was never answered. 1 of 132 sessions.
 - [ ] Bean-name facts: candidates' bean names and why a @Qualifier matches (AQ-012), string
   references to a bean name for a rename (AQ-042), the component scan that admits a class
   (AQ-003), find_cycles for cycle questions (AQ-030: 30 list_injection_points calls).

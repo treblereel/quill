@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -49,6 +50,26 @@ public final class FileInventory {
             List<GitFileStats> gitFiles,
             WorktreeInspector.Snapshot worktree,
             List<ClassOccurrenceRecord> occurrences) {
+        return build(
+                projectRoot,
+                moduleDirectories,
+                sourceRoots,
+                classes,
+                gitFiles,
+                worktree,
+                occurrences,
+                Map.of());
+    }
+
+    public static Result build(
+            Path projectRoot,
+            List<Path> moduleDirectories,
+            List<Path> sourceRoots,
+            List<ClassRecord> classes,
+            List<GitFileStats> gitFiles,
+            WorktreeInspector.Snapshot worktree,
+            List<ClassOccurrenceRecord> occurrences,
+            Map<String, Integer> previousFileIds) {
         Path root = projectRoot.toAbsolutePath().normalize();
         Path repositoryRoot =
                 worktree.repositoryRoot() != null
@@ -127,15 +148,21 @@ public final class FileInventory {
         List<FileRecord> files = new ArrayList<>();
         Map<String, Integer> fileIdsByProjectPath = new LinkedHashMap<>();
         Map<Integer, SourceContext> contextsByFileId = new LinkedHashMap<>();
-        int nextId = 1;
+        // A file keeps the id it had in the previous generation, so a new file does not shift the
+        // ids (and every class's file_id) after it; new files take ids above the previous highest.
+        Map<Integer, FileRecord> filesById = new HashMap<>();
+        int nextId =
+                previousFileIds.values().stream().mapToInt(Integer::intValue).max().orElse(0) + 1;
         for (MutableFile file : ordered) {
             SourceContext context =
                     compiledContexts.getOrDefault(
                             file.projectPath,
                             sourceContext(root, moduleDirectories, file.projectPath));
-            files.add(
+            Integer previous = previousFileIds.get(file.projectPath);
+            int id = previous != null ? previous : nextId++;
+            FileRecord record =
                     new FileRecord(
-                            nextId,
+                            id,
                             file.projectPath,
                             file.repositoryPath,
                             file.kind,
@@ -143,10 +170,11 @@ public final class FileInventory {
                             file.lifecycle,
                             file.worktreeStatus,
                             context.module(),
-                            context.sourceSet()));
-            fileIdsByProjectPath.put(file.projectPath, nextId);
-            contextsByFileId.put(nextId, context);
-            nextId++;
+                            context.sourceSet());
+            files.add(record);
+            filesById.put(id, record);
+            fileIdsByProjectPath.put(file.projectPath, id);
+            contextsByFileId.put(id, context);
         }
 
         List<ClassRecord> classifiedClasses = new ArrayList<>();
@@ -159,7 +187,7 @@ public final class FileInventory {
             }
             Integer fileId = source != null ? fileIdsByProjectPath.get(source) : null;
             String classOrigin = source != null ? origin(source) : "orphan_output";
-            String lifecycle = fileId != null ? files.get(fileId - 1).lifecycle() : "current";
+            String lifecycle = fileId != null ? filesById.get(fileId).lifecycle() : "current";
             SourceContext context =
                     fileId != null
                             ? contextsByFileId.get(fileId)

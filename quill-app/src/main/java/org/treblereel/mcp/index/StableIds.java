@@ -31,6 +31,7 @@ final class StableIds {
     private final Map<String, Integer> classes;
     private final Map<String, Integer> beans;
     private final Map<String, Integer> injectionPoints;
+    private final Map<String, Integer> files;
     private int nextClass;
     private int nextBean;
     private int nextInjectionPoint;
@@ -38,8 +39,10 @@ final class StableIds {
     private StableIds(
             Map<String, Integer> classes,
             Map<String, Integer> beans,
-            Map<String, Integer> injectionPoints) {
+            Map<String, Integer> injectionPoints,
+            Map<String, Integer> files) {
         this.classes = classes;
+        this.files = files;
         this.beans = beans;
         this.injectionPoints = injectionPoints;
         nextClass = max(classes) + 1;
@@ -49,7 +52,7 @@ final class StableIds {
 
     /** Fresh preparation: ids 1..N in encounter order. */
     static StableIds none() {
-        return new StableIds(new HashMap<>(), new HashMap<>(), new HashMap<>());
+        return new StableIds(new HashMap<>(), new HashMap<>(), new HashMap<>(), Map.of());
     }
 
     static StableIds of(
@@ -57,7 +60,10 @@ final class StableIds {
             Map<String, Integer> beans,
             Map<String, Integer> injectionPoints) {
         return new StableIds(
-                new HashMap<>(classes), new HashMap<>(beans), new HashMap<>(injectionPoints));
+                new HashMap<>(classes),
+                new HashMap<>(beans),
+                new HashMap<>(injectionPoints),
+                Map.of());
     }
 
     /** The ids of {@code base}; none() when it is absent or unreadable. */
@@ -130,12 +136,25 @@ final class StableIds {
                                                     return null;
                                                 })
                                         .list();
-                                return new StableIds(classes, beans, points);
+                                Map<String, Integer> files = new HashMap<>();
+                                handle.createQuery("SELECT id, project_path FROM files")
+                                        .map(
+                                                (rs, ctx) ->
+                                                        files.put(
+                                                                rs.getString("project_path"),
+                                                                rs.getInt("id")))
+                                        .list();
+                                return new StableIds(classes, beans, points, files);
                             });
         } catch (RuntimeException unreadable) {
             QuillLog.swallowed(unreadable);
             return none();
         }
+    }
+
+    /** File ids of the base by project path, for FileInventory to keep. */
+    Map<String, Integer> fileIds() {
+        return Map.copyOf(files);
     }
 
     /** The class's id: the base's for a known class, else the next unused one. */

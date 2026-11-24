@@ -786,7 +786,8 @@ public class ProjectInitializer {
                         classes,
                         gitResult.fileStats(),
                         initialWorktree,
-                        classOccurrences);
+                        classOccurrences,
+                        stableIds.fileIds());
         classes = inventory.classes();
         ConfigurationScanner.ScanResult references =
                 ConfigurationScanner.scan(

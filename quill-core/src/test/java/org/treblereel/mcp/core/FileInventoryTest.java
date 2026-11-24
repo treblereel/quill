@@ -195,6 +195,57 @@ class FileInventoryTest {
         assertNull(result.classes().getFirst().sourceSet());
     }
 
+    /**
+     * Incremental preparation (2026-11-23): files were numbered 1..N in path order, so one new file
+     * shifted every later id and every class's file_id; on caseflows one added class rewrote 25k
+     * rows.
+     */
+    @Test
+    void aNewFileSortedFirstLeavesExistingFileIdsAlone() throws Exception {
+        Path sourceRoot = tempDir.resolve("src/main/java");
+        Files.createDirectories(sourceRoot.resolve("m"));
+        Files.createDirectories(sourceRoot.resolve("z"));
+        Files.writeString(sourceRoot.resolve("m/Middle.java"), "package m; class Middle {}\n");
+        Files.writeString(sourceRoot.resolve("z/Last.java"), "package z; class Last {}\n");
+        List<ClassRecord> classes =
+                List.of(
+                        cls(1, "m.Middle", sourceRoot.resolve("m/Middle.java").toString()),
+                        cls(2, "z.Last", sourceRoot.resolve("z/Last.java").toString()));
+        var first =
+                FileInventory.build(
+                        tempDir,
+                        List.of(tempDir),
+                        List.of(sourceRoot),
+                        classes,
+                        List.of(),
+                        WorktreeInspector.Snapshot.empty());
+        java.util.Map<String, Integer> previous = new java.util.HashMap<>();
+        first.files().forEach(file -> previous.put(file.projectPath(), file.id()));
+        int highest = java.util.Collections.max(previous.values());
+
+        Files.createDirectories(sourceRoot.resolve("a"));
+        Files.writeString(sourceRoot.resolve("a/First.java"), "package a; class First {}\n");
+        List<ClassRecord> withFirst = new java.util.ArrayList<>(classes);
+        withFirst.add(cls(3, "a.First", sourceRoot.resolve("a/First.java").toString()));
+        var second =
+                FileInventory.build(
+                        tempDir,
+                        List.of(tempDir),
+                        List.of(sourceRoot),
+                        withFirst,
+                        List.of(),
+                        WorktreeInspector.Snapshot.empty(),
+                        List.of(),
+                        previous);
+
+        java.util.Map<String, Integer> ids = new java.util.HashMap<>();
+        second.files().forEach(file -> ids.put(file.projectPath(), file.id()));
+        previous.forEach((path, id) -> assertEquals(id, ids.get(path), path));
+        assertEquals(highest + 1, ids.get("src/main/java/a/First.java"));
+        assertEquals(ids.get("src/main/java/z/Last.java"), second.classes().get(1).fileId());
+        assertEquals("current", second.classes().get(1).lifecycle());
+    }
+
     @Test
     void prefersCurrentSourceAfterModuleMove() throws Exception {
         String oldPath = "cbr-jpa/src/integration-test/java/example/MovedTest.java";

@@ -158,6 +158,7 @@ class StableIdsTest {
         assertTrue(ProjectInitializer.initializeDetailed(root, true).successful());
         Map<String, Integer> before = classIds();
 
+        Map<String, Integer> filesBefore = fileIds();
         compile(classes, "a/First.java", "package a; public class First {}");
         Path base = ProjectIndexStore.findBestAvailableDb(root);
         var result = ProjectInitializer.initializeLockedDetailed(root, true, false, base);
@@ -166,6 +167,23 @@ class StableIdsTest {
 
         assertEquals(before.get("m.Middle"), after.get("m.Middle"), after.toString());
         assertEquals(before.get("z.Last"), after.get("z.Last"), after.toString());
+        Map<String, Integer> filesAfter = fileIds();
+        filesBefore.forEach((path, id) -> assertEquals(id, filesAfter.get(path), path));
+    }
+
+    private Map<String, Integer> fileIds() {
+        Path db = ProjectIndexStore.findBestAvailableDb(root);
+        return QuillDatabase.open(db)
+                .withHandle(
+                        h ->
+                                h
+                                        .createQuery("SELECT project_path, id FROM files")
+                                        .map((rs, ctx) -> Map.entry(rs.getString(1), rs.getInt(2)))
+                                        .list()
+                                        .stream()
+                                        .collect(
+                                                java.util.stream.Collectors.toMap(
+                                                        Map.Entry::getKey, Map.Entry::getValue)));
     }
 
     @Test

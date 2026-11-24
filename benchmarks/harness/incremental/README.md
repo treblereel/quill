@@ -53,3 +53,17 @@ One added class now rewrites 25k rows instead of 642k. The rest is file ids: Fil
 files 1..N in path order, so a new file shifts every later id and every class's file_id. Time is
 unchanged, as expected: the analysis still runs in full; stable ids only make the row delta follow
 the change, which the prototypes build on.
+
+With stable file ids as well, same clone, every scenario equal:
+
+| scenario | wall | user | RSS | rows inserted / deleted |
+|---|---|---|---|---|
+| no_change (`--force`) | 78.5 s | 61.3 s | 3.5 GB | 4 / 4 |
+| commit_only | 77.1 s | 62.2 s | 3.4 GB | 8 / 8 |
+| class_added | 71.4 s | 57.9 s | 3.5 GB | 19 / 13 |
+| class_body | 78.9 s | 63.5 s | 3.6 GB | 10 / 10 |
+| class_removed | 80.4 s | 63.1 s | 3.2 GB | 13 / 19 |
+| module_rebuilt | 3.2 s | 2.0 s | 0.1 GB | up to date |
+
+The row delta now follows the change (one class: its own rows plus metadata). Time is the full
+analysis in every case; that is what prototypes A, B and C compete on.

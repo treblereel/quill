@@ -183,6 +183,23 @@ public final class DependencyIndexer {
                 System.currentTimeMillis());
     }
 
+    /**
+     * The dependency classpath of a project, resolved before its jars are indexed. {@code detail}
+     * is null for a complete classpath with jars: its detail says how {@link #index} loaded them.
+     */
+    public record Classpath(
+            Status status, String detail, List<Path> jars, Map<String, Long> timings) {}
+
+    public static Classpath resolveClasspath(
+            Path projectRoot, List<Path> classesDirs, Map<Path, String> classDirectorySourceSets) {
+        return resolveClasspath(
+                projectRoot,
+                classesDirs,
+                classDirectorySourceSets,
+                DependencyIndexer::generateClasspathFilesDetailed,
+                System.currentTimeMillis());
+    }
+
     static DependencyIndexResult buildDependencyIndex(
             Path projectRoot,
             List<Path> classesDirs,
@@ -192,6 +209,17 @@ public final class DependencyIndexer {
     }
 
     static DependencyIndexResult buildDependencyIndex(
+            Path projectRoot,
+            List<Path> classesDirs,
+            Map<Path, String> classDirectorySourceSets,
+            ClasspathGenerator generator,
+            long nowMillis) {
+        return index(
+                resolveClasspath(
+                        projectRoot, classesDirs, classDirectorySourceSets, generator, nowMillis));
+    }
+
+    static Classpath resolveClasspath(
             Path projectRoot,
             List<Path> classesDirs,
             Map<Path, String> classDirectorySourceSets,
@@ -308,28 +336,26 @@ public final class DependencyIndexer {
 
         if (modulesResolved == 0) {
             String detail = generationIssue != null ? generationIssue : "no classpath files found";
-            return new DependencyIndexResult(null, Status.UNAVAILABLE, detail, timings, List.of());
+            return new Classpath(Status.UNAVAILABLE, detail, List.of(), timings);
         }
+        boolean degraded =
+                generationIssue != null || modulesResolved < moduleDirs.size() || missingJars > 0;
+        String detail =
+                degraded
+                        ? dependencyDetail(
+                                generationIssue, modulesResolved, moduleDirs.size(), missingJars)
+                        : jars.isEmpty() ? "no dependency JARs in classpath" : null;
+        return new Classpath(
+                degraded ? Status.DEGRADED : Status.COMPLETE, detail, List.copyOf(jars), timings);
+    }
 
-        if (jars.isEmpty()) {
-            boolean degraded =
-                    generationIssue != null
-                            || modulesResolved < moduleDirs.size()
-                            || missingJars > 0;
+    /** Loads the dependency index of a resolved classpath from the cache, or indexes its jars. */
+    public static DependencyIndexResult index(Classpath classpath) {
+        Map<String, Long> timings = new LinkedHashMap<>(classpath.timings());
+        if (classpath.status() == Status.UNAVAILABLE || classpath.jars().isEmpty())
             return new DependencyIndexResult(
-                    null,
-                    degraded ? Status.DEGRADED : Status.COMPLETE,
-                    degraded
-                            ? dependencyDetail(
-                                    generationIssue,
-                                    modulesResolved,
-                                    moduleDirs.size(),
-                                    missingJars)
-                            : "no dependency JARs in classpath",
-                    timings,
-                    List.of());
-        }
-
+                    null, classpath.status(), classpath.detail(), timings, List.of());
+        Set<Path> jars = new LinkedHashSet<>(classpath.jars());
         long cacheReadStartedAt = System.nanoTime();
         String cacheFingerprint = dependencyCacheFingerprint(jars);
         ShardedIndex index = readCachedIndex(cacheFingerprint);
@@ -338,6 +364,9 @@ public final class DependencyIndexer {
         if (cacheHit) {
             QuillLog.info("Reusing dependency index for " + jars.size() + " JARs...");
         } else {
+            // A cancelled read looks like a miss; indexing every jar then would be wasted work.
+            if (Thread.currentThread().isInterrupted())
+                throw new java.util.concurrent.CancellationException("dependency index cancelled");
             QuillLog.info("Indexing " + jars.size() + " dependency JARs...");
             long jarIndexStartedAt = System.nanoTime();
             index = indexJars(jars);
@@ -347,15 +376,9 @@ public final class DependencyIndexer {
             timings.put("dependency_cache_write", elapsedMillis(cacheWriteStartedAt));
         }
 
-        if (generationIssue != null || modulesResolved < moduleDirs.size() || missingJars > 0) {
+        if (classpath.status() == Status.DEGRADED)
             return new DependencyIndexResult(
-                    index.view(),
-                    Status.DEGRADED,
-                    dependencyDetail(
-                            generationIssue, modulesResolved, moduleDirs.size(), missingJars),
-                    timings,
-                    List.copyOf(jars));
-        }
+                    index.view(), Status.DEGRADED, classpath.detail(), timings, List.copyOf(jars));
 
         return new DependencyIndexResult(
                 index.view(),

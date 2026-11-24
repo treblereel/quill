@@ -72,14 +72,7 @@ public final class GitAnalyzer {
                 }
             }
 
-            Path gitWorkTree = repo.getWorkTree().toPath().toRealPath();
-            Path realProjectRoot = projectRoot.toRealPath();
-            String projectPrefix = "";
-            if (!realProjectRoot.equals(gitWorkTree)) {
-                projectPrefix =
-                        gitWorkTree.relativize(realProjectRoot).toString().replace('\\', '/');
-                if (!projectPrefix.endsWith("/")) projectPrefix += "/";
-            }
+            String projectPrefix = projectPrefix(repo, projectRoot);
 
             List<GitCommitRecord> commitRecords = new ArrayList<>();
             List<GitCommitFile> commitFiles = new ArrayList<>();
@@ -179,6 +172,29 @@ public final class GitAnalyzer {
         } catch (IOException e) {
             throw new RuntimeException("Git analysis failed", e);
         }
+    }
+
+    /**
+     * The project's path inside its git worktree with a trailing slash, empty when the project is
+     * the worktree, or null without a repository. Commit file paths start with it.
+     */
+    public static String projectPrefix(Path projectRoot) {
+        Path gitDir = findGitDir(projectRoot);
+        if (gitDir == null) return null;
+        try (Repository repo =
+                new FileRepositoryBuilder().setGitDir(gitDir.toFile()).readEnvironment().build()) {
+            return projectPrefix(repo, projectRoot);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static String projectPrefix(Repository repo, Path projectRoot) throws IOException {
+        Path gitWorkTree = repo.getWorkTree().toPath().toRealPath();
+        Path realProjectRoot = projectRoot.toRealPath();
+        if (realProjectRoot.equals(gitWorkTree)) return "";
+        String prefix = gitWorkTree.relativize(realProjectRoot).toString().replace('\\', '/');
+        return prefix.endsWith("/") ? prefix : prefix + "/";
     }
 
     public static boolean hasGitRepo(Path projectRoot) {

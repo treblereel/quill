@@ -27,6 +27,7 @@ import org.jboss.jandex.DotName;
 import org.jboss.jandex.IndexView;
 import org.jdbi.v3.core.Handle;
 import org.treblereel.mcp.core.ClassFileSnapshot;
+import org.treblereel.mcp.core.GitAnalyzer;
 import org.treblereel.mcp.core.Json;
 import org.treblereel.mcp.db.BeanRepository;
 import org.treblereel.mcp.db.IndexSchema;
@@ -36,6 +37,9 @@ import org.treblereel.mcp.model.ClassOccurrenceRecord;
 import org.treblereel.mcp.model.ClassRecord;
 import org.treblereel.mcp.model.DependencyRecord;
 import org.treblereel.mcp.model.ExternalBeanRecord;
+import org.treblereel.mcp.model.GitCommitFile;
+import org.treblereel.mcp.model.GitCommitRecord;
+import org.treblereel.mcp.model.GitFileStats;
 import org.treblereel.mcp.model.ModuleClasspathRecord;
 
 /**
@@ -203,6 +207,119 @@ final class DatabaseDelta {
                                                 new BeanRepository(h).findExternalBeans(null));
                                 beans.sort(Comparator.comparingInt(ExternalBeanRecord::id));
                                 return List.copyOf(beans);
+                            });
+        } catch (RuntimeException unreadable) {
+            return null;
+        }
+    }
+
+    /**
+     * The git history of the base generation when the project is still at the base's HEAD, else
+     * null. History depends on HEAD only; the class of each changed file is looked up again in
+     * {@code sourceFileToClassId}, because classes may have been added or removed since.
+     */
+    static GitAnalyzer.GitAnalysisResult reusableGit(
+            Path database,
+            Map<String, String> inputs,
+            Path projectRoot,
+            Map<String, Integer> sourceFileToClassId) {
+        if (database == null || !Files.isRegularFile(database)) return null;
+        String head = GitAnalyzer.resolveHead(projectRoot);
+        String prefix = GitAnalyzer.projectPrefix(projectRoot);
+        if (head == null || prefix == null) return null;
+        try {
+            return QuillDatabase.open(database)
+                    .withHandle(
+                            h -> {
+                                int version =
+                                        h.createQuery("PRAGMA user_version")
+                                                .mapTo(Integer.class)
+                                                .one();
+                                if (version != IndexSchema.VERSION) return null;
+                                Map<String, String> metadata = new HashMap<>();
+                                h.createQuery(
+                                                "SELECT key, value FROM metadata WHERE key IN"
+                                                        + " (:version, 'last_commit',"
+                                                        + " 'git_scanned_commits',"
+                                                        + " 'git_repository_commits')")
+                                        .bind("version", INDEXER_VERSION)
+                                        .map(
+                                                (rs, ctx) ->
+                                                        Map.entry(rs.getString(1), rs.getString(2)))
+                                        .forEach(e -> metadata.put(e.getKey(), e.getValue()));
+                                if (!head.equals(metadata.get("last_commit"))
+                                        || metadata.get(INDEXER_VERSION) == null
+                                        || !metadata.get(INDEXER_VERSION)
+                                                .equals(inputs.get(INDEXER_VERSION))
+                                        || metadata.get("git_scanned_commits") == null
+                                        || metadata.get("git_repository_commits") == null)
+                                    return null;
+                                java.util.function.Function<String, Integer> classOf =
+                                        path ->
+                                                prefix.isEmpty()
+                                                        ? sourceFileToClassId.get(path)
+                                                        : path.startsWith(prefix)
+                                                                ? sourceFileToClassId.get(
+                                                                        path.substring(
+                                                                                prefix.length()))
+                                                                : null;
+                                List<GitFileStats> stats = new ArrayList<>();
+                                h.createQuery(
+                                                "SELECT file_path, commit_count, last_modified,"
+                                                        + " last_author, first_commit,"
+                                                        + " distinct_authors FROM git_file_stats"
+                                                        + " ORDER BY id")
+                                        .map(
+                                                (rs, ctx) ->
+                                                        new GitFileStats(
+                                                                stats.size() + 1,
+                                                                rs.getString(1),
+                                                                classOf.apply(rs.getString(1)),
+                                                                rs.getInt(2),
+                                                                rs.getString(3),
+                                                                rs.getString(4),
+                                                                rs.getString(5),
+                                                                rs.getInt(6)))
+                                        .forEach(stats::add);
+                                List<GitCommitRecord> commits =
+                                        h.createQuery(
+                                                        "SELECT id, hash, short_hash, author,"
+                                                                + " author_email, committed_at,"
+                                                                + " message FROM git_commits"
+                                                                + " ORDER BY id")
+                                                .map(
+                                                        (rs, ctx) ->
+                                                                new GitCommitRecord(
+                                                                        rs.getInt(1),
+                                                                        rs.getString(2),
+                                                                        rs.getString(3),
+                                                                        rs.getString(4),
+                                                                        rs.getString(5),
+                                                                        rs.getString(6),
+                                                                        rs.getString(7)))
+                                                .list();
+                                List<GitCommitFile> files =
+                                        h.createQuery(
+                                                        "SELECT commit_id, file_path, change_type"
+                                                                + " FROM git_commit_files ORDER BY"
+                                                                + " commit_id, id")
+                                                .map(
+                                                        (rs, ctx) ->
+                                                                new GitCommitFile(
+                                                                        rs.getInt(1),
+                                                                        classOf.apply(
+                                                                                rs.getString(2)),
+                                                                        rs.getString(2),
+                                                                        rs.getString(3)))
+                                                .list();
+                                return new GitAnalyzer.GitAnalysisResult(
+                                        List.copyOf(stats),
+                                        commits,
+                                        files,
+                                        head,
+                                        head.substring(0, 7),
+                                        Integer.parseInt(metadata.get("git_scanned_commits")),
+                                        Integer.parseInt(metadata.get("git_repository_commits")));
                             });
         } catch (RuntimeException unreadable) {
             return null;

@@ -1,6 +1,7 @@
 package org.treblereel.mcp.index;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -56,6 +57,26 @@ class DatabaseDeltaTest {
     void anUpdateWithNothingChangedCopiesTheBaseAndEqualsAFreshIndex() throws Exception {
         assertEquals("unchanged_inputs", update());
         assertEqualToFresh();
+    }
+
+    @Test
+    void anUnchangedUpdateNeedsNeitherTheDependencyIndexNorHowItWasLoaded() throws Exception {
+        Path jar = root.resolve("lib/dependency.jar");
+        Files.createDirectories(jar.getParent());
+        try (var out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) {
+            out.putNextEntry(new java.util.jar.JarEntry("c/Alone.class"));
+            out.write(Files.readAllBytes(classes.resolve("c/Alone.class")));
+            out.closeEntry();
+        }
+        Files.writeString(root.resolve("target/quill-classpath.txt"), jar.toString());
+        // The first index reads the jar itself; the update would find it in the cache.
+        assertTrue(ProjectInitializer.initializeDetailed(root, true).successful());
+        org.treblereel.mcp.core.DependencyIndexer.awaitPendingCacheWrites();
+
+        assertEquals("unchanged_inputs", update());
+        assertFalse(
+                metadata("stage_timings_ms").contains("dependency_cache_read"),
+                metadata("stage_timings_ms"));
     }
 
     @Test
@@ -126,6 +147,16 @@ class DatabaseDeltaTest {
         String output = new String(process.getInputStream().readAllBytes());
         assertTrue(process.waitFor(60, TimeUnit.SECONDS));
         assertEquals(0, process.exitValue(), output);
+    }
+
+    private String metadata(String key) {
+        return QuillDatabase.open(ProjectIndexStore.findBestAvailableDb(root))
+                .withHandle(
+                        h ->
+                                h.createQuery("SELECT value FROM metadata WHERE key = :key")
+                                        .bind("key", key)
+                                        .mapTo(String.class)
+                                        .one());
     }
 
     private long count(String sql) {

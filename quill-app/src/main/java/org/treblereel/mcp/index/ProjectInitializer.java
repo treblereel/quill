@@ -21,6 +21,7 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -200,6 +201,11 @@ public class ProjectInitializer {
                 if (cause instanceof Error error) throw error;
                 throw new IllegalStateException(threadName + " failed", cause);
             }
+        }
+
+        /** False once the task finished or was cancelled. */
+        boolean running() {
+            return !future.isCancelled();
         }
 
         long elapsedMillis() {
@@ -722,13 +728,28 @@ public class ProjectInitializer {
                             + ". Build the project with Maven or Gradle, then run `quill init` again.",
                     startedAtNanos);
         Scan scan;
+        // The classpath is published before its jars are read: an unchanged update needs only it.
+        CompletableFuture<DependencyIndexer.Classpath> classpathReady = new CompletableFuture<>();
         try (BackgroundTask<DependencyIndexer.DependencyIndexResult> dependencyTask =
                 BackgroundTask.start(
                         "quill-dependency-index",
-                        () ->
-                                DependencyIndexer.buildDependencyIndex(
-                                        root, run.classesDirs(), run.classDirectorySourceSets()))) {
+                        () -> {
+                            DependencyIndexer.Classpath classpath;
+                            try {
+                                classpath =
+                                        DependencyIndexer.resolveClasspath(
+                                                root,
+                                                run.classesDirs(),
+                                                run.classDirectorySourceSets());
+                            } catch (RuntimeException | Error failure) {
+                                classpathReady.completeExceptionally(failure);
+                                throw failure;
+                            }
+                            classpathReady.complete(classpath);
+                            return DependencyIndexer.index(classpath);
+                        })) {
             ClassFileSnapshot classFiles = ClassFileSnapshot.capture(run.classesDirs());
+            timings.finish("class_snapshot");
             if (commitOnly
                     && !ProjectUpdater.compiledInputsMatch(
                             root,
@@ -740,21 +761,29 @@ public class ProjectInitializer {
                         FailureReason.WORKTREE_CHANGED,
                         "Compiled inputs changed during commit refresh; previous generation retained");
             SortedMap<String, String> classHashes = classFiles.classHashes();
+            java.util.function.Supplier<DependencyIndexer.DependencyIndexResult> dependencies =
+                    dependencyTask::await;
             DatabaseDelta.Base deltaBase = DatabaseDelta.read(incrementalBase);
+            timings.finish("delta_base_read");
             if (deltaBase != null
                     && classHashes.equals(deltaBase.classHashes())
                     && new TreeMap<>(run.inputHashes()).equals(deltaBase.sourceInputHashes())) {
-                DependencyIndexer.DependencyIndexResult dependencies = dependencyTask.await();
-                Map<String, String> inputs = deltaInputs(run, dependencies);
+                DependencyIndexer.Classpath classpath =
+                        awaitClasspath(classpathReady, dependencyTask);
+                Map<String, String> inputs =
+                        deltaInputs(run, classpath.status(), classpath.detail(), classpath.jars());
                 String mismatch =
                         DatabaseDelta.globalMismatch(deltaBase, inputs, run.moduleClasspath());
                 if (mismatch == null) {
-                    dependencies.timings().forEach(timings::record);
-                    timings.record("dependency_total", dependencyTask.elapsedMillis());
+                    dependencyTask.close();
+                    timings.record(
+                            "dependency_classpath",
+                            classpath.timings().getOrDefault("dependency_classpath", 0L));
                     timings.restart();
                     InitializationResult unchanged =
-                            refreshUnchanged(run, deltaBase, classFiles, dependencies, inputs);
+                            refreshUnchanged(run, deltaBase, classFiles, inputs);
                     if (unchanged != null) return unchanged;
+                    dependencies = () -> DependencyIndexer.index(classpath);
                 } else {
                     QuillLog.info("Delta update not possible: " + mismatch);
                     deltaBase = null;
@@ -779,9 +808,10 @@ public class ProjectInitializer {
             boolean isCdi = BeanResolver.isCdiProject(scanResult.index());
             timings.finish("application_scan");
 
-            DependencyIndexer.DependencyIndexResult depResult = dependencyTask.await();
+            boolean background = dependencyTask.running();
+            DependencyIndexer.DependencyIndexResult depResult = dependencies.get();
             depResult.timings().forEach(timings::record);
-            timings.record("dependency_total", dependencyTask.elapsedMillis());
+            if (background) timings.record("dependency_total", dependencyTask.elapsedMillis());
             scan =
                     new Scan(
                             classFiles,
@@ -803,6 +833,18 @@ public class ProjectInitializer {
                             + ")");
         }
         return analyze(run, scan);
+    }
+
+    /** The resolved classpath; a failure surfaces as the dependency task's own failure. */
+    private static DependencyIndexer.Classpath awaitClasspath(
+            CompletableFuture<DependencyIndexer.Classpath> classpath,
+            BackgroundTask<DependencyIndexer.DependencyIndexResult> task) {
+        try {
+            return classpath.join();
+        } catch (java.util.concurrent.CompletionException failed) {
+            task.await();
+            throw failed;
+        }
     }
 
     /** The application scan and dependency index of a run that analyzes classes. */
@@ -835,9 +877,13 @@ public class ProjectInitializer {
         List<ClassRecord> classes = stableIds.number(scan.result().classes());
         Map<String, Integer> classIds = new HashMap<>();
         for (ClassRecord cls : classes) classIds.put(cls.className(), cls.id());
+        timings.finish("stable_ids");
         Map<String, String> deltaInputs = deltaInputs(run, scan.dependencies());
+        timings.finish("delta_inputs");
         DatabaseDelta.Plan deltaPlan = planDelta(run, scan, deltaInputs, classIds, classes.size());
+        timings.finish("delta_plan");
         ClassFacts facts = extractClassFacts(run, scan, classIds, deltaPlan);
+        timings.finish("class_facts");
         SortedMap<String, String> sourceFileClasses = sourceFileClasses(root, classes);
         timings.finish("analysis_setup");
 
@@ -850,7 +896,15 @@ public class ProjectInitializer {
         sourceFileClasses.forEach(
                 (file, name) -> sourceFileToClassId.put(file, classIds.get(name)));
         CodeFacts code =
-                analyzeCode(run, scan, facts, classIds, beans, deltaPlan, sourceFileToClassId);
+                analyzeCode(
+                        run,
+                        scan,
+                        facts,
+                        classIds,
+                        beans,
+                        deltaPlan,
+                        sourceFileToClassId,
+                        deltaInputs);
         GitAnalyzer.GitAnalysisResult gitResult = code.git();
         List<DependencyRecord> remappedDeps = code.dependencies();
 
@@ -1196,7 +1250,8 @@ public class ProjectInitializer {
             Map<String, Integer> classIds,
             Beans beans,
             DatabaseDelta.Plan deltaPlan,
-            Map<String, Integer> sourceFileToClassId) {
+            Map<String, Integer> sourceFileToClassId,
+            Map<String, String> deltaInputs) {
         Path root = run.root();
         PhaseTimings timings = run.timings();
         Map<Integer, org.treblereel.mcp.core.KotlinSourceDebug.Info> kotlinSourceDebug =
@@ -1215,11 +1270,7 @@ public class ProjectInitializer {
         try (BackgroundTask<GitAnalyzer.GitAnalysisResult> gitTask =
                 BackgroundTask.start(
                         "quill-git-analysis",
-                        () ->
-                                GitAnalyzer.hasGitRepo(root)
-                                        ? GitAnalyzer.analyze(
-                                                root, MAX_GIT_COMMITS, sourceFileToClassId)
-                                        : GitAnalyzer.GitAnalysisResult.empty())) {
+                        () -> gitHistory(run, deltaInputs, sourceFileToClassId))) {
             remapBytecode(
                     BytecodeDependencyScanner.analyze(facts.classFiles(), classIds.keySet()),
                     classIds,
@@ -1256,6 +1307,21 @@ public class ProjectInitializer {
                 fieldAccesses,
                 kotlinSourceDebug,
                 gitResult);
+    }
+
+    /**
+     * The git history at HEAD: read from the base generation when it was built at the same HEAD by
+     * the same indexer, else walked from the repository.
+     */
+    private static GitAnalyzer.GitAnalysisResult gitHistory(
+            Run run, Map<String, String> deltaInputs, Map<String, Integer> sourceFileToClassId) {
+        GitAnalyzer.GitAnalysisResult reused =
+                DatabaseDelta.reusableGit(
+                        run.incrementalBase(), deltaInputs, run.root(), sourceFileToClassId);
+        if (reused != null) return reused;
+        return GitAnalyzer.hasGitRepo(run.root())
+                ? GitAnalyzer.analyze(run.root(), MAX_GIT_COMMITS, sourceFileToClassId)
+                : GitAnalyzer.GitAnalysisResult.empty();
     }
 
     /** Counts and details of what the analysis found. */
@@ -1304,6 +1370,7 @@ public class ProjectInitializer {
                 serviceRegistrationsJson(code.services().registrations()));
         metadata.put("framework", scan.framework());
         metadata.put("external_beans", Integer.toString(beans.external().size()));
+        metadata.put("dependency_index_detail", scan.dependencies().detail());
     }
 
     /** How a delta update writes the cloned base: table scopes and the classes it owns. */
@@ -1450,6 +1517,16 @@ public class ProjectInitializer {
      */
     private static Map<String, String> deltaInputs(
             Run run, DependencyIndexer.DependencyIndexResult dependencies) {
+        return deltaInputs(run, dependencies.status(), dependencies.detail(), dependencies.jars());
+    }
+
+    /**
+     * The dependency part is the status and a fingerprint of the jars. The detail is compared only
+     * when the classpath is not complete: a complete one says whether the index came from the
+     * cache, which is not an input.
+     */
+    private static Map<String, String> deltaInputs(
+            Run run, DependencyIndexer.Status status, String detail, List<Path> jars) {
         Path root = run.root();
         List<Path> moduleDirectories = run.moduleDirectories();
         List<Path> inputRoots = run.inputRoots();
@@ -1463,10 +1540,10 @@ public class ProjectInitializer {
                 DatabaseDelta.buildFilesFingerprint(root, moduleDirectories));
         inputs.put(
                 DatabaseDelta.DEPENDENCY_FINGERPRINT,
-                DatabaseDelta.dependencyFingerprint(
-                        dependencies.status().name(), dependencies.jars()));
-        inputs.put("dependency_index", dependencies.status().name().toLowerCase());
-        inputs.put("dependency_index_detail", dependencies.detail());
+                DatabaseDelta.dependencyFingerprint(status.name(), jars));
+        inputs.put("dependency_index", status.name().toLowerCase());
+        if (status != DependencyIndexer.Status.COMPLETE)
+            inputs.put("dependency_index_detail", detail);
         inputs.put(
                 "source_input_roots",
                 toJson(inputRoots.stream().map(root::relativize).map(Path::toString).toList()));
@@ -1533,7 +1610,6 @@ public class ProjectInitializer {
             Run run,
             DatabaseDelta.Base base,
             ClassFileSnapshot classFiles,
-            DependencyIndexer.DependencyIndexResult depResult,
             Map<String, String> deltaInputs) {
         Path root = run.root();
         PhaseTimings timings = run.timings();
@@ -1545,10 +1621,7 @@ public class ProjectInitializer {
                             ClassRecord cls = base.classes().get(name);
                             if (cls != null) sourceFileToClassId.put(path, cls.id());
                         });
-        GitAnalyzer.GitAnalysisResult gitResult =
-                GitAnalyzer.hasGitRepo(root)
-                        ? GitAnalyzer.analyze(root, MAX_GIT_COMMITS, sourceFileToClassId)
-                        : GitAnalyzer.GitAnalysisResult.empty();
+        GitAnalyzer.GitAnalysisResult gitResult = gitHistory(run, deltaInputs, sourceFileToClassId);
         timings.finish("git_analysis");
         String lastCommit = gitResult.headHash();
         String initialHead = run.initialHead();

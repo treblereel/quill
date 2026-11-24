@@ -1,15 +1,16 @@
 package org.treblereel.mcp.command;
 
-import org.treblereel.mcp.index.ProjectUpdater;
-
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.concurrent.Callable;
 import org.treblereel.mcp.core.ProjectRootFinder;
+import org.treblereel.mcp.index.ProjectUpdater;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
-@Command(name = "update", mixinStandardHelpOptions = true,
+@Command(
+        name = "update",
+        mixinStandardHelpOptions = true,
         description = "Incrementally update the project index")
 public class UpdateCommand implements Callable<Integer> {
 
@@ -31,5 +32,4 @@ public class UpdateCommand implements Callable<Integer> {
             return picocli.CommandLine.ExitCode.SOFTWARE;
         }
     }
-
 }

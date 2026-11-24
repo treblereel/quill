@@ -6,13 +6,13 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
-import org.treblereel.mcp.core.WorktreeInspector;
 import org.treblereel.mcp.core.ClassFileSnapshot;
 import org.treblereel.mcp.core.GitAnalyzer;
+import org.treblereel.mcp.core.Json;
 import org.treblereel.mcp.core.SourceFileHashes;
+import org.treblereel.mcp.core.WorktreeInspector;
 import org.treblereel.mcp.db.IndexRepository;
 import org.treblereel.mcp.db.QuillDatabase;
-import org.treblereel.mcp.core.Json;
 import org.treblereel.mcp.diagnostics.QuillLog;
 
 /** Updates index generations independently of CLI parsing. */
@@ -25,52 +25,103 @@ public final class ProjectUpdater {
     public static boolean updateAfterCommit(Path root) {
         Path normalized = root.toAbsolutePath().normalize();
         try {
-            return ProjectIndexLock.withLock(normalized, () -> {
-                Path base = ProjectIndexStore.findBestAvailableDb(normalized);
-                if (base == null) return false;
-                Map<String, String> metadata = metadata(base);
-                String head = GitAnalyzer.resolveHead(normalized);
-                if (head == null || head.equals(metadata.get("last_commit"))) return false;
-                var discovery = ProjectLayout.discoverClassesDirs(normalized, false);
-                String classes = ClassFileSnapshot.fingerprint(discovery.classesDirectories());
-                var sources = SourceFileHashes.captureInputsCached(normalized,
-                        ProjectLayout.findIndexInputRoots(normalized, discovery.outputs()));
-                if (!compiledInputsMatch(normalized, base, discovery.classesDirectories(), classes, sources)) return false;
-                QuillLog.info("Refreshing commit " + head + " from unchanged compiled inputs; no build is started.");
-                var result = ProjectInitializer.initializeLockedDetailed(normalized, true,
-                        Boolean.parseBoolean(metadata.get("compiled_before_index")), base, true);
-                if (!result.successful()) throw new IllegalStateException(result.diagnostic());
-                return true;
-            });
-        } catch (IOException failure) { throw new IllegalStateException("Could not lock commit refresh for " + normalized, failure); }
+            return ProjectIndexLock.withLock(
+                    normalized,
+                    () -> {
+                        Path base = ProjectIndexStore.findBestAvailableDb(normalized);
+                        if (base == null) return false;
+                        Map<String, String> metadata = metadata(base);
+                        String head = GitAnalyzer.resolveHead(normalized);
+                        if (head == null || head.equals(metadata.get("last_commit"))) return false;
+                        var discovery = ProjectLayout.discoverClassesDirs(normalized, false);
+                        String classes =
+                                ClassFileSnapshot.fingerprint(discovery.classesDirectories());
+                        var sources =
+                                SourceFileHashes.captureInputsCached(
+                                        normalized,
+                                        ProjectLayout.findIndexInputRoots(
+                                                normalized, discovery.outputs()));
+                        if (!compiledInputsMatch(
+                                normalized, base, discovery.classesDirectories(), classes, sources))
+                            return false;
+                        QuillLog.info(
+                                "Refreshing commit "
+                                        + head
+                                        + " from unchanged compiled inputs; no build is started.");
+                        var result =
+                                ProjectInitializer.initializeLockedDetailed(
+                                        normalized,
+                                        true,
+                                        Boolean.parseBoolean(metadata.get("compiled_before_index")),
+                                        base,
+                                        true);
+                        if (!result.successful())
+                            throw new IllegalStateException(result.diagnostic());
+                        return true;
+                    });
+        } catch (IOException failure) {
+            throw new IllegalStateException(
+                    "Could not lock commit refresh for " + normalized, failure);
+        }
     }
 
     private static Map<String, String> metadata(Path database) {
-        return QuillDatabase.open(database).withHandle(handle -> new IndexRepository(handle).getMetadata());
+        return QuillDatabase.open(database)
+                .withHandle(handle -> new IndexRepository(handle).getMetadata());
     }
 
-    static boolean compiledInputsMatch(Path root, Path database, List<Path> directories,
-            String classes, Map<String, String> sources) {
+    static boolean compiledInputsMatch(
+            Path root,
+            Path database,
+            List<Path> directories,
+            String classes,
+            Map<String, String> sources) {
         Map<String, String> metadata = metadata(database);
         if (!Boolean.parseBoolean(metadata.get("compiled_before_index"))
                 && !"0".equals(metadata.get("indexed_structural_changed_files"))) return false;
         try {
-            String key = metadata.containsKey("source_input_hashes") ? "source_input_hashes" : "java_source_hashes";
-            if (key.equals("java_source_hashes") && sources.keySet().stream().anyMatch(path -> !path.endsWith(".java"))) return false;
-            return JSON.valueToTree(sources).equals(JSON.readTree(metadata.getOrDefault(key, "null")))
-                    && metadata.getOrDefault("state_fingerprint", "").equals(ProjectLayout.computeStateFingerprint(
-                            root, directories, classes, "unknown".equals(metadata.get("last_commit")) ? null : metadata.get("last_commit")));
-        } catch (IOException invalid) { return false; }
+            String key =
+                    metadata.containsKey("source_input_hashes")
+                            ? "source_input_hashes"
+                            : "java_source_hashes";
+            if (key.equals("java_source_hashes")
+                    && sources.keySet().stream().anyMatch(path -> !path.endsWith(".java")))
+                return false;
+            return JSON.valueToTree(sources)
+                            .equals(JSON.readTree(metadata.getOrDefault(key, "null")))
+                    && metadata.getOrDefault("state_fingerprint", "")
+                            .equals(
+                                    ProjectLayout.computeStateFingerprint(
+                                            root,
+                                            directories,
+                                            classes,
+                                            "unknown".equals(metadata.get("last_commit"))
+                                                    ? null
+                                                    : metadata.get("last_commit")));
+        } catch (IOException invalid) {
+            return false;
+        }
     }
 
-    static boolean hasCompiledOutputChanges(Path root, Map<String, String> metadata, List<Path> directories) {
-        if (directories.isEmpty() || !metadata.containsKey("state_fingerprint") || !metadata.containsKey("last_commit")) return true;
+    static boolean hasCompiledOutputChanges(
+            Path root, Map<String, String> metadata, List<Path> directories) {
+        if (directories.isEmpty()
+                || !metadata.containsKey("state_fingerprint")
+                || !metadata.containsKey("last_commit")) return true;
         try {
-            return !metadata.get("state_fingerprint").equals(ProjectLayout.computeStateFingerprint(root, directories,
-                    ClassFileSnapshot.fingerprint(directories), "unknown".equals(metadata.get("last_commit")) ? null : metadata.get("last_commit")));
+            return !metadata.get("state_fingerprint")
+                    .equals(
+                            ProjectLayout.computeStateFingerprint(
+                                    root,
+                                    directories,
+                                    ClassFileSnapshot.fingerprint(directories),
+                                    "unknown".equals(metadata.get("last_commit"))
+                                            ? null
+                                            : metadata.get("last_commit")));
         } catch (RuntimeException outputsInFlux) {
             QuillLog.swallowed(outputsInFlux);
-            // A build deleting or rewriting classes during the walk; the next observation settles it.
+            // A build deleting or rewriting classes during the walk; the next observation settles
+            // it.
             return true;
         }
     }
@@ -84,23 +135,27 @@ public final class ProjectUpdater {
         }
     }
 
-    public static void update(Path root, boolean force, Consumer<String> output) throws IOException {
+    public static void update(Path root, boolean force, Consumer<String> output)
+            throws IOException {
         update(root, force, output, false);
     }
 
-    private static void update(Path root, boolean force, Consumer<String> output, boolean externallyCompiled) throws IOException {
+    private static void update(
+            Path root, boolean force, Consumer<String> output, boolean externallyCompiled)
+            throws IOException {
         Path normalized = root.toAbsolutePath().normalize();
-        ProjectIndexLock.withLock(normalized, () -> {
-            updateLocked(normalized, output, externallyCompiled, force);
-            return null;
-        });
+        ProjectIndexLock.withLock(
+                normalized,
+                () -> {
+                    updateLocked(normalized, output, externallyCompiled, force);
+                    return null;
+                });
     }
 
     private static void updateLocked(
             Path root, Consumer<String> output, boolean externallyCompiled, boolean force) {
         Path exactDb = ProjectIndexStore.findExactDbForHead(root);
-        Path existingDb = exactDb != null
-                ? exactDb : ProjectIndexStore.findBestAvailableDb(root);
+        Path existingDb = exactDb != null ? exactDb : ProjectIndexStore.findBestAvailableDb(root);
         if (existingDb == null) {
             output.accept("No existing index found. Running full init...");
             runInit(root, null, externallyCompiled);
@@ -114,8 +169,8 @@ public final class ProjectUpdater {
             return;
         }
 
-        boolean refreshCompiledSnapshot = externallyCompiled
-                && requiresPostCompileRefresh(root, existingDb);
+        boolean refreshCompiledSnapshot =
+                externallyCompiled && requiresPostCompileRefresh(root, existingDb);
         if (!force && !refreshCompiledSnapshot && !hasProjectChanges(root, existingDb)) {
             output.accept("Index is up to date — project fingerprint has not changed.");
             return;
@@ -133,9 +188,13 @@ public final class ProjectUpdater {
 
     public static boolean requiresPostCompileRefresh(Path root, Path dbPath) {
         try {
-            Map<String, String> meta = QuillDatabase.open(dbPath).withHandle(repositoryHandle1 -> new IndexRepository(repositoryHandle1).getMetadata());
-            boolean compiledSnapshot = Boolean.parseBoolean(
-                    meta.getOrDefault("compiled_before_index", "false"));
+            Map<String, String> meta =
+                    QuillDatabase.open(dbPath)
+                            .withHandle(
+                                    repositoryHandle1 ->
+                                            new IndexRepository(repositoryHandle1).getMetadata());
+            boolean compiledSnapshot =
+                    Boolean.parseBoolean(meta.getOrDefault("compiled_before_index", "false"));
             return !compiledSnapshot && WorktreeInspector.inspect(root).structuralDirty();
         } catch (Exception e) {
             QuillLog.swallowed(e);
@@ -147,7 +206,10 @@ public final class ProjectUpdater {
     public static boolean hasProjectChanges(Path root, Path dbPath) {
         try {
             var jdbi = QuillDatabase.open(dbPath);
-            Map<String, String> meta = jdbi.withHandle(repositoryHandle2 -> new IndexRepository(repositoryHandle2).getMetadata());
+            Map<String, String> meta =
+                    jdbi.withHandle(
+                            repositoryHandle2 ->
+                                    new IndexRepository(repositoryHandle2).getMetadata());
             List<Path> classesDirs = ProjectInitializer.findClassesDirs(root);
             return hasProjectChanges(root, meta, classesDirs);
         } catch (Exception e) {
@@ -156,17 +218,22 @@ public final class ProjectUpdater {
         }
     }
 
-    static boolean hasProjectChanges(Path root, Map<String, String> metadata, List<Path> classesDirs) {
+    static boolean hasProjectChanges(
+            Path root, Map<String, String> metadata, List<Path> classesDirs) {
         try {
             String indexedFingerprint = metadata.get("state_fingerprint");
-            if (indexedFingerprint == null || indexedFingerprint.isBlank() || classesDirs.isEmpty()) return true;
+            if (indexedFingerprint == null || indexedFingerprint.isBlank() || classesDirs.isEmpty())
+                return true;
             String currentFingerprint = ProjectLayout.computeStateFingerprint(root, classesDirs);
             String indexedWorktree = metadata.get("indexed_structure_fingerprint");
             WorktreeInspector.Snapshot worktree = WorktreeInspector.inspect(root);
             String indexedInputs = metadata.get("indexed_input_fingerprint");
-            boolean worktreeChanged = indexedInputs != null
-                    ? !indexedInputs.equals(worktree.indexInputFingerprint())
-                    : indexedWorktree != null ? !indexedWorktree.equals(worktree.structuralFingerprint()) : worktree.structuralDirty();
+            boolean worktreeChanged =
+                    indexedInputs != null
+                            ? !indexedInputs.equals(worktree.indexInputFingerprint())
+                            : indexedWorktree != null
+                                    ? !indexedWorktree.equals(worktree.structuralFingerprint())
+                                    : worktree.structuralDirty();
             return !indexedFingerprint.equals(currentFingerprint) || worktreeChanged;
         } catch (Exception unavailable) {
             QuillLog.swallowed(unavailable);
@@ -179,8 +246,8 @@ public final class ProjectUpdater {
                 ProjectInitializer.initializeLockedDetailed(
                         root, true, externallyCompiled, incrementalBase);
         if (!result.successful()) {
-            throw new IllegalStateException(result.diagnostic()
-                    + " (after " + result.elapsedMillis() + " ms)");
+            throw new IllegalStateException(
+                    result.diagnostic() + " (after " + result.elapsedMillis() + " ms)");
         }
     }
 }

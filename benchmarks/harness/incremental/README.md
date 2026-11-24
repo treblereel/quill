@@ -207,3 +207,22 @@ after:
 | class_added | 630 / **352** ms | 113 / 116 ms |
 | class_body | 648 / **418** ms | 118 / 118 ms |
 | class_removed | 582 / **328** ms | 118 / 120 ms |
+
+## Dependency index on demand (2026-11-24)
+
+Measurement note: the clones' compile receipts named the fixture directories, so test-output
+staleness checks never matched and rehashed fixture trees the content-hash cache does not keep
+(files outside the project). The receipts in the scratch clones now name the clones; on them the
+check costs ~90 ms on Apollo and ~15 ms on cryostat, and earlier rows overstate it.
+
+The dependency task resolves the classpath at once but reads the jars only when the run asks for
+them: right after the class and input hashes differ from the base (so the read still overlaps the
+application scan), never on an update with unchanged inputs, where the read only took cores from
+the checks before it was cancelled. Two passes, all 48 runs equal to a fresh index. Mean wall
+seconds / user CPU seconds, before / after:
+
+| scenario | Apollo | cryostat |
+|---|---|---|
+| no_change | 1.8 / 2.0 -> **1.2 / 0.6** | 1.1 / 1.5 -> **0.6 / 0.3** |
+| commit_only | 1.6 / 1.9 -> **1.2 / 0.6** | 1.1 / 1.5 -> **0.6 / 0.3** |
+| class_body | 2.4 / 2.5 -> 2.5 / 2.6 | 1.8 / 2.1 -> 1.8 / 2.0 |

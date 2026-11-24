@@ -733,6 +733,9 @@ public class ProjectInitializer {
         Scan scan;
         // The classpath is published before its jars are read: an unchanged update needs only it.
         CompletableFuture<DependencyIndexer.Classpath> classpathReady = new CompletableFuture<>();
+        // Its jars are read only once the run needs them: an update with unchanged inputs never
+        // does, and a read beside it would take the cores it uses.
+        CompletableFuture<Void> indexWanted = new CompletableFuture<>();
         try (BackgroundTask<DependencyIndexer.DependencyIndexResult> dependencyTask =
                 BackgroundTask.start(
                         "quill-dependency-index",
@@ -749,6 +752,7 @@ public class ProjectInitializer {
                                 throw failure;
                             }
                             classpathReady.complete(classpath);
+                            indexWanted.join();
                             return DependencyIndexer.index(classpath);
                         })) {
             ClassFileSnapshot classFiles = ClassFileSnapshot.capture(run.classesDirs());
@@ -778,6 +782,7 @@ public class ProjectInitializer {
                 String mismatch =
                         DatabaseDelta.globalMismatch(deltaBase, inputs, run.moduleClasspath());
                 if (mismatch == null) {
+                    indexWanted.cancel(false);
                     dependencyTask.close();
                     timings.record(
                             "dependency_classpath",
@@ -792,6 +797,7 @@ public class ProjectInitializer {
                     deltaBase = null;
                 }
             }
+            indexWanted.complete(null);
             JandexScanner.ScanResult scanResult =
                     JandexScanner.scan(
                             classFiles,
@@ -824,6 +830,9 @@ public class ProjectInitializer {
                             isSpring,
                             isCdi,
                             depResult);
+        } finally {
+            // Releases a dependency task still waiting when the run ends early.
+            indexWanted.cancel(false);
         }
         timings.restart();
         DependencyIndexer.DependencyIndexResult depResult = scan.dependencies();

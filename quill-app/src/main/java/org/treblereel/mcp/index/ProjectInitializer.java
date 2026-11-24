@@ -685,7 +685,7 @@ public class ProjectInitializer {
         }
         Map<Integer, String> classKeys = new HashMap<>();
         for (ClassRecord cls : classes)
-            classKeys.put(cls.id(), StableIds.classKey(cls.className(), cls.sourceSet()));
+            classKeys.put(cls.id(), StableIds.classKey(cls.className()));
         PersistedResolution persisted =
                 stableIds.number(
                         mergePersistedResolutions(persistedParts, isSpring && isCdi), classKeys);

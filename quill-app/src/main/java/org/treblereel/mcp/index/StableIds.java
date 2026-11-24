@@ -18,10 +18,11 @@ import org.treblereel.mcp.model.ResolutionTrace;
 /**
  * Ids of classes, beans and injection points kept from the incremental base generation, so one
  * added class no longer renumbers every later row and the row delta stays the size of the change.
- * Rows are matched by name: a class by name and source set, a bean by its class, kind, producer
- * member and types, an injection point by its bean, kind, member, type and position among equal
- * ones. New rows get ids above the base's highest; an id whose row is gone is not handed out again.
- * Without a base, ids run 1..N in encounter order, as before.
+ * Rows are matched by name: a class by its name (unique in an index; the source set is not known
+ * yet when classes are numbered), a bean by its class, kind, producer member and types, an
+ * injection point by its bean, kind, member, type and position among equal ones. New rows get ids
+ * above the base's highest; an id whose row is gone is not handed out again. Without a base, ids
+ * run 1..N in encounter order, as before.
  */
 final class StableIds {
 
@@ -68,13 +69,11 @@ final class StableIds {
                             handle -> {
                                 Map<Integer, String> classKeys = new HashMap<>();
                                 Map<String, Integer> classes = new HashMap<>();
-                                handle.createQuery("SELECT id, class_name, source_set FROM classes")
+                                handle.createQuery("SELECT id, class_name FROM classes")
                                         .map(
                                                 (rs, ctx) -> {
                                                     String key =
-                                                            classKey(
-                                                                    rs.getString("class_name"),
-                                                                    rs.getString("source_set"));
+                                                            classKey(rs.getString("class_name"));
                                                     classKeys.put(rs.getInt("id"), key);
                                                     classes.put(key, rs.getInt("id"));
                                                     return null;
@@ -140,15 +139,14 @@ final class StableIds {
     }
 
     /** The class's id: the base's for a known class, else the next unused one. */
-    int classId(String className, String sourceSet) {
-        return classes.computeIfAbsent(classKey(className, sourceSet), key -> nextClass++);
+    int classId(String className) {
+        return classes.computeIfAbsent(classKey(className), key -> nextClass++);
     }
 
     /** Classes in scan order with their stable ids. */
     List<ClassRecord> number(List<ClassRecord> scanned) {
         List<ClassRecord> numbered = new ArrayList<>(scanned.size());
-        for (ClassRecord cls : scanned)
-            numbered.add(cls.withId(classId(cls.className(), cls.sourceSet())));
+        for (ClassRecord cls : scanned) numbered.add(cls.withId(classId(cls.className())));
         return numbered;
     }
 
@@ -265,8 +263,8 @@ final class StableIds {
                 List.copyOf(beanRows), List.copyOf(pointRows), dependencies);
     }
 
-    static String classKey(String className, String sourceSet) {
-        return className + "\u0000" + (sourceSet == null ? "main" : sourceSet);
+    static String classKey(String className) {
+        return className;
     }
 
     private static String beanBase(

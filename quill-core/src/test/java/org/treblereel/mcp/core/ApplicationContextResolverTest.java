@@ -43,7 +43,7 @@ class ApplicationContextResolverTest {
                 ApplicationContextResolver.refine(
                                 List.of(point),
                                 beans,
-                                classes,
+                                numbered(classes),
                                 List.of(),
                                 List.of(
                                         context("app-one", "app-one", 0),
@@ -53,6 +53,55 @@ class ApplicationContextResolverTest {
         assertEquals(ResolutionStatus.RESOLVED, refined.resolutionStatus());
         assertEquals(2, refined.resolvedBeanId());
         assertEquals(ResolutionReason.UNIQUE_CONTEXT_CANDIDATE, refined.resolutionReason());
+    }
+
+    /**
+     * Incremental preparation keeps class ids across generations, so an id is no longer the class's
+     * position in the list: a class added in between takes a higher id.
+     */
+    @Test
+    void classesAreFoundByTheirIdNotTheirPosition() {
+        List<ClassRecord> classes =
+                List.of(
+                        cls("example.Added", "app-two").withId(9),
+                        cls("example.Consumer", "app-one").withId(1),
+                        cls("example.OneService", "app-one").withId(2),
+                        cls("example.TwoService", "app-two").withId(3));
+        List<BeanRecord> beans =
+                List.of(
+                        bean(1, 1, "example.Consumer", false),
+                        bean(2, 2, "example.Service", false),
+                        bean(3, 3, "example.Service", false));
+        InjectionPointRecord point =
+                InjectionPointRecord.staticAnalysis(
+                        1,
+                        1,
+                        "FIELD",
+                        "example.Service",
+                        List.of("@Default"),
+                        "service",
+                        null,
+                        true,
+                        InjectionPointRecord.STATIC_CDI);
+
+        InjectionPointRecord refined =
+                ApplicationContextResolver.refine(
+                                List.of(point),
+                                beans,
+                                numbered(classes),
+                                List.of(),
+                                List.of(
+                                        context("app-one", "app-one", 0),
+                                        context("app-two", "app-two", 0)))
+                        .getFirst();
+
+        assertEquals(2, refined.resolvedBeanId(), refined.toString());
+        assertEquals(
+                List.of("example.OneService", "example.TwoService"),
+                refined.resolutionTrace().candidates().stream()
+                        .map(candidate -> candidate.className())
+                        .sorted()
+                        .toList());
     }
 
     @Test
@@ -83,7 +132,7 @@ class ApplicationContextResolverTest {
                 ApplicationContextResolver.refine(
                                 List.of(point),
                                 beans,
-                                classes,
+                                numbered(classes),
                                 List.of(),
                                 List.of(
                                         context("app-one", "app-one", 0),
@@ -125,7 +174,7 @@ class ApplicationContextResolverTest {
                 ApplicationContextResolver.refine(
                                 List.of(point),
                                 beans,
-                                classes,
+                                numbered(classes),
                                 List.of(),
                                 List.of(
                                         context("app-one", "app-one", 0),
@@ -159,7 +208,7 @@ class ApplicationContextResolverTest {
                 ApplicationContextResolver.refine(
                                 List.of(point),
                                 beans,
-                                classes,
+                                numbered(classes),
                                 List.of(),
                                 List.of(context("app", "app", 0)))
                         .getFirst();
@@ -204,7 +253,7 @@ class ApplicationContextResolverTest {
                 ApplicationContextResolver.refine(
                                 List.of(point),
                                 beans,
-                                classes,
+                                numbered(classes),
                                 List.of(),
                                 List.of(context("app", "app", 0)))
                         .getFirst();
@@ -241,7 +290,7 @@ class ApplicationContextResolverTest {
                 ApplicationContextResolver.refine(
                                 List.of(point),
                                 beans,
-                                classes,
+                                numbered(classes),
                                 List.of(),
                                 List.of(context("app", "app", 0), context("app", "shared", 1)))
                         .getFirst();
@@ -315,7 +364,7 @@ class ApplicationContextResolverTest {
                 ApplicationContextResolver.refine(
                         List.of(point, delegate),
                         beans,
-                        classes,
+                        numbered(classes),
                         List.of(),
                         List.of(context("app", "app", 0)));
         assertEquals(2, result.getFirst().resolvedBeanId());
@@ -377,7 +426,7 @@ class ApplicationContextResolverTest {
                 ApplicationContextResolver.refine(
                         List.of(production, test),
                         beans,
-                        classes,
+                        numbered(classes),
                         List.of(),
                         List.of(
                                 context("app", "app", 0),
@@ -423,13 +472,24 @@ class ApplicationContextResolverTest {
                 ApplicationContextResolver.refine(
                                 List.of(point),
                                 beans,
-                                classes,
+                                numbered(classes),
                                 List.of(),
                                 List.of(context("app", "app", 0)))
                         .getFirst();
 
         assertEquals(ResolutionStatus.RESOLVED, refined.resolutionStatus(), refined.toString());
         assertEquals(2, refined.resolvedBeanId());
+    }
+
+    /** Classes without an id take their position, as a fresh preparation numbers them. */
+    private static List<ClassRecord> numbered(List<ClassRecord> classes) {
+        return java.util.stream.IntStream.range(0, classes.size())
+                .mapToObj(
+                        i ->
+                                classes.get(i).id() == 0
+                                        ? classes.get(i).withId(i + 1)
+                                        : classes.get(i))
+                .toList();
     }
 
     private static ClassRecord testCls(String name, String module) {

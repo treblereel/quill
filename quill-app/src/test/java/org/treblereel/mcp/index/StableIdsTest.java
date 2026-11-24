@@ -26,16 +26,12 @@ class StableIdsTest {
     void aNewClassSortedFirstLeavesExistingIdsAlone() {
         var ids =
                 StableIds.of(
-                        Map.of(
-                                StableIds.classKey("b.B", null),
-                                1,
-                                StableIds.classKey("c.C", null),
-                                2),
+                        Map.of(StableIds.classKey("b.B"), 1, StableIds.classKey("c.C"), 2),
                         Map.of(),
                         Map.of());
-        assertEquals(3, ids.classId("a.A", null));
-        assertEquals(1, ids.classId("b.B", null));
-        assertEquals(2, ids.classId("c.C", null));
+        assertEquals(3, ids.classId("a.A"));
+        assertEquals(1, ids.classId("b.B"));
+        assertEquals(2, ids.classId("c.C"));
     }
 
     @Test
@@ -43,24 +39,24 @@ class StableIdsTest {
         var ids =
                 StableIds.of(
                         Map.of(
-                                StableIds.classKey("a.A", null),
+                                StableIds.classKey("a.A"),
                                 1,
-                                StableIds.classKey("b.B", null),
+                                StableIds.classKey("b.B"),
                                 2,
-                                StableIds.classKey("c.C", null),
+                                StableIds.classKey("c.C"),
                                 3),
                         Map.of(),
                         Map.of());
-        assertEquals(1, ids.classId("a.A", null));
-        assertEquals(3, ids.classId("c.C", null));
-        assertEquals(4, ids.classId("d.D", null), "b.B's id 2 stays unused");
+        assertEquals(1, ids.classId("a.A"));
+        assertEquals(3, ids.classId("c.C"));
+        assertEquals(4, ids.classId("d.D"), "b.B's id 2 stays unused");
     }
 
     @Test
     void freshPreparationNumbersFromOne() {
         var ids = StableIds.none();
-        assertEquals(1, ids.classId("z.Z", null));
-        assertEquals(2, ids.classId("a.A", null));
+        assertEquals(1, ids.classId("z.Z"));
+        assertEquals(2, ids.classId("a.A"));
     }
 
     @Test
@@ -105,9 +101,9 @@ class StableIdsTest {
                                 List.of()),
                         Map.of(
                                 1,
-                                StableIds.classKey("x.Consumer", null),
+                                StableIds.classKey("x.Consumer"),
                                 2,
-                                StableIds.classKey("x.Service", null)));
+                                StableIds.classKey("x.Service")));
 
         assertEquals(List.of(5, 6), numbered.beans().stream().map(BeanRecord::id).toList());
         assertEquals(
@@ -172,8 +168,38 @@ class StableIdsTest {
         assertEquals(before.get("z.Last"), after.get("z.Last"), after.toString());
     }
 
+    @Test
+    void aTestSourceClassKeepsItsIdOnAnUnchangedUpdate() throws Exception {
+        Files.writeString(
+                root.resolve("pom.xml"),
+                "<project><modelVersion>4.0.0</modelVersion><groupId>p</groupId>"
+                        + "<artifactId>stable</artifactId><version>1</version></project>");
+        Path classes = Files.createDirectories(root.resolve("target/classes"));
+        Path testClasses = Files.createDirectories(root.resolve("target/test-classes"));
+        Files.writeString(root.resolve("target/quill-classpath.txt"), "");
+        compile(classes, "m/Middle.java", "package m; public class Middle {}");
+        compile(
+                testClasses,
+                "src/test/java",
+                "a/AProbeTest.java",
+                "package a; public class AProbeTest {}");
+        assertTrue(ProjectInitializer.initializeDetailed(root, true).successful());
+        Map<String, Integer> before = classIds();
+
+        Path base = ProjectIndexStore.findBestAvailableDb(root);
+        var result = ProjectInitializer.initializeLockedDetailed(root, true, false, base);
+        assertTrue(result.successful(), result.diagnostic());
+
+        assertEquals(before, classIds());
+    }
+
     private void compile(Path classes, String path, String source) throws Exception {
-        Path file = root.resolve("src/main/java").resolve(path);
+        compile(classes, "src/main/java", path, source);
+    }
+
+    private void compile(Path classes, String sourceRoot, String path, String source)
+            throws Exception {
+        Path file = root.resolve(sourceRoot).resolve(path);
         Files.createDirectories(file.getParent());
         Files.writeString(file, source);
         assertEquals(

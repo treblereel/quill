@@ -36,7 +36,7 @@ public final class ApplicationContextResolver {
         Map<Integer, BeanRecord> beansById = new HashMap<>();
         beans.forEach(bean -> beansById.put(bean.id(), bean));
         Map<Integer, ClassRecord> classesById = new HashMap<>();
-        for (int i = 0; i < classes.size(); i++) classesById.put(i + 1, classes.get(i));
+        classes.forEach(cls -> classesById.put(cls.id(), cls));
         Map<Integer, Set<String>> modulesByClass = modulesByClass(classesById, occurrences);
         Map<String, Set<String>> visibleByApplication = new LinkedHashMap<>();
         for (ModuleClasspathRecord entry : moduleClasspath) {

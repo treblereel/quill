@@ -10,6 +10,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -27,12 +28,14 @@ import org.jboss.jandex.IndexView;
 import org.jdbi.v3.core.Handle;
 import org.treblereel.mcp.core.ClassFileSnapshot;
 import org.treblereel.mcp.core.Json;
+import org.treblereel.mcp.db.BeanRepository;
 import org.treblereel.mcp.db.IndexSchema;
 import org.treblereel.mcp.db.QuillDatabase;
 import org.treblereel.mcp.diagnostics.QuillLog;
 import org.treblereel.mcp.model.ClassOccurrenceRecord;
 import org.treblereel.mcp.model.ClassRecord;
 import org.treblereel.mcp.model.DependencyRecord;
+import org.treblereel.mcp.model.ExternalBeanRecord;
 import org.treblereel.mcp.model.ModuleClasspathRecord;
 
 /**
@@ -161,6 +164,47 @@ final class DatabaseDelta {
         } catch (RuntimeException unreadable) {
             QuillLog.info(
                     "Delta update not possible: unreadable base (" + unreadable.getMessage() + ")");
+            return null;
+        }
+    }
+
+    /**
+     * The external beans of the base generation when they still hold, else null. They are read from
+     * the dependency jars only, so they hold while the jar fingerprint and the indexer version
+     * match the base's.
+     */
+    static List<ExternalBeanRecord> reusableExternalBeans(
+            Path database, Map<String, String> inputs) {
+        if (database == null || !Files.isRegularFile(database)) return null;
+        try {
+            return QuillDatabase.open(database)
+                    .withHandle(
+                            h -> {
+                                int version =
+                                        h.createQuery("PRAGMA user_version")
+                                                .mapTo(Integer.class)
+                                                .one();
+                                if (version != IndexSchema.VERSION) return null;
+                                for (String key :
+                                        List.of(DEPENDENCY_FINGERPRINT, INDEXER_VERSION)) {
+                                    String stored =
+                                            h.createQuery(
+                                                            "SELECT value FROM metadata WHERE key ="
+                                                                    + " :key")
+                                                    .bind("key", key)
+                                                    .mapTo(String.class)
+                                                    .findOne()
+                                                    .orElse(null);
+                                    if (stored == null || !stored.equals(inputs.get(key)))
+                                        return null;
+                                }
+                                List<ExternalBeanRecord> beans =
+                                        new ArrayList<>(
+                                                new BeanRepository(h).findExternalBeans(null));
+                                beans.sort(Comparator.comparingInt(ExternalBeanRecord::id));
+                                return List.copyOf(beans);
+                            });
+        } catch (RuntimeException unreadable) {
             return null;
         }
     }

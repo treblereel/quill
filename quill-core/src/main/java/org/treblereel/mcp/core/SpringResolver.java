@@ -80,6 +80,16 @@ public final class SpringResolver {
 
     public static BeanResolver.ResolutionResult resolve(
             IndexView applicationIndex, IndexView dependencyIndex) {
+        return resolve(applicationIndex, dependencyIndex, true);
+    }
+
+    /**
+     * Resolves the beans of {@code applicationIndex}. With {@code classReferences} false the
+     * CLASS_REFERENCE graph between non-bean classes is not built (see {@link
+     * BeanResolver#resolve(IndexView, IndexView, Map, boolean)}).
+     */
+    public static BeanResolver.ResolutionResult resolve(
+            IndexView applicationIndex, IndexView dependencyIndex, boolean classReferences) {
         IndexView lookupIndex =
                 dependencyIndex != null
                         ? CompositeIndex.create(applicationIndex, dependencyIndex)
@@ -215,8 +225,9 @@ public final class SpringResolver {
                             ipIdSeq);
         }
 
-        BeanResolver.addNonBeanDependencies(
-                applicationIndex, beanRecords, depRecords, classNameToId);
+        if (classReferences)
+            BeanResolver.addNonBeanDependencies(
+                    applicationIndex, beanRecords, depRecords, classNameToId);
 
         ipRecords.replaceAll(InjectionPointRecord::asSpringResolvable);
         return new BeanResolver.ResolutionResult(

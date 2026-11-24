@@ -92,3 +92,23 @@ git_analysis 0.8-1.3. Only B skips the analysis when inputs are unchanged (no_ch
 commit_only take half the time). On a class change the global stages bound all three: per-class
 extraction is small on projects of this size, so A's bytecode cache barely shows here (on caseflows
 bytecode_analysis is 16-22 s), and C helps only multi-module projects.
+
+## Bean resolution after B (2026-11-24)
+
+A JFR profile of `init` on Apollo put 35% of bean_resolution in the external bean scan, 21% in
+sorting classes by name (the name rendered on every comparison) and 15% in the CLASS_REFERENCE
+graph, which mixed Spring and CDI projects and dependency scans throw away. The change: sort keys
+computed once, the graph built only when it is kept, and external beans read back from the base
+database while the dependency jar fingerprint and the indexer version are unchanged (they depend on
+the jars only). Same clones, native binaries, two passes in opposite order, every run equal to a
+fresh index. Mean wall seconds (user CPU) of `quill update`:
+
+| scenario | Apollo B | after | cryostat B | after |
+|---|---|---|---|---|
+| no_change | 3.7 (2.8) | 2.8 (2.8) | 1.8 (2.0) | 1.9 (1.9) |
+| class_added | 6.7 (5.9) | **4.2** (4.1) | 4.2 (3.5) | **3.1** (2.7) |
+| class_body | 7.1 (5.9) | **5.1** (4.2) | 3.7 (3.6) | **2.5** (2.6) |
+| class_removed | 6.2 (5.8) | **4.0** (4.1) | 3.3 (3.5) | **2.2** (2.4) |
+
+On a class change Apollo saves ~2 s and cryostat ~1 s of wall and CPU; no_change was already the
+path without analysis.

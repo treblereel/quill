@@ -41,11 +41,12 @@ public final class ExternalBeanScanner {
         if (SpringResolver.isSpringProject(dependencyIndex)) {
             resolutions.add(
                     new FrameworkResolution(
-                            "spring", SpringResolver.resolve(dependencyIndex, null)));
+                            "spring", SpringResolver.resolve(dependencyIndex, null, false)));
         }
         if (BeanResolver.isCdiProject(dependencyIndex)) {
             resolutions.add(
-                    new FrameworkResolution("cdi", BeanResolver.resolve(dependencyIndex, null)));
+                    new FrameworkResolution(
+                            "cdi", BeanResolver.resolve(dependencyIndex, null, Map.of(), false)));
         }
         if (resolutions.isEmpty()) return List.of();
 

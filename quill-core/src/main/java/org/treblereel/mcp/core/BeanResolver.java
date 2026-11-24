@@ -96,6 +96,19 @@ public final class BeanResolver {
             IndexView applicationIndex,
             IndexView dependencyIndex,
             Map<String, String> frameworkScopes) {
+        return resolve(applicationIndex, dependencyIndex, frameworkScopes, true);
+    }
+
+    /**
+     * Resolves the beans of {@code applicationIndex}. With {@code classReferences} false the
+     * CLASS_REFERENCE graph between non-bean classes is not built; callers that drop it (mixed
+     * Spring and CDI projects, dependency scans) skip its cost.
+     */
+    public static ResolutionResult resolve(
+            IndexView applicationIndex,
+            IndexView dependencyIndex,
+            Map<String, String> frameworkScopes,
+            boolean classReferences) {
         IndexView lookup =
                 dependencyIndex == null
                         ? applicationIndex
@@ -106,10 +119,7 @@ public final class BeanResolver {
         Map<String, Integer> classIds = new LinkedHashMap<>();
         Map<DotName, Integer> classBeanIds = new HashMap<>();
         Map<MethodInfo, Integer> producerIds = new HashMap<>();
-        List<ClassInfo> classes =
-                applicationIndex.getKnownClasses().stream()
-                        .sorted(Comparator.comparing(c -> c.name().toString()))
-                        .toList();
+        List<ClassInfo> classes = sortedByName(applicationIndex.getKnownClasses());
         int nextBean = 1;
         for (ClassInfo c : classes) {
             boolean declared = isBeanClass(c, lookup);
@@ -307,13 +317,23 @@ public final class BeanResolver {
         classIds.forEach((name, id) -> classNames.put(id, name));
         reResolveUnresolved(beans, ips, deps, specializedBeans, classNames);
         ips.replaceAll(ip -> ip.resolvedBeanId() == null ? ip.asCdiBuiltin() : ip);
-        addNonBeanDependencies(applicationIndex, beans, deps, classIds);
+        if (classReferences) addNonBeanDependencies(applicationIndex, beans, deps, classIds);
         return new ResolutionResult(
                 beans.stream().map(bean -> bean.withFramework(BeanRecord.CDI)).toList(),
                 ips,
                 deps,
                 classIds,
                 List.of());
+    }
+
+    /** Classes ordered by name; each name is rendered once, not on every comparison. */
+    static List<ClassInfo> sortedByName(Collection<ClassInfo> classes) {
+        List<Map.Entry<String, ClassInfo>> named = new ArrayList<>(classes.size());
+        for (ClassInfo c : classes) named.add(Map.entry(c.name().toString(), c));
+        named.sort(Map.Entry.comparingByKey());
+        List<ClassInfo> result = new ArrayList<>(named.size());
+        for (Map.Entry<String, ClassInfo> entry : named) result.add(entry.getValue());
+        return List.copyOf(result);
     }
 
     /**

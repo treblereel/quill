@@ -784,8 +784,11 @@ public class ProjectInitializer {
         timings.finish("analysis_setup");
 
         List<BeanResolver.ResolutionResult> resolutions = new ArrayList<>();
+        // A mixed Spring and CDI project drops the CLASS_REFERENCE graph when the two are merged.
+        boolean classReferences = !(isSpring && isCdi);
         if (isSpring) {
-            resolutions.add(SpringResolver.resolve(scanResult.index(), depResult.index()));
+            resolutions.add(
+                    SpringResolver.resolve(scanResult.index(), depResult.index(), classReferences));
         }
         if (isCdi || !isSpring) {
             resolutions.add(
@@ -797,7 +800,8 @@ public class ProjectInitializer {
                                     moduleDirectories,
                                     buildSystem,
                                     annotationLookup,
-                                    classOccurrences)));
+                                    classOccurrences),
+                            classReferences));
         }
 
         List<PersistedResolution> persistedParts = new ArrayList<>();
@@ -819,7 +823,9 @@ public class ProjectInitializer {
                         mergePersistedResolutions(persistedParts, isSpring && isCdi), classKeys);
         List<BeanRecord> remappedBeans = persisted.beans();
         List<ExternalBeanRecord> externalBeans =
-                ExternalBeanScanner.scan(depResult.index(), depResult.jars());
+                DatabaseDelta.reusableExternalBeans(incrementalBase, deltaInputs);
+        if (externalBeans == null)
+            externalBeans = ExternalBeanScanner.scan(depResult.index(), depResult.jars());
 
         classes = markBeanClasses(classes, remappedBeans);
         timings.finish("bean_resolution");

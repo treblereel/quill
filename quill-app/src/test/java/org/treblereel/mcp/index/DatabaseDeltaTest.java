@@ -1,0 +1,164 @@
+package org.treblereel.mcp.index;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import javax.tools.ToolProvider;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.treblereel.mcp.db.QuillDatabase;
+
+/**
+ * Prototype B of incremental preparation: an update starts from the previous database and rewrites
+ * only the rows of changed classes plus the global facts. Every update must equal a fresh index.
+ */
+class DatabaseDeltaTest {
+
+    private static final Path COMPARE =
+            Path.of("../benchmarks/harness/incremental/compare_index.py").toAbsolutePath();
+
+    @TempDir Path root;
+    @TempDir Path snapshots;
+    private Path classes;
+
+    @BeforeEach
+    void project() throws Exception {
+        Files.writeString(
+                root.resolve("pom.xml"),
+                "<project><modelVersion>4.0.0</modelVersion><groupId>p</groupId>"
+                        + "<artifactId>delta</artifactId><version>1</version></project>");
+        classes = Files.createDirectories(root.resolve("target/classes"));
+        Files.writeString(root.resolve("target/quill-classpath.txt"), "");
+        compile(
+                "a/Caller.java",
+                "package a; public class Caller { int run() { return new b.Callee().value()"
+                        + " + new x.Late().value(); } }",
+                "b/Callee.java",
+                "package b; public class Callee { public int value() { return 1; } }",
+                "c/Alone.java",
+                "package c; public class Alone { String name() { return \"alone\"; } }",
+                "x/Late.java",
+                "package x; public class Late { public int value() { return 3; } }");
+        // x.Late is referenced by a.Caller but not part of the first index.
+        Files.delete(classes.resolve("x/Late.class"));
+        Files.move(root.resolve("src/main/java/x/Late.java"), snapshots.resolve("Late.java"));
+        assertTrue(ProjectInitializer.initializeDetailed(root, true).successful());
+    }
+
+    @Test
+    void anUpdateWithNothingChangedCopiesTheBaseAndEqualsAFreshIndex() throws Exception {
+        assertEquals("unchanged_inputs", update());
+        assertEqualToFresh();
+    }
+
+    @Test
+    void aChangedMethodBodyRewritesOnlyThatClass() throws Exception {
+        compile(
+                "b/Callee.java",
+                "package b; public class Callee { public int value() { return 2; } }");
+        assertEquals("class_delta", update());
+        assertEqualToFresh();
+    }
+
+    @Test
+    void anAddedClassRecomputesTheClassesThatAlreadyReferencedIt() throws Exception {
+        Files.copy(snapshots.resolve("Late.java"), root.resolve("src/main/java/x/Late.java"));
+        compileExisting("x/Late.java");
+        assertEquals("class_delta", update());
+        assertTrue(
+                count(
+                                "SELECT COUNT(*) FROM method_calls m JOIN classes t ON t.id ="
+                                        + " m.to_class_id WHERE t.class_name = 'x.Late'")
+                        > 0,
+                "a.Caller's call to the new class must be indexed");
+        assertEqualToFresh();
+    }
+
+    @Test
+    void aRemovedClassDropsItsRowsAndItsCallers() throws Exception {
+        Files.delete(classes.resolve("b/Callee.class"));
+        Files.delete(root.resolve("src/main/java/b/Callee.java"));
+        assertEquals("class_delta", update());
+        assertEqualToFresh();
+    }
+
+    private String update() throws Exception {
+        Path base = ProjectIndexStore.findBestAvailableDb(root);
+        var result = ProjectInitializer.initializeLockedDetailed(root, true, false, base);
+        assertTrue(result.successful(), result.diagnostic());
+        Path updated = ProjectIndexStore.findBestAvailableDb(root);
+        Files.copy(updated, snapshots.resolve("updated.db"));
+        return QuillDatabase.open(updated)
+                .withHandle(
+                        h ->
+                                h.createQuery(
+                                                "SELECT value FROM metadata WHERE key ="
+                                                        + " 'database_write_mode'")
+                                        .mapTo(String.class)
+                                        .one());
+    }
+
+    private void assertEqualToFresh() throws Exception {
+        Assumptions.assumeTrue(Files.isRegularFile(COMPARE), "compare_index.py not found");
+        assertTrue(ProjectInitializer.initializeDetailed(root, true).successful());
+        Path fresh = ProjectIndexStore.findBestAvailableDb(root);
+        Process process;
+        try {
+            process =
+                    new ProcessBuilder(
+                                    "python3.14",
+                                    COMPARE.toString(),
+                                    snapshots.resolve("updated.db").toString(),
+                                    fresh.toString())
+                            .redirectErrorStream(true)
+                            .start();
+        } catch (java.io.IOException missing) {
+            Assumptions.abort("python3.14 is not available: " + missing.getMessage());
+            return;
+        }
+        String output = new String(process.getInputStream().readAllBytes());
+        assertTrue(process.waitFor(60, TimeUnit.SECONDS));
+        assertEquals(0, process.exitValue(), output);
+    }
+
+    private long count(String sql) {
+        return QuillDatabase.open(ProjectIndexStore.findBestAvailableDb(root))
+                .withHandle(h -> h.createQuery(sql).mapTo(Long.class).one());
+    }
+
+    private void compile(String... pathsAndSources) throws Exception {
+        List<String> files = new ArrayList<>();
+        for (int i = 0; i < pathsAndSources.length; i += 2) {
+            Path file = root.resolve("src/main/java").resolve(pathsAndSources[i]);
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, pathsAndSources[i + 1]);
+            files.add(pathsAndSources[i]);
+        }
+        compileExisting(files.toArray(String[]::new));
+    }
+
+    private void compileExisting(String... paths) {
+        List<String> args =
+                new ArrayList<>(
+                        List.of(
+                                "-g",
+                                "-d",
+                                classes.toString(),
+                                "-cp",
+                                classes.toString(),
+                                "-sourcepath",
+                                root.resolve("src/main/java").toString()));
+        for (String path : paths) args.add(root.resolve("src/main/java").resolve(path).toString());
+        assertEquals(
+                0,
+                ToolProvider.getSystemJavaCompiler()
+                        .run(null, null, null, args.toArray(String[]::new)));
+    }
+}

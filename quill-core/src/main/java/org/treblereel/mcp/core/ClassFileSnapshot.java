@@ -56,6 +56,87 @@ public final class ClassFileSnapshot {
         return entries;
     }
 
+    /** The binary class name a class file stands for, from its path under its output directory. */
+    static String className(Entry entry) {
+        String relative =
+                entry.classesDirectory().relativize(entry.path()).toString().replace('\\', '/');
+        return relative.substring(0, relative.length() - ".class".length()).replace('/', '.');
+    }
+
+    /**
+     * One short content hash per class name, over the output directory and bytes of every class
+     * file of that name, so a class whose bytes or output directory change gets a new hash.
+     */
+    public java.util.SortedMap<String, String> classHashes() {
+        Map<String, List<Entry>> byName = new HashMap<>();
+        for (Entry entry : entries)
+            byName.computeIfAbsent(className(entry), ignored -> new ArrayList<>()).add(entry);
+        java.util.SortedMap<String, String> result = new java.util.TreeMap<>();
+        byName.forEach(
+                (name, files) -> {
+                    MessageDigest digest = sha256();
+                    files.stream()
+                            .sorted(Comparator.comparing((Entry e) -> e.path().toString()))
+                            .forEach(
+                                    e -> {
+                                        update(digest, "file", e.path().toString());
+                                        digest.update(e.bytecode());
+                                    });
+                    result.put(name, HexFormat.of().formatHex(digest.digest()).substring(0, 16));
+                });
+        return result;
+    }
+
+    /** A snapshot of the class files whose class name is in {@code classNames}. */
+    public ClassFileSnapshot restrictTo(java.util.Set<String> classNames) {
+        return new ClassFileSnapshot(
+                classesDirectories,
+                entries.stream().filter(entry -> classNames.contains(className(entry))).toList());
+    }
+
+    /**
+     * Class names whose class files mention one of {@code classNames} in their constant pool, as an
+     * internal name ({@code a/b/C}, also inside descriptors and signatures) or a dotted name. A
+     * mention of a longer name with the same prefix also counts, so the result may only be too
+     * large.
+     */
+    public java.util.Set<String> referrers(java.util.Collection<String> classNames) {
+        java.util.Set<String> result = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        if (classNames.isEmpty()) return result;
+        // Constant pool strings are stored as (modified) UTF-8 bytes, so a byte search over the
+        // whole
+        // class file finds every mention; a match across two entries only adds a false positive.
+        List<byte[]> needles = new ArrayList<>();
+        for (String name : classNames) {
+            needles.add(name.replace('.', '/').getBytes(StandardCharsets.UTF_8));
+            needles.add(name.getBytes(StandardCharsets.UTF_8));
+        }
+        entries.parallelStream()
+                .forEach(
+                        entry -> {
+                            for (byte[] needle : needles) {
+                                if (contains(entry.bytecode(), needle)) {
+                                    result.add(className(entry));
+                                    return;
+                                }
+                            }
+                        });
+        return result;
+    }
+
+    private static boolean contains(byte[] haystack, byte[] needle) {
+        int last = haystack.length - needle.length;
+        byte first = needle[0];
+        outer:
+        for (int i = 0; i <= last; i++) {
+            if (haystack[i] != first) continue;
+            for (int j = 1; j < needle.length; j++)
+                if (haystack[i + j] != needle[j]) continue outer;
+            return true;
+        }
+        return false;
+    }
+
     /**
      * {@link #fingerprint()} of the outputs as they are now, without keeping their bytecode. Hashes
      * are reused for class files whose identity, size and timestamps are unchanged, and the rest

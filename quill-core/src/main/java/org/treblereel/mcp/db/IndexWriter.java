@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.jdbi.v3.core.Handle;
 import org.jdbi.v3.core.Jdbi;
 import org.treblereel.mcp.core.ConfigurationScanner;
@@ -431,6 +432,142 @@ public final class IndexWriter {
                 counts[2]);
     }
 
+    /** How {@link #writeDelta} treats one table of the cloned base database. */
+    public enum TableScope {
+        /** The snapshot holds every row; the table is diffed against it. */
+        FULL,
+        /**
+         * The snapshot holds the rows of the delta owners only (classes, by the table's owner
+         * column); rows of other owners are kept as they are.
+         */
+        OWNED,
+        /** The base rows are kept; the snapshot's rows for this table are ignored. */
+        KEEP
+    }
+
+    /** The column naming the class a row of a per-class table belongs to. */
+    private static final Map<TableSpec, String> OWNER_COLUMNS =
+            Map.of(
+                    CLASS_OCCURRENCES, "class_id",
+                    CLASS_ANNOTATIONS, "class_id",
+                    CLASS_MEMBERS, "class_id",
+                    JVM_API, "class_id",
+                    KOTLIN_DEBUG, "class_id",
+                    METHOD_CALLS, "from_class_id",
+                    METHOD_EVIDENCE, "from_class_id",
+                    FIELD_ACCESSES, "from_class_id");
+
+    /** Every table the writer fills. */
+    public static List<String> tableNames() {
+        return INSERT_ORDER.stream().map(TableSpec::name).toList();
+    }
+
+    /** Tables that {@link TableScope#OWNED} applies to. */
+    public static Set<String> ownedTables() {
+        Set<String> names = new java.util.TreeSet<>();
+        OWNER_COLUMNS.keySet().forEach(table -> names.add(table.name()));
+        return names;
+    }
+
+    /**
+     * Prototype B of incremental preparation: like {@link #writeIncremental}, but tables listed as
+     * {@link TableScope#OWNED} are diffed only for the rows of {@code owners} and tables listed as
+     * {@link TableScope#KEEP} are not touched. Unlisted tables are {@link TableScope#FULL}.
+     */
+    public static IncrementalWriteTimings writeDelta(
+            Jdbi jdbi,
+            IndexSnapshot snapshot,
+            Map<String, TableScope> scopes,
+            Set<Integer> owners) {
+        java.util.function.Function<TableSpec, TableScope> scopeOf =
+                table -> scopes.getOrDefault(table.name(), TableScope.FULL);
+        for (var entry : scopes.entrySet()) {
+            if (entry.getValue() == TableScope.OWNED
+                    && OWNER_COLUMNS.keySet().stream()
+                            .noneMatch(table -> table.name().equals(entry.getKey())))
+                throw new IllegalArgumentException("no owner column for " + entry.getKey());
+        }
+        long startedAt = System.nanoTime();
+        long[] deltaNanos = new long[1];
+        long[] counts = new long[3];
+        try (Handle h = jdbi.open()) {
+            h.execute("PRAGMA foreign_keys=OFF");
+            try {
+                h.useTransaction(
+                        tx -> {
+                            createDesiredTables(tx);
+                            populateTables(
+                                    tx,
+                                    snapshot,
+                                    true,
+                                    table -> scopeOf.apply(table) != TableScope.KEEP);
+                            createDesiredIndexes(tx);
+                            tx.execute("CREATE TEMP TABLE delta_owners (id INTEGER PRIMARY KEY)");
+                            try (PreparedStatement insert =
+                                    tx.getConnection()
+                                            .prepareStatement(
+                                                    "INSERT INTO delta_owners VALUES (?)")) {
+                                for (int owner : owners) {
+                                    insert.setInt(1, owner);
+                                    insert.addBatch();
+                                }
+                                insert.executeBatch();
+                            } catch (SQLException e) {
+                                throw new RuntimeException("Failed to write delta owners", e);
+                            }
+                            long deltaStartedAt = System.nanoTime();
+                            for (TableSpec table : DELETE_ORDER) {
+                                TableScope scope = scopeOf.apply(table);
+                                if (scope == TableScope.KEEP) continue;
+                                String predicate =
+                                        equalityPredicate(table, "desired", table.name());
+                                String owned =
+                                        scope == TableScope.OWNED
+                                                ? OWNER_COLUMNS.get(table)
+                                                        + " IN (SELECT id FROM delta_owners) AND "
+                                                : "";
+                                counts[1] +=
+                                        tx.createUpdate(
+                                                        "DELETE FROM "
+                                                                + table.name()
+                                                                + " WHERE "
+                                                                + owned
+                                                                + "NOT EXISTS (SELECT 1 FROM "
+                                                                + table.desiredName()
+                                                                + " desired WHERE "
+                                                                + predicate
+                                                                + ")")
+                                                .execute();
+                            }
+                            for (TableSpec table : INSERT_ORDER) {
+                                if (scopeOf.apply(table) == TableScope.KEEP) continue;
+                                long desiredRows = countRows(tx, table.desiredName());
+                                long inserted = insertMissingRows(tx, table);
+                                counts[0] += inserted;
+                                counts[2] += desiredRows - inserted;
+                            }
+                            deltaNanos[0] = System.nanoTime() - deltaStartedAt;
+                            if (!tx.createQuery("PRAGMA foreign_key_check")
+                                    .mapToMap()
+                                    .list()
+                                    .isEmpty()) {
+                                throw new IllegalStateException(
+                                        "Delta index update produced invalid foreign keys");
+                            }
+                        });
+            } finally {
+                h.execute("PRAGMA foreign_keys=ON");
+            }
+        }
+        long totalNanos = System.nanoTime() - startedAt;
+        return new IncrementalWriteTimings(
+                toMillis(deltaNanos[0]),
+                toMillis(Math.max(0, totalNanos - deltaNanos[0])),
+                counts[0],
+                counts[1],
+                counts[2]);
+    }
+
     private static void createDesiredTables(Handle h) {
         for (TableSpec table : INSERT_ORDER) {
             String columns = String.join(", ", table.columns());
@@ -446,30 +583,51 @@ public final class IndexWriter {
     }
 
     private static void populateTables(Handle h, IndexSnapshot snapshot, boolean desired) {
-        insertFiles(h, desired, snapshot.files());
-        insertClasses(h, desired, snapshot.classes());
-        insertClassOccurrences(h, desired, snapshot.classOccurrences());
-        insertClassAnnotations(h, desired, snapshot.classAnnotations());
-        insertClassMembers(h, desired, snapshot.classMembers());
-        insertJvmApi(h, desired, snapshot.jvmApi());
-        insertMethodCalls(h, desired, snapshot.methodCalls());
-        insertFieldAccesses(h, desired, snapshot.fieldAccesses());
-        insertConfigurationDefinitions(h, desired, snapshot.configuration().definitions());
-        insertConfigurationUsages(h, desired, snapshot.configuration().usages());
-        insertResourceUsages(h, desired, snapshot.resourceUsages());
-        insertBeans(h, desired, snapshot.beans());
-        insertInjectionPoints(h, desired, snapshot.injectionPoints());
-        insertDependencies(h, desired, snapshot.dependencies());
-        insertMetadata(h, desired, snapshot.metadata());
-        insertExternalDeps(h, desired, snapshot.externalDependencies());
-        insertProblems(h, desired, snapshot.problems());
-        insertFileStats(h, desired, snapshot.gitFileStats());
-        insertCommits(h, desired, snapshot.gitCommits());
-        insertCommitFiles(h, desired, snapshot.gitCommitFiles());
-        insertModuleClasspath(h, desired, snapshot.moduleClasspath());
-        insertKotlinSourceDebug(h, desired, snapshot.kotlinSourceDebug());
-        insertKotlinDeclarations(h, desired, snapshot.kotlinDeclarations());
-        insertExternalBeans(h, desired, snapshot.externalBeans());
+        populateTables(h, snapshot, desired, table -> true);
+    }
+
+    private static void populateTables(
+            Handle h,
+            IndexSnapshot snapshot,
+            boolean desired,
+            java.util.function.Predicate<TableSpec> included) {
+        if (included.test(FILES)) insertFiles(h, desired, snapshot.files());
+        if (included.test(CLASSES)) insertClasses(h, desired, snapshot.classes());
+        if (included.test(CLASS_OCCURRENCES))
+            insertClassOccurrences(h, desired, snapshot.classOccurrences());
+        if (included.test(CLASS_ANNOTATIONS))
+            insertClassAnnotations(h, desired, snapshot.classAnnotations());
+        if (included.test(CLASS_MEMBERS)) insertClassMembers(h, desired, snapshot.classMembers());
+        if (included.test(JVM_API)) insertJvmApi(h, desired, snapshot.jvmApi());
+        if (included.test(METHOD_CALLS) || included.test(METHOD_EVIDENCE))
+            insertMethodCalls(h, desired, snapshot.methodCalls());
+        if (included.test(FIELD_ACCESSES))
+            insertFieldAccesses(h, desired, snapshot.fieldAccesses());
+        if (included.test(CONFIGURATION_DEFINITIONS))
+            insertConfigurationDefinitions(h, desired, snapshot.configuration().definitions());
+        if (included.test(CONFIGURATION_USAGES))
+            insertConfigurationUsages(h, desired, snapshot.configuration().usages());
+        if (included.test(RESOURCE_USAGES))
+            insertResourceUsages(h, desired, snapshot.resourceUsages());
+        if (included.test(BEANS)) insertBeans(h, desired, snapshot.beans());
+        if (included.test(INJECTION_POINTS))
+            insertInjectionPoints(h, desired, snapshot.injectionPoints());
+        if (included.test(DEPENDENCIES)) insertDependencies(h, desired, snapshot.dependencies());
+        if (included.test(METADATA)) insertMetadata(h, desired, snapshot.metadata());
+        if (included.test(EXTERNAL_DEPS))
+            insertExternalDeps(h, desired, snapshot.externalDependencies());
+        if (included.test(PROBLEMS)) insertProblems(h, desired, snapshot.problems());
+        if (included.test(FILE_STATS)) insertFileStats(h, desired, snapshot.gitFileStats());
+        if (included.test(COMMITS)) insertCommits(h, desired, snapshot.gitCommits());
+        if (included.test(COMMIT_FILES)) insertCommitFiles(h, desired, snapshot.gitCommitFiles());
+        if (included.test(MODULE_CLASSPATH))
+            insertModuleClasspath(h, desired, snapshot.moduleClasspath());
+        if (included.test(KOTLIN_DEBUG))
+            insertKotlinSourceDebug(h, desired, snapshot.kotlinSourceDebug());
+        if (included.test(KOTLIN_DECLARATIONS))
+            insertKotlinDeclarations(h, desired, snapshot.kotlinDeclarations());
+        if (included.test(EXTERNAL_BEANS))
+            insertExternalBeans(h, desired, snapshot.externalBeans());
     }
 
     private static void createDesiredIndexes(Handle h) {

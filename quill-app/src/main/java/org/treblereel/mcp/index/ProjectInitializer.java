@@ -9,6 +9,7 @@ import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -16,6 +17,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -555,6 +558,8 @@ public class ProjectInitializer {
         boolean isSpring;
         boolean isCdi;
         DependencyIndexer.DependencyIndexResult depResult;
+        SortedMap<String, String> classHashes;
+        DatabaseDelta.Base deltaBase;
         try (BackgroundTask<DependencyIndexer.DependencyIndexResult> dependencyTask =
                 BackgroundTask.start(
                         "quill-dependency-index",
@@ -573,6 +578,58 @@ public class ProjectInitializer {
                         FailureReason.WORKTREE_CHANGED,
                         "Compiled inputs changed during commit refresh; previous generation retained",
                         startedAtNanos);
+            classHashes = classFiles.classHashes();
+            deltaBase = DatabaseDelta.read(incrementalBase);
+            if (deltaBase != null
+                    && classHashes.equals(deltaBase.classHashes())
+                    && new TreeMap<>(inputHashes).equals(deltaBase.sourceInputHashes())) {
+                DependencyIndexer.DependencyIndexResult dependencies = dependencyTask.await();
+                Map<String, String> inputs =
+                        deltaInputs(
+                                root,
+                                classesDiscovery,
+                                compiledOutputs,
+                                buildSystem,
+                                sourceRoots,
+                                inputRoots,
+                                moduleDirectories,
+                                dependencies);
+                String mismatch = DatabaseDelta.globalMismatch(deltaBase, inputs, moduleClasspath);
+                if (mismatch == null) {
+                    dependencies.timings().forEach(timings::record);
+                    timings.record("dependency_total", dependencyTask.elapsedMillis());
+                    timings.restart();
+                    InitializationResult unchanged =
+                            refreshUnchanged(
+                                    root,
+                                    indexOnly,
+                                    compiledBeforeIndex,
+                                    incrementalBase,
+                                    startedAtNanos,
+                                    timings,
+                                    deltaBase,
+                                    initialHead,
+                                    initialWorktree,
+                                    initialInputFingerprint,
+                                    moduleDirectories,
+                                    sourceRoots,
+                                    classesDirs,
+                                    classFiles,
+                                    inputHashes,
+                                    inputRoots,
+                                    javaSourceHashes,
+                                    classesDiscovery,
+                                    compiledOutputs,
+                                    buildSystem,
+                                    moduleClasspath,
+                                    dependencies,
+                                    inputs);
+                    if (unchanged != null) return unchanged;
+                } else {
+                    QuillLog.info("Delta update not possible: " + mismatch);
+                    deltaBase = null;
+                }
+            }
             scanResult =
                     sourceRoots.isEmpty()
                             ? JandexScanner.scan(
@@ -619,30 +676,100 @@ public class ProjectInitializer {
         for (int i = 0; i < classes.size(); i++) {
             classNameToSqliteId.put(classes.get(i).className(), classes.get(i).id());
         }
+        Map<String, String> deltaInputs =
+                deltaInputs(
+                        root,
+                        classesDiscovery,
+                        compiledOutputs,
+                        buildSystem,
+                        sourceRoots,
+                        inputRoots,
+                        moduleDirectories,
+                        depResult);
+        DatabaseDelta.Plan deltaPlan = null;
+        if (deltaBase != null) {
+            String mismatch = DatabaseDelta.globalMismatch(deltaBase, deltaInputs, moduleClasspath);
+            if (mismatch != null) QuillLog.info("Delta update not possible: " + mismatch);
+            else
+                deltaPlan =
+                        DatabaseDelta.plan(
+                                deltaBase,
+                                classFiles,
+                                classHashes,
+                                inputHashes,
+                                scanResult.index(),
+                                classNameToSqliteId);
+            if (deltaPlan != null)
+                QuillLog.info(
+                        "Delta update: "
+                                + deltaPlan.seeds().size()
+                                + " changed and "
+                                + deltaPlan.removed().size()
+                                + " removed classes; recomputing "
+                                + deltaPlan.affected().size()
+                                + " of "
+                                + classes.size()
+                                + ".");
+        }
+        // A delta recomputes per-class facts of the affected classes only; the rest stay in the
+        // base database (prototype B of incremental preparation).
+        Map<String, Integer> extractedClassIds = classNameToSqliteId;
+        ClassFileSnapshot extractedClassFiles = classFiles;
+        if (deltaPlan != null) {
+            extractedClassIds = new HashMap<>();
+            for (String name : deltaPlan.affected())
+                extractedClassIds.put(name, classNameToSqliteId.get(name));
+            extractedClassFiles = classFiles.restrictTo(deltaPlan.affected());
+        }
         IndexView annotationLookup =
                 depResult.index() == null
                         ? scanResult.index()
                         : CompositeIndex.create(scanResult.index(), depResult.index());
         List<ClassAnnotationRecord> classAnnotations =
                 JandexScanner.extractClassAnnotations(
-                        scanResult.index(), annotationLookup, classNameToSqliteId);
+                        scanResult.index(), annotationLookup, extractedClassIds);
         List<ClassMemberRecord> classMembers =
                 JandexScanner.extractClassMembers(
-                        scanResult.index(), annotationLookup, classNameToSqliteId);
+                        scanResult.index(), annotationLookup, extractedClassIds);
         List<FrameworkEndpointRecord> frameworkEndpoints =
                 JandexScanner.extractFrameworkEndpoints(
                         scanResult.index(), annotationLookup, classNameToSqliteId);
-        List<ClassOccurrenceRecord> classOccurrences =
+        List<ClassOccurrenceRecord> extractedOccurrences =
                 ClassOccurrenceScanner.scan(
                         root,
-                        classFiles,
+                        extractedClassFiles,
                         classDirectoryOwners,
                         classDirectorySourceSets,
                         classNameToSqliteId,
                         sourceRoots,
                         scanResult.sourceMappings());
+        List<ClassOccurrenceRecord> classOccurrences = extractedOccurrences;
+        if (deltaPlan != null) {
+            int nextOccurrenceId = DatabaseDelta.maxOccurrenceId(deltaPlan.base()) + 1;
+            List<ClassOccurrenceRecord> renumbered = new ArrayList<>();
+            for (ClassOccurrenceRecord value : extractedOccurrences)
+                renumbered.add(
+                        new ClassOccurrenceRecord(
+                                nextOccurrenceId++,
+                                value.classId(),
+                                value.className(),
+                                value.module(),
+                                value.sourceSet(),
+                                value.outputDirectory(),
+                                value.classFile(),
+                                value.sourceFile(),
+                                value.origin()));
+            extractedOccurrences = renumbered;
+            classOccurrences = new ArrayList<>(DatabaseDelta.keptOccurrences(deltaPlan));
+            classOccurrences.addAll(renumbered);
+            classOccurrences.sort(
+                    Comparator.comparing(ClassOccurrenceRecord::className)
+                            .thenComparing(ClassOccurrenceRecord::outputDirectory)
+                            .thenComparing(ClassOccurrenceRecord::classFile));
+        }
 
         Map<String, Integer> sourceFileToClassId = new HashMap<>();
+        Map<String, String> sourceFileToClassName = new TreeMap<>();
         for (int i = 0; i < classes.size(); i++) {
             String sf = classes.get(i).sourceFile();
             if (sf != null) {
@@ -651,6 +778,7 @@ public class ProjectInitializer {
                     sf = root.relativize(sfPath).toString();
                 }
                 sourceFileToClassId.put(sf.replace('\\', '/'), classes.get(i).id());
+                sourceFileToClassName.put(sf.replace('\\', '/'), classes.get(i).className());
             }
         }
         timings.finish("analysis_setup");
@@ -698,7 +826,7 @@ public class ProjectInitializer {
 
         Map<Integer, org.treblereel.mcp.core.KotlinSourceDebug.Info> kotlinSourceDebug =
                 new LinkedHashMap<>();
-        for (var info : org.treblereel.mcp.core.KotlinSourceDebug.scan(classFiles)) {
+        for (var info : org.treblereel.mcp.core.KotlinSourceDebug.scan(extractedClassFiles)) {
             Integer id = classNameToSqliteId.get(info.className());
             if (id != null) kotlinSourceDebug.put(id, info);
         }
@@ -720,12 +848,16 @@ public class ProjectInitializer {
                                                 root, MAX_GIT_COMMITS, sourceFileToClassId)
                                         : GitAnalyzer.GitAnalysisResult.empty())) {
             remapBytecode(
-                    BytecodeDependencyScanner.analyze(classFiles, classNameToSqliteId.keySet()),
+                    BytecodeDependencyScanner.analyze(
+                            extractedClassFiles, classNameToSqliteId.keySet()),
                     classNameToSqliteId,
                     remappedDeps,
                     bytecodeServiceExternalDeps,
                     methodCalls,
                     fieldAccesses);
+            if (deltaPlan != null)
+                remappedDeps.addAll(
+                        DatabaseDelta.keptBytecodeDependencies(deltaPlan, deltaPlan.owners()));
             timings.finish("bytecode_analysis");
 
             ServiceProviderScanner.Result services =
@@ -789,6 +921,9 @@ public class ProjectInitializer {
                         classOccurrences,
                         stableIds.fileIds());
         classes = inventory.classes();
+        if (deltaPlan != null)
+            refreshEligibilityChanges(
+                    deltaPlan, classes, classFiles, classNameToSqliteId, remappedDeps);
         ConfigurationScanner.ScanResult references =
                 ConfigurationScanner.scan(
                         root,
@@ -915,7 +1050,14 @@ public class ProjectInitializer {
         metadata.put("dependency_index", depResult.status().name().toLowerCase());
         metadata.put("dependency_index_detail", depResult.detail());
         metadata.put("external_beans", Integer.toString(externalBeans.size()));
-        metadata.put("database_write_mode", incrementalBase == null ? "fresh" : "incremental");
+        metadata.put(
+                "database_write_mode",
+                deltaPlan != null
+                        ? DatabaseDelta.MODE_CLASSES
+                        : incrementalBase == null ? "fresh" : "incremental");
+        metadata.putAll(deltaInputs);
+        metadata.put(DatabaseDelta.CLASS_FILE_HASHES, DatabaseDelta.toJson(classHashes));
+        metadata.put(DatabaseDelta.GIT_SOURCE_CLASSES, DatabaseDelta.toJson(sourceFileToClassName));
         // Incremental preparation: what each stage cost this generation, up to the snapshot.
         Map<String, Long> stageTimings = new LinkedHashMap<>(timings.snapshot());
         stageTimings.put("total", elapsedMillis(startedAtNanos));
@@ -936,19 +1078,85 @@ public class ProjectInitializer {
                         gitResult.commits(),
                         gitResult.commitFiles(),
                         inventory.files(),
-                        classOccurrences,
+                        deltaPlan == null ? classOccurrences : extractedOccurrences,
                         classAnnotations,
                         classMembers,
                         methodCalls,
                         fieldAccesses,
                         configuration,
                         references.resourceUsages(),
-                        JvmApiScanner.capture(classFiles, classNameToSqliteId),
+                        JvmApiScanner.capture(extractedClassFiles, classNameToSqliteId),
                         externalBeans,
                         moduleClasspath,
                         kotlinDeclarations,
                         kotlinSourceDebug);
 
+        DeltaWrite deltaWrite = null;
+        if (deltaPlan != null) {
+            Map<String, IndexWriter.TableScope> scopes = new HashMap<>();
+            IndexWriter.ownedTables()
+                    .forEach(table -> scopes.put(table, IndexWriter.TableScope.OWNED));
+            deltaWrite = new DeltaWrite(scopes, deltaPlan.owners());
+        }
+
+        String depStatus =
+                depResult.status() == DependencyIndexer.Status.COMPLETE
+                        ? ""
+                        : " [deps: " + depResult.status().name().toLowerCase() + "]";
+        String done =
+                "Done: "
+                        + classes.size()
+                        + " classes, "
+                        + remappedBeans.size()
+                        + " beans"
+                        + (gitResult.isEmpty()
+                                ? ""
+                                : ", " + gitResult.commits().size() + " git commits")
+                        + depStatus
+                        + ".";
+        return writeAndPublish(
+                root,
+                indexOnly,
+                incrementalBase,
+                startedAtNanos,
+                timings,
+                initialHead,
+                initialInputFingerprint,
+                initialStateFingerprint,
+                classesDirs,
+                inputHashes,
+                inputRoots,
+                lastCommit,
+                indexId,
+                dbPath,
+                stagedDb,
+                snapshot,
+                deltaWrite,
+                done);
+    }
+
+    /** How a delta update writes the cloned base: table scopes and the classes it owns. */
+    record DeltaWrite(Map<String, IndexWriter.TableScope> scopes, Set<Integer> owners) {}
+
+    private static InitializationResult writeAndPublish(
+            Path root,
+            boolean indexOnly,
+            Path incrementalBase,
+            long startedAtNanos,
+            PhaseTimings timings,
+            String initialHead,
+            String initialInputFingerprint,
+            String initialStateFingerprint,
+            List<Path> classesDirs,
+            Map<String, String> inputHashes,
+            List<Path> inputRoots,
+            String lastCommit,
+            String indexId,
+            Path dbPath,
+            Path stagedDb,
+            IndexSnapshot snapshot,
+            DeltaWrite deltaWrite,
+            String done) {
         long databaseStartedAt = System.nanoTime();
         try {
             if (incrementalBase == null) {
@@ -966,7 +1174,11 @@ public class ProjectInitializer {
                 timings.record("database_clone", elapsedMillis(cloneStartedAt));
                 Jdbi jdbi = QuillDatabase.openWritable(stagedDb);
                 IndexWriter.IncrementalWriteTimings writeTimings =
-                        IndexWriter.writeIncremental(jdbi, snapshot);
+                        deltaWrite == null
+                                ? IndexWriter.writeIncremental(jdbi, snapshot)
+                                : IndexWriter.writeDelta(
+                                        jdbi, snapshot, deltaWrite.scopes(), deltaWrite.owners());
+                if (deltaWrite != null) recountOwnedTables(jdbi);
                 timings.record("database_delta", writeTimings.deltaMillis());
                 timings.record(
                         "database_transaction_overhead", writeTimings.transactionOverheadMillis());
@@ -1063,22 +1275,291 @@ public class ProjectInitializer {
         timings.record("activation", elapsedMillis(activationStartedAt));
         timings.restart();
 
-        String depStatus =
-                depResult.status() == DependencyIndexer.Status.COMPLETE
-                        ? ""
-                        : " [deps: " + depResult.status().name().toLowerCase() + "]";
-        QuillLog.info(
+        QuillLog.info(done);
+        return InitializationResult.success(startedAtNanos);
+    }
+
+    /**
+     * Global inputs a delta update must share with its base: anything else that changed (the
+     * indexer, build files, dependency jars, source roots, compiled outputs) takes the full path.
+     */
+    private static Map<String, String> deltaInputs(
+            Path root,
+            ProjectLayout.ClassesDiscovery classesDiscovery,
+            List<ProjectLayout.CompiledOutput> compiledOutputs,
+            BuildSystem buildSystem,
+            List<Path> sourceRoots,
+            List<Path> inputRoots,
+            List<Path> moduleDirectories,
+            DependencyIndexer.DependencyIndexResult dependencies) {
+        Map<String, String> inputs = new LinkedHashMap<>();
+        inputs.put(DatabaseDelta.INDEXER_VERSION, org.treblereel.mcp.QuillTopCommand.version());
+        inputs.put(
+                DatabaseDelta.BUILD_FILES_FINGERPRINT,
+                DatabaseDelta.buildFilesFingerprint(root, moduleDirectories));
+        inputs.put(
+                DatabaseDelta.DEPENDENCY_FINGERPRINT,
+                DatabaseDelta.dependencyFingerprint(
+                        dependencies.status().name(), dependencies.jars()));
+        inputs.put("dependency_index", dependencies.status().name().toLowerCase());
+        inputs.put("dependency_index_detail", dependencies.detail());
+        inputs.put(
+                "source_input_roots",
+                toJson(inputRoots.stream().map(root::relativize).map(Path::toString).toList()));
+        inputs.put(
+                "java_source_roots",
+                toJson(
+                        sourceRoots.stream()
+                                .map(
+                                        path ->
+                                                root.relativize(path.toAbsolutePath().normalize())
+                                                        .toString())
+                                .sorted()
+                                .toList()));
+        inputs.put("module_discovery_scope", classesDiscovery.moduleScope());
+        inputs.put("module_discovery_complete", Boolean.toString(classesDiscovery.complete()));
+        putCompiledOutputMetadata(inputs, root, compiledOutputs, buildSystem);
+        return inputs;
+    }
+
+    /**
+     * Dependency edges touching a class that is not current were dropped from the base. When a
+     * class outside the plan changes eligibility, its edges and those of its referrers are rebuilt
+     * from bytecode instead of taken from the base.
+     */
+    private static void refreshEligibilityChanges(
+            DatabaseDelta.Plan plan,
+            List<ClassRecord> classes,
+            ClassFileSnapshot classFiles,
+            Map<String, Integer> classIds,
+            List<DependencyRecord> dependencies) {
+        Set<String> changed = DatabaseDelta.eligibilityChanged(plan.base(), classes);
+        if (changed.isEmpty()) return;
+        Set<String> extra = new java.util.TreeSet<>(changed);
+        extra.addAll(classFiles.referrers(changed));
+        extra.removeAll(plan.affected());
+        extra.retainAll(classIds.keySet());
+        if (extra.isEmpty()) return;
+        Set<Integer> extraIds = new HashSet<>();
+        extra.forEach(name -> extraIds.add(classIds.get(name)));
+        dependencies.removeIf(
+                dependency ->
+                        dependency.injectionPointId() == null
+                                && DatabaseDelta.bytecodeKind(dependency.kind())
+                                && extraIds.contains(dependency.fromClassId()));
+        List<DependencyRecord> rebuilt = new ArrayList<>();
+        remapBytecode(
+                BytecodeDependencyScanner.analyze(classFiles.restrictTo(extra), classIds.keySet()),
+                classIds,
+                rebuilt,
+                new ArrayList<>(),
+                new ArrayList<>(),
+                new ArrayList<>());
+        rebuilt.removeIf(dependency -> !DatabaseDelta.bytecodeKind(dependency.kind()));
+        dependencies.addAll(rebuilt);
+    }
+
+    /**
+     * No compiled class, source input, build file, dependency jar or module classpath changed since
+     * the base: every analysis fact is the base's. Only what follows Git and the worktree is
+     * recomputed (git tables, files, metadata). Null when the file inventory reclassifies a class,
+     * in which case the caller takes the class delta path.
+     */
+    private static InitializationResult refreshUnchanged(
+            Path root,
+            boolean indexOnly,
+            boolean compiledBeforeIndex,
+            Path incrementalBase,
+            long startedAtNanos,
+            PhaseTimings timings,
+            DatabaseDelta.Base base,
+            String initialHead,
+            WorktreeInspector.Snapshot initialWorktree,
+            String initialInputFingerprint,
+            List<Path> moduleDirectories,
+            List<Path> sourceRoots,
+            List<Path> classesDirs,
+            ClassFileSnapshot classFiles,
+            Map<String, String> inputHashes,
+            List<Path> inputRoots,
+            Map<String, String> javaSourceHashes,
+            ProjectLayout.ClassesDiscovery classesDiscovery,
+            List<ProjectLayout.CompiledOutput> compiledOutputs,
+            BuildSystem buildSystem,
+            List<ModuleClasspathRecord> moduleClasspath,
+            DependencyIndexer.DependencyIndexResult depResult,
+            Map<String, String> deltaInputs) {
+        List<ClassRecord> classes = List.copyOf(base.classes().values());
+        Map<String, Integer> sourceFileToClassId = new HashMap<>();
+        base.gitSourceClasses()
+                .forEach(
+                        (path, name) -> {
+                            ClassRecord cls = base.classes().get(name);
+                            if (cls != null) sourceFileToClassId.put(path, cls.id());
+                        });
+        GitAnalyzer.GitAnalysisResult gitResult =
+                GitAnalyzer.hasGitRepo(root)
+                        ? GitAnalyzer.analyze(root, MAX_GIT_COMMITS, sourceFileToClassId)
+                        : GitAnalyzer.GitAnalysisResult.empty();
+        timings.finish("git_analysis");
+        String lastCommit = gitResult.headHash();
+        if (!headMatches(root, initialHead)
+                || (initialHead != null && !initialHead.equals(lastCommit))) {
+            return InitializationResult.failure(
+                    FailureReason.HEAD_CHANGED,
+                    headChangedMessage(
+                            "during indexing", initialHead, GitAnalyzer.resolveHead(root)),
+                    startedAtNanos);
+        }
+        List<ClassOccurrenceRecord> occurrences =
+                DatabaseDelta.keptOccurrences(
+                        new DatabaseDelta.Plan(base, Set.of(), Set.of(), Set.of(), Set.of()));
+        FileInventory.Result inventory =
+                FileInventory.build(
+                        root,
+                        moduleDirectories,
+                        sourceRoots,
+                        classes,
+                        gitResult.fileStats(),
+                        initialWorktree,
+                        occurrences,
+                        StableIds.read(incrementalBase).fileIds());
+        if (!inventory.classes().equals(classes)) {
+            QuillLog.info(
+                    "Unchanged-input refresh not possible: the file inventory changed classes.");
+            return null;
+        }
+        timings.finish("file_inventory");
+
+        String indexId = ProjectIndexStore.createIndexId(lastCommit);
+        Path dbPath = ProjectIndexStore.resolveDbPath(root, indexId);
+        Path stagedDb =
+                dbPath.resolveSibling(
+                        "." + dbPath.getFileName() + "." + UUID.randomUUID() + ".tmp");
+        String initialStateFingerprint =
+                ProjectLayout.computeStateFingerprint(root, classesDirs, classFiles.fingerprint());
+        Map<String, String> metadata = new LinkedHashMap<>(base.metadata());
+        metadata.put("indexed_at", Instant.now().toString());
+        metadata.put("index_id", indexId);
+        Set<String> applicationClassNames = new HashSet<>();
+        classes.forEach(
+                cls -> {
+                    if (cls.lifecycle().equals("current"))
+                        applicationClassNames.add(cls.className());
+                });
+        String generated =
+                org.treblereel.mcp.core.GeneratedBytecodeScanner.scan(root, applicationClassNames);
+        if (generated != null)
+            metadata.put(org.treblereel.mcp.core.GeneratedBytecodeScanner.METADATA_KEY, generated);
+        else metadata.remove(org.treblereel.mcp.core.GeneratedBytecodeScanner.METADATA_KEY);
+        metadata.put("project_root", root.toString());
+        metadata.put("last_commit", lastCommit != null ? lastCommit : "unknown");
+        metadata.put("git_scanned_commits", Integer.toString(gitResult.scannedCommits()));
+        metadata.put("git_repository_commits", Integer.toString(gitResult.repositoryCommits()));
+        metadata.put(
+                "git_history_complete",
+                Boolean.toString(gitResult.scannedCommits() == gitResult.repositoryCommits()));
+        metadata.put("indexed_worktree_dirty", Boolean.toString(initialWorktree.dirty()));
+        metadata.put(
+                "indexed_worktree_changed_files",
+                Integer.toString(initialWorktree.changes().size()));
+        metadata.put("indexed_structure_fingerprint", initialWorktree.structuralFingerprint());
+        metadata.put("indexed_input_fingerprint", initialInputFingerprint);
+        metadata.put(
+                "indexed_structural_changed_files",
+                Integer.toString(initialWorktree.structuralChanges().size()));
+        metadata.put("compiled_before_index", Boolean.toString(compiledBeforeIndex));
+        metadata.put("java_source_hashes", toJson(javaSourceHashes));
+        metadata.put("source_input_hashes", toJson(inputHashes));
+        metadata.put("module_contexts", Integer.toString(moduleDirectories.size()));
+        metadata.put(
+                "discovered_module_count",
+                Integer.toString(classesDiscovery.moduleDirectories().size()));
+        metadata.put("module_classpath_entries", Integer.toString(moduleClasspath.size()));
+        metadata.putAll(deltaInputs);
+        metadata.put("database_write_mode", DatabaseDelta.MODE_UNCHANGED);
+        Map<String, Long> stageTimings = new LinkedHashMap<>(timings.snapshot());
+        stageTimings.put("total", elapsedMillis(startedAtNanos));
+        metadata.put("stage_timings_ms", toJson(stageTimings));
+        metadata.put("state_fingerprint", initialStateFingerprint);
+        timings.finish("index_metadata");
+
+        IndexSnapshot snapshot =
+                new IndexSnapshot(
+                        classes,
+                        List.of(),
+                        List.of(),
+                        List.of(),
+                        metadata,
+                        List.of(),
+                        List.of(),
+                        gitResult.fileStats(),
+                        gitResult.commits(),
+                        gitResult.commitFiles(),
+                        inventory.files(),
+                        List.of(),
+                        List.of(),
+                        List.of(),
+                        List.of(),
+                        List.of(),
+                        new ConfigurationScanner.Result(List.of(), List.of()),
+                        List.of(),
+                        Map.of(),
+                        List.of(),
+                        List.of(),
+                        List.of(),
+                        Map.of());
+        Set<String> rewritten =
+                Set.of(
+                        "files",
+                        "classes",
+                        "metadata",
+                        "git_file_stats",
+                        "git_commits",
+                        "git_commit_files");
+        Map<String, IndexWriter.TableScope> scopes = new HashMap<>();
+        for (String table : IndexWriter.tableNames())
+            if (!rewritten.contains(table)) scopes.put(table, IndexWriter.TableScope.KEEP);
+        String done =
                 "Done: "
                         + classes.size()
-                        + " classes, "
-                        + remappedBeans.size()
-                        + " beans"
+                        + " classes unchanged"
                         + (gitResult.isEmpty()
                                 ? ""
                                 : ", " + gitResult.commits().size() + " git commits")
-                        + depStatus
-                        + ".");
-        return InitializationResult.success(startedAtNanos);
+                        + ".";
+        return writeAndPublish(
+                root,
+                indexOnly,
+                incrementalBase,
+                startedAtNanos,
+                timings,
+                initialHead,
+                initialInputFingerprint,
+                initialStateFingerprint,
+                classesDirs,
+                inputHashes,
+                inputRoots,
+                lastCommit,
+                indexId,
+                dbPath,
+                stagedDb,
+                snapshot,
+                new DeltaWrite(scopes, Set.of()),
+                done);
+    }
+
+    /** Metadata counts of per-class tables that a delta write only patched. */
+    private static void recountOwnedTables(Jdbi jdbi) {
+        jdbi.useHandle(
+                h -> {
+                    for (String table : List.of("method_calls", "field_accesses"))
+                        h.execute(
+                                "UPDATE metadata SET value = (SELECT COUNT(*) FROM "
+                                        + table
+                                        + ") WHERE key = ?",
+                                table);
+                });
     }
 
     /**

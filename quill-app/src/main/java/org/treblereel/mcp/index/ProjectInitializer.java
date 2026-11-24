@@ -467,7 +467,11 @@ public class ProjectInitializer {
         }
     }
 
-    private static InitializationResult indexLocked(
+    /**
+     * Finds the compiled outputs, modules and inputs of the project and snapshots the worktree;
+     * null when there are no compiled main classes to index.
+     */
+    private static Run prepareRun(
             Path root,
             boolean indexOnly,
             boolean compiledBeforeIndex,
@@ -494,14 +498,8 @@ public class ProjectInitializer {
                         .toList();
         timings.finish("class_discovery");
 
-        if (compiledOutputs.stream().allMatch(output -> output.sourceSet().equals("test"))) {
-            return InitializationResult.failure(
-                    FailureReason.NO_COMPILED_CLASSES,
-                    "No main .class files or additional JVM source-set outputs were found under "
-                            + root
-                            + ". Build the project with Maven or Gradle, then run `quill init` again.",
-                    startedAtNanos);
-        }
+        if (compiledOutputs.stream().allMatch(output -> output.sourceSet().equals("test")))
+            return null;
 
         // Keep older generations intact until a replacement has been published successfully.
 
@@ -550,10 +548,194 @@ public class ProjectInitializer {
                         .collect(
                                 java.util.stream.Collectors.toMap(
                                         Map.Entry::getKey, Map.Entry::getValue));
-        List<Path> indexingClassDirs = List.copyOf(classesDirs);
         timings.finish("index_setup");
+        return new Run(
+                root,
+                indexOnly,
+                compiledBeforeIndex,
+                incrementalBase,
+                startedAtNanos,
+                timings,
+                commitOnly,
+                classesDiscovery,
+                compiledOutputs,
+                List.copyOf(classesDirs),
+                buildSystem,
+                classDirectoryOwners,
+                classDirectorySourceSets,
+                moduleDirectories,
+                moduleClasspath,
+                sourceRoots,
+                inputRoots,
+                inputHashes,
+                javaSourceHashes,
+                initialHead,
+                initialWorktree,
+                initialInputFingerprint);
+    }
+
+    /** What one preparation run works from: the request and the project layout it found. */
+    private record Run(
+            Path root,
+            boolean indexOnly,
+            boolean compiledBeforeIndex,
+            Path incrementalBase,
+            long startedAtNanos,
+            PhaseTimings timings,
+            boolean commitOnly,
+            ProjectLayout.ClassesDiscovery classesDiscovery,
+            List<ProjectLayout.CompiledOutput> compiledOutputs,
+            List<Path> classesDirs,
+            BuildSystem buildSystem,
+            Map<Path, Path> classDirectoryOwners,
+            Map<Path, String> classDirectorySourceSets,
+            List<Path> moduleDirectories,
+            List<ModuleClasspathRecord> moduleClasspath,
+            List<Path> sourceRoots,
+            List<Path> inputRoots,
+            Map<String, String> inputHashes,
+            Map<String, String> javaSourceHashes,
+            String initialHead,
+            WorktreeInspector.Snapshot initialWorktree,
+            String initialInputFingerprint) {
+
+        InitializationResult failure(FailureReason reason, String message) {
+            return InitializationResult.failure(reason, message, startedAtNanos);
+        }
+
+        InitializationResult headChanged(String phase) {
+            return failure(
+                    FailureReason.HEAD_CHANGED,
+                    headChangedMessage(phase, initialHead, GitAnalyzer.resolveHead(root)));
+        }
+    }
+
+    /** Where a generation is staged and published, and the state it was built from. */
+    private record Generation(
+            String lastCommit,
+            String indexId,
+            Path dbPath,
+            Path stagedDb,
+            String stateFingerprint) {
+
+        static Generation create(Run run, String lastCommit, ClassFileSnapshot classFiles) {
+            String indexId = ProjectIndexStore.createIndexId(lastCommit);
+            Path dbPath = ProjectIndexStore.resolveDbPath(run.root(), indexId);
+            return new Generation(
+                    lastCommit,
+                    indexId,
+                    dbPath,
+                    dbPath.resolveSibling(
+                            "." + dbPath.getFileName() + "." + UUID.randomUUID() + ".tmp"),
+                    ProjectLayout.computeStateFingerprint(
+                            run.root(), run.classesDirs(), classFiles.fingerprint()));
+        }
+    }
+
+    /** Metadata every generation records about its run: identity, git, worktree and inputs. */
+    private static void putRunMetadata(
+            Map<String, String> metadata,
+            Run run,
+            Generation generation,
+            GitAnalyzer.GitAnalysisResult gitResult,
+            List<ClassRecord> classes) {
+        Path root = run.root();
+        WorktreeInspector.Snapshot worktree = run.initialWorktree();
+        metadata.put("indexed_at", Instant.now().toString());
+        metadata.put("index_id", generation.indexId());
+        Set<String> applicationClassNames = new HashSet<>();
+        classes.forEach(
+                cls -> {
+                    if (cls.lifecycle().equals("current"))
+                        applicationClassNames.add(cls.className());
+                });
+        String generated =
+                org.treblereel.mcp.core.GeneratedBytecodeScanner.scan(root, applicationClassNames);
+        if (generated != null)
+            metadata.put(org.treblereel.mcp.core.GeneratedBytecodeScanner.METADATA_KEY, generated);
+        else metadata.remove(org.treblereel.mcp.core.GeneratedBytecodeScanner.METADATA_KEY);
+        metadata.put("project_root", root.toString());
+        String lastCommit = generation.lastCommit();
+        metadata.put("last_commit", lastCommit != null ? lastCommit : "unknown");
+        metadata.put("git_scanned_commits", Integer.toString(gitResult.scannedCommits()));
+        metadata.put("git_repository_commits", Integer.toString(gitResult.repositoryCommits()));
+        metadata.put(
+                "git_history_complete",
+                Boolean.toString(gitResult.scannedCommits() == gitResult.repositoryCommits()));
+        metadata.put("indexed_worktree_dirty", Boolean.toString(worktree.dirty()));
+        metadata.put("indexed_worktree_changed_files", Integer.toString(worktree.changes().size()));
+        metadata.put("indexed_structure_fingerprint", worktree.structuralFingerprint());
+        metadata.put("indexed_input_fingerprint", run.initialInputFingerprint());
+        metadata.put(
+                "indexed_structural_changed_files",
+                Integer.toString(worktree.structuralChanges().size()));
+        metadata.put("compiled_before_index", Boolean.toString(run.compiledBeforeIndex()));
+        metadata.put("java_source_hashes", toJson(run.javaSourceHashes()));
+        metadata.put("source_input_hashes", toJson(run.inputHashes()));
+        metadata.put("module_contexts", Integer.toString(run.moduleDirectories().size()));
+        metadata.put(
+                "discovered_module_count",
+                Integer.toString(run.classesDiscovery().moduleDirectories().size()));
+        metadata.put("module_classpath_entries", Integer.toString(run.moduleClasspath().size()));
+    }
+
+    /**
+     * The last metadata of a generation: the global inputs a later delta compares, how the database
+     * was written, and what each stage cost up to here.
+     */
+    private static void finishMetadata(
+            Map<String, String> metadata,
+            Run run,
+            Generation generation,
+            Map<String, String> deltaInputs,
+            String writeMode) {
+        metadata.putAll(deltaInputs);
+        metadata.put("database_write_mode", writeMode);
+        Map<String, Long> stageTimings = new LinkedHashMap<>(run.timings().snapshot());
+        stageTimings.put("total", elapsedMillis(run.startedAtNanos()));
+        metadata.put("stage_timings_ms", toJson(stageTimings));
+        metadata.put("state_fingerprint", generation.stateFingerprint());
+    }
+
+    private static InitializationResult indexLocked(
+            Path root,
+            boolean indexOnly,
+            boolean compiledBeforeIndex,
+            Path incrementalBase,
+            long startedAtNanos,
+            PhaseTimings timings,
+            boolean commitOnly) {
+        Run run =
+                prepareRun(
+                        root,
+                        indexOnly,
+                        compiledBeforeIndex,
+                        incrementalBase,
+                        startedAtNanos,
+                        timings,
+                        commitOnly);
+        if (run == null)
+            return InitializationResult.failure(
+                    FailureReason.NO_COMPILED_CLASSES,
+                    "No main .class files or additional JVM source-set outputs were found under "
+                            + root
+                            + ". Build the project with Maven or Gradle, then run `quill init` again.",
+                    startedAtNanos);
+        ProjectLayout.ClassesDiscovery classesDiscovery = run.classesDiscovery();
+        List<ProjectLayout.CompiledOutput> compiledOutputs = run.compiledOutputs();
+        List<Path> classesDirs = run.classesDirs();
+        String initialHead = run.initialHead();
+        WorktreeInspector.Snapshot initialWorktree = run.initialWorktree();
+        BuildSystem buildSystem = run.buildSystem();
+        Map<Path, Path> classDirectoryOwners = run.classDirectoryOwners();
+        Map<Path, String> classDirectorySourceSets = run.classDirectorySourceSets();
+        List<Path> moduleDirectories = run.moduleDirectories();
+        List<ModuleClasspathRecord> moduleClasspath = run.moduleClasspath();
+        List<Path> sourceRoots = run.sourceRoots();
+        List<Path> inputRoots = run.inputRoots();
+        Map<String, String> inputHashes = run.inputHashes();
+        List<Path> indexingClassDirs = classesDirs;
         ClassFileSnapshot classFiles;
-        String initialStateFingerprint;
         JandexScanner.ScanResult scanResult;
         boolean isSpring;
         boolean isCdi;
@@ -600,30 +782,7 @@ public class ProjectInitializer {
                     timings.record("dependency_total", dependencyTask.elapsedMillis());
                     timings.restart();
                     InitializationResult unchanged =
-                            refreshUnchanged(
-                                    root,
-                                    indexOnly,
-                                    compiledBeforeIndex,
-                                    incrementalBase,
-                                    startedAtNanos,
-                                    timings,
-                                    deltaBase,
-                                    initialHead,
-                                    initialWorktree,
-                                    initialInputFingerprint,
-                                    moduleDirectories,
-                                    sourceRoots,
-                                    classesDirs,
-                                    classFiles,
-                                    inputHashes,
-                                    inputRoots,
-                                    javaSourceHashes,
-                                    classesDiscovery,
-                                    compiledOutputs,
-                                    buildSystem,
-                                    moduleClasspath,
-                                    dependencies,
-                                    inputs);
+                            refreshUnchanged(run, deltaBase, classFiles, dependencies, inputs);
                     if (unchanged != null) return unchanged;
                 } else {
                     QuillLog.info("Delta update not possible: " + mismatch);
@@ -889,18 +1048,10 @@ public class ProjectInitializer {
         }
         timings.restart();
 
-        initialStateFingerprint =
-                ProjectLayout.computeStateFingerprint(root, classesDirs, classFiles.fingerprint());
         String lastCommit = gitResult.headHash();
-
         if (!headMatches(root, initialHead)
-                || (initialHead != null && !initialHead.equals(lastCommit))) {
-            return InitializationResult.failure(
-                    FailureReason.HEAD_CHANGED,
-                    headChangedMessage(
-                            "during indexing", initialHead, GitAnalyzer.resolveHead(root)),
-                    startedAtNanos);
-        }
+                || (initialHead != null && !initialHead.equals(lastCommit)))
+            return run.headChanged("during indexing");
 
         List<CdiProblem> problems =
                 resolutions.stream().flatMap(resolution -> resolution.problems().stream()).toList();
@@ -950,60 +1101,10 @@ public class ProjectInitializer {
         keepCurrentClassDependencies(remappedDeps, classes);
         timings.finish("file_inventory");
 
-        String indexId = ProjectIndexStore.createIndexId(lastCommit);
-        Path dbPath = ProjectIndexStore.resolveDbPath(root, indexId);
-        Path stagedDb =
-                dbPath.resolveSibling(
-                        "." + dbPath.getFileName() + "." + UUID.randomUUID() + ".tmp");
+        Generation generation = Generation.create(run, lastCommit, classFiles);
         Map<String, String> metadata = new LinkedHashMap<>();
-        metadata.put("indexed_at", Instant.now().toString());
-        metadata.put("index_id", indexId);
-        Set<String> applicationClassNames = new HashSet<>();
-        classes.forEach(
-                cls -> {
-                    if (cls.lifecycle().equals("current"))
-                        applicationClassNames.add(cls.className());
-                });
-        String generated =
-                org.treblereel.mcp.core.GeneratedBytecodeScanner.scan(root, applicationClassNames);
-        if (generated != null)
-            metadata.put(org.treblereel.mcp.core.GeneratedBytecodeScanner.METADATA_KEY, generated);
-        metadata.put("project_root", root.toString());
-        metadata.put("last_commit", lastCommit != null ? lastCommit : "unknown");
-        metadata.put("git_scanned_commits", Integer.toString(gitResult.scannedCommits()));
-        metadata.put("git_repository_commits", Integer.toString(gitResult.repositoryCommits()));
-        metadata.put(
-                "git_history_complete",
-                Boolean.toString(gitResult.scannedCommits() == gitResult.repositoryCommits()));
-        metadata.put("indexed_worktree_dirty", Boolean.toString(initialWorktree.dirty()));
-        metadata.put(
-                "indexed_worktree_changed_files",
-                Integer.toString(initialWorktree.changes().size()));
-        metadata.put("indexed_structure_fingerprint", initialWorktree.structuralFingerprint());
-        metadata.put("indexed_input_fingerprint", initialInputFingerprint);
-        metadata.put(
-                "indexed_structural_changed_files",
-                Integer.toString(initialWorktree.structuralChanges().size()));
-        metadata.put("compiled_before_index", Boolean.toString(compiledBeforeIndex));
+        putRunMetadata(metadata, run, generation, gitResult, classes);
         metadata.put("structure_scope", "compiled_snapshot");
-        metadata.put("java_source_hashes", toJson(javaSourceHashes));
-        metadata.put("source_input_hashes", toJson(inputHashes));
-        metadata.put(
-                "source_input_roots",
-                toJson(inputRoots.stream().map(root::relativize).map(Path::toString).toList()));
-        metadata.put(
-                "java_source_roots",
-                toJson(
-                        sourceRoots.stream()
-                                .map(
-                                        path ->
-                                                root.relativize(path.toAbsolutePath().normalize())
-                                                        .toString())
-                                .sorted()
-                                .toList()));
-        metadata.put("module_discovery_scope", classesDiscovery.moduleScope());
-        metadata.put("module_discovery_complete", Boolean.toString(classesDiscovery.complete()));
-        putCompiledOutputMetadata(metadata, root, compiledOutputs, buildSystem);
         metadata.put("application_index_cache_hits", Integer.toString(scanResult.cacheHits()));
         metadata.put("application_index_cache_shards", Integer.toString(scanResult.cacheShards()));
         metadata.put(
@@ -1031,11 +1132,6 @@ public class ProjectInitializer {
             timings.finish("kotlin_runtime");
         }
         metadata.put("class_occurrences", Integer.toString(classOccurrences.size()));
-        metadata.put("module_contexts", Integer.toString(moduleDirectories.size()));
-        metadata.put(
-                "discovered_module_count",
-                Integer.toString(classesDiscovery.moduleDirectories().size()));
-        metadata.put("module_classpath_entries", Integer.toString(moduleClasspath.size()));
         metadata.put("service_descriptors", Integer.toString(serviceDescriptorCount));
         metadata.put("service_registrations", Integer.toString(serviceRegistrationCount));
         metadata.put("method_calls", Integer.toString(methodCalls.size()));
@@ -1053,22 +1149,17 @@ public class ProjectInitializer {
         metadata.put(
                 "framework",
                 isSpring && isCdi ? "Mixed" : isSpring ? "Spring" : isCdi ? "CDI" : "Plain");
-        metadata.put("dependency_index", depResult.status().name().toLowerCase());
-        metadata.put("dependency_index_detail", depResult.detail());
         metadata.put("external_beans", Integer.toString(externalBeans.size()));
-        metadata.put(
-                "database_write_mode",
+        metadata.put(DatabaseDelta.CLASS_FILE_HASHES, DatabaseDelta.toJson(classHashes));
+        metadata.put(DatabaseDelta.GIT_SOURCE_CLASSES, DatabaseDelta.toJson(sourceFileToClassName));
+        finishMetadata(
+                metadata,
+                run,
+                generation,
+                deltaInputs,
                 deltaPlan != null
                         ? DatabaseDelta.MODE_CLASSES
                         : incrementalBase == null ? "fresh" : "incremental");
-        metadata.putAll(deltaInputs);
-        metadata.put(DatabaseDelta.CLASS_FILE_HASHES, DatabaseDelta.toJson(classHashes));
-        metadata.put(DatabaseDelta.GIT_SOURCE_CLASSES, DatabaseDelta.toJson(sourceFileToClassName));
-        // Incremental preparation: what each stage cost this generation, up to the snapshot.
-        Map<String, Long> stageTimings = new LinkedHashMap<>(timings.snapshot());
-        stageTimings.put("total", elapsedMillis(startedAtNanos));
-        metadata.put("stage_timings_ms", toJson(stageTimings));
-        metadata.put("state_fingerprint", initialStateFingerprint);
         timings.finish("index_metadata");
 
         IndexSnapshot snapshot =
@@ -1120,49 +1211,25 @@ public class ProjectInitializer {
                                 : ", " + gitResult.commits().size() + " git commits")
                         + depStatus
                         + ".";
-        return writeAndPublish(
-                root,
-                indexOnly,
-                incrementalBase,
-                startedAtNanos,
-                timings,
-                initialHead,
-                initialInputFingerprint,
-                initialStateFingerprint,
-                classesDirs,
-                inputHashes,
-                inputRoots,
-                lastCommit,
-                indexId,
-                dbPath,
-                stagedDb,
-                snapshot,
-                deltaWrite,
-                done);
+        return writeAndPublish(run, generation, snapshot, deltaWrite, done);
     }
 
     /** How a delta update writes the cloned base: table scopes and the classes it owns. */
     record DeltaWrite(Map<String, IndexWriter.TableScope> scopes, Set<Integer> owners) {}
 
     private static InitializationResult writeAndPublish(
-            Path root,
-            boolean indexOnly,
-            Path incrementalBase,
-            long startedAtNanos,
-            PhaseTimings timings,
-            String initialHead,
-            String initialInputFingerprint,
-            String initialStateFingerprint,
-            List<Path> classesDirs,
-            Map<String, String> inputHashes,
-            List<Path> inputRoots,
-            String lastCommit,
-            String indexId,
-            Path dbPath,
-            Path stagedDb,
+            Run run,
+            Generation generation,
             IndexSnapshot snapshot,
             DeltaWrite deltaWrite,
             String done) {
+        Path root = run.root();
+        PhaseTimings timings = run.timings();
+        Path incrementalBase = run.incrementalBase();
+        Path stagedDb = generation.stagedDb();
+        Path dbPath = generation.dbPath();
+        String initialHead = run.initialHead();
+        long startedAtNanos = run.startedAtNanos();
         long databaseStartedAt = System.nanoTime();
         try {
             if (incrementalBase == null) {
@@ -1203,11 +1270,11 @@ public class ProjectInitializer {
             boolean worktreeChanged =
                     !indexInputsMatch(
                             root,
-                            initialInputFingerprint,
-                            initialStateFingerprint,
-                            classesDirs,
-                            inputHashes,
-                            inputRoots);
+                            run.initialInputFingerprint(),
+                            generation.stateFingerprint(),
+                            run.classesDirs(),
+                            run.inputHashes(),
+                            run.inputRoots());
             timings.record("publication_validation", elapsedMillis(validationStartedAt));
             if (headChanged || worktreeChanged) {
                 ProjectIndexStore.deleteDatabaseArtifacts(stagedDb);
@@ -1264,7 +1331,7 @@ public class ProjectInitializer {
 
         long activationStartedAt = System.nanoTime();
         try {
-            ProjectIndexStore.updateRefs(root, lastCommit, indexId);
+            ProjectIndexStore.updateRefs(root, generation.lastCommit(), generation.indexId());
         } catch (RuntimeException e) {
             timings.record("activation", elapsedMillis(activationStartedAt));
             return InitializationResult.failure(
@@ -1277,7 +1344,7 @@ public class ProjectInitializer {
                     startedAtNanos);
         }
 
-        ProjectConfiguration.finishInitialization(root, indexOnly);
+        ProjectConfiguration.finishInitialization(root, run.indexOnly());
         timings.record("activation", elapsedMillis(activationStartedAt));
         timings.restart();
 
@@ -1373,29 +1440,13 @@ public class ProjectInitializer {
      * in which case the caller takes the class delta path.
      */
     private static InitializationResult refreshUnchanged(
-            Path root,
-            boolean indexOnly,
-            boolean compiledBeforeIndex,
-            Path incrementalBase,
-            long startedAtNanos,
-            PhaseTimings timings,
+            Run run,
             DatabaseDelta.Base base,
-            String initialHead,
-            WorktreeInspector.Snapshot initialWorktree,
-            String initialInputFingerprint,
-            List<Path> moduleDirectories,
-            List<Path> sourceRoots,
-            List<Path> classesDirs,
             ClassFileSnapshot classFiles,
-            Map<String, String> inputHashes,
-            List<Path> inputRoots,
-            Map<String, String> javaSourceHashes,
-            ProjectLayout.ClassesDiscovery classesDiscovery,
-            List<ProjectLayout.CompiledOutput> compiledOutputs,
-            BuildSystem buildSystem,
-            List<ModuleClasspathRecord> moduleClasspath,
             DependencyIndexer.DependencyIndexResult depResult,
             Map<String, String> deltaInputs) {
+        Path root = run.root();
+        PhaseTimings timings = run.timings();
         List<ClassRecord> classes = List.copyOf(base.classes().values());
         Map<String, Integer> sourceFileToClassId = new HashMap<>();
         base.gitSourceClasses()
@@ -1410,27 +1461,23 @@ public class ProjectInitializer {
                         : GitAnalyzer.GitAnalysisResult.empty();
         timings.finish("git_analysis");
         String lastCommit = gitResult.headHash();
+        String initialHead = run.initialHead();
         if (!headMatches(root, initialHead)
-                || (initialHead != null && !initialHead.equals(lastCommit))) {
-            return InitializationResult.failure(
-                    FailureReason.HEAD_CHANGED,
-                    headChangedMessage(
-                            "during indexing", initialHead, GitAnalyzer.resolveHead(root)),
-                    startedAtNanos);
-        }
+                || (initialHead != null && !initialHead.equals(lastCommit)))
+            return run.headChanged("during indexing");
         List<ClassOccurrenceRecord> occurrences =
                 DatabaseDelta.keptOccurrences(
                         new DatabaseDelta.Plan(base, Set.of(), Set.of(), Set.of(), Set.of()));
         FileInventory.Result inventory =
                 FileInventory.build(
                         root,
-                        moduleDirectories,
-                        sourceRoots,
+                        run.moduleDirectories(),
+                        run.sourceRoots(),
                         classes,
                         gitResult.fileStats(),
-                        initialWorktree,
+                        run.initialWorktree(),
                         occurrences,
-                        StableIds.read(incrementalBase).fileIds());
+                        StableIds.read(run.incrementalBase()).fileIds());
         if (!inventory.classes().equals(classes)) {
             QuillLog.info(
                     "Unchanged-input refresh not possible: the file inventory changed classes.");
@@ -1438,57 +1485,10 @@ public class ProjectInitializer {
         }
         timings.finish("file_inventory");
 
-        String indexId = ProjectIndexStore.createIndexId(lastCommit);
-        Path dbPath = ProjectIndexStore.resolveDbPath(root, indexId);
-        Path stagedDb =
-                dbPath.resolveSibling(
-                        "." + dbPath.getFileName() + "." + UUID.randomUUID() + ".tmp");
-        String initialStateFingerprint =
-                ProjectLayout.computeStateFingerprint(root, classesDirs, classFiles.fingerprint());
+        Generation generation = Generation.create(run, lastCommit, classFiles);
         Map<String, String> metadata = new LinkedHashMap<>(base.metadata());
-        metadata.put("indexed_at", Instant.now().toString());
-        metadata.put("index_id", indexId);
-        Set<String> applicationClassNames = new HashSet<>();
-        classes.forEach(
-                cls -> {
-                    if (cls.lifecycle().equals("current"))
-                        applicationClassNames.add(cls.className());
-                });
-        String generated =
-                org.treblereel.mcp.core.GeneratedBytecodeScanner.scan(root, applicationClassNames);
-        if (generated != null)
-            metadata.put(org.treblereel.mcp.core.GeneratedBytecodeScanner.METADATA_KEY, generated);
-        else metadata.remove(org.treblereel.mcp.core.GeneratedBytecodeScanner.METADATA_KEY);
-        metadata.put("project_root", root.toString());
-        metadata.put("last_commit", lastCommit != null ? lastCommit : "unknown");
-        metadata.put("git_scanned_commits", Integer.toString(gitResult.scannedCommits()));
-        metadata.put("git_repository_commits", Integer.toString(gitResult.repositoryCommits()));
-        metadata.put(
-                "git_history_complete",
-                Boolean.toString(gitResult.scannedCommits() == gitResult.repositoryCommits()));
-        metadata.put("indexed_worktree_dirty", Boolean.toString(initialWorktree.dirty()));
-        metadata.put(
-                "indexed_worktree_changed_files",
-                Integer.toString(initialWorktree.changes().size()));
-        metadata.put("indexed_structure_fingerprint", initialWorktree.structuralFingerprint());
-        metadata.put("indexed_input_fingerprint", initialInputFingerprint);
-        metadata.put(
-                "indexed_structural_changed_files",
-                Integer.toString(initialWorktree.structuralChanges().size()));
-        metadata.put("compiled_before_index", Boolean.toString(compiledBeforeIndex));
-        metadata.put("java_source_hashes", toJson(javaSourceHashes));
-        metadata.put("source_input_hashes", toJson(inputHashes));
-        metadata.put("module_contexts", Integer.toString(moduleDirectories.size()));
-        metadata.put(
-                "discovered_module_count",
-                Integer.toString(classesDiscovery.moduleDirectories().size()));
-        metadata.put("module_classpath_entries", Integer.toString(moduleClasspath.size()));
-        metadata.putAll(deltaInputs);
-        metadata.put("database_write_mode", DatabaseDelta.MODE_UNCHANGED);
-        Map<String, Long> stageTimings = new LinkedHashMap<>(timings.snapshot());
-        stageTimings.put("total", elapsedMillis(startedAtNanos));
-        metadata.put("stage_timings_ms", toJson(stageTimings));
-        metadata.put("state_fingerprint", initialStateFingerprint);
+        putRunMetadata(metadata, run, generation, gitResult, classes);
+        finishMetadata(metadata, run, generation, deltaInputs, DatabaseDelta.MODE_UNCHANGED);
         timings.finish("index_metadata");
 
         IndexSnapshot snapshot =
@@ -1535,25 +1535,7 @@ public class ProjectInitializer {
                                 ? ""
                                 : ", " + gitResult.commits().size() + " git commits")
                         + ".";
-        return writeAndPublish(
-                root,
-                indexOnly,
-                incrementalBase,
-                startedAtNanos,
-                timings,
-                initialHead,
-                initialInputFingerprint,
-                initialStateFingerprint,
-                classesDirs,
-                inputHashes,
-                inputRoots,
-                lastCommit,
-                indexId,
-                dbPath,
-                stagedDb,
-                snapshot,
-                new DeltaWrite(scopes, Set.of()),
-                done);
+        return writeAndPublish(run, generation, snapshot, new DeltaWrite(scopes, Set.of()), done);
     }
 
     /** Metadata counts of per-class tables that a delta write only patched. */

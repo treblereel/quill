@@ -721,62 +721,33 @@ public class ProjectInitializer {
                             + root
                             + ". Build the project with Maven or Gradle, then run `quill init` again.",
                     startedAtNanos);
-        ProjectLayout.ClassesDiscovery classesDiscovery = run.classesDiscovery();
-        List<ProjectLayout.CompiledOutput> compiledOutputs = run.compiledOutputs();
-        List<Path> classesDirs = run.classesDirs();
-        String initialHead = run.initialHead();
-        WorktreeInspector.Snapshot initialWorktree = run.initialWorktree();
-        BuildSystem buildSystem = run.buildSystem();
-        Map<Path, Path> classDirectoryOwners = run.classDirectoryOwners();
-        Map<Path, String> classDirectorySourceSets = run.classDirectorySourceSets();
-        List<Path> moduleDirectories = run.moduleDirectories();
-        List<ModuleClasspathRecord> moduleClasspath = run.moduleClasspath();
-        List<Path> sourceRoots = run.sourceRoots();
-        List<Path> inputRoots = run.inputRoots();
-        Map<String, String> inputHashes = run.inputHashes();
-        List<Path> indexingClassDirs = classesDirs;
-        ClassFileSnapshot classFiles;
-        JandexScanner.ScanResult scanResult;
-        boolean isSpring;
-        boolean isCdi;
-        DependencyIndexer.DependencyIndexResult depResult;
-        SortedMap<String, String> classHashes;
-        DatabaseDelta.Base deltaBase;
+        Scan scan;
         try (BackgroundTask<DependencyIndexer.DependencyIndexResult> dependencyTask =
                 BackgroundTask.start(
                         "quill-dependency-index",
                         () ->
                                 DependencyIndexer.buildDependencyIndex(
-                                        root, indexingClassDirs, classDirectorySourceSets))) {
-            classFiles = ClassFileSnapshot.capture(indexingClassDirs);
+                                        root, run.classesDirs(), run.classDirectorySourceSets()))) {
+            ClassFileSnapshot classFiles = ClassFileSnapshot.capture(run.classesDirs());
             if (commitOnly
                     && !ProjectUpdater.compiledInputsMatch(
                             root,
                             incrementalBase,
-                            classesDirs,
+                            run.classesDirs(),
                             classFiles.fingerprint(),
-                            inputHashes))
-                return InitializationResult.failure(
+                            run.inputHashes()))
+                return run.failure(
                         FailureReason.WORKTREE_CHANGED,
-                        "Compiled inputs changed during commit refresh; previous generation retained",
-                        startedAtNanos);
-            classHashes = classFiles.classHashes();
-            deltaBase = DatabaseDelta.read(incrementalBase);
+                        "Compiled inputs changed during commit refresh; previous generation retained");
+            SortedMap<String, String> classHashes = classFiles.classHashes();
+            DatabaseDelta.Base deltaBase = DatabaseDelta.read(incrementalBase);
             if (deltaBase != null
                     && classHashes.equals(deltaBase.classHashes())
-                    && new TreeMap<>(inputHashes).equals(deltaBase.sourceInputHashes())) {
+                    && new TreeMap<>(run.inputHashes()).equals(deltaBase.sourceInputHashes())) {
                 DependencyIndexer.DependencyIndexResult dependencies = dependencyTask.await();
-                Map<String, String> inputs =
-                        deltaInputs(
-                                root,
-                                classesDiscovery,
-                                compiledOutputs,
-                                buildSystem,
-                                sourceRoots,
-                                inputRoots,
-                                moduleDirectories,
-                                dependencies);
-                String mismatch = DatabaseDelta.globalMismatch(deltaBase, inputs, moduleClasspath);
+                Map<String, String> inputs = deltaInputs(run, dependencies);
+                String mismatch =
+                        DatabaseDelta.globalMismatch(deltaBase, inputs, run.moduleClasspath());
                 if (mismatch == null) {
                     dependencies.timings().forEach(timings::record);
                     timings.record("dependency_total", dependencyTask.elapsedMillis());
@@ -789,18 +760,12 @@ public class ProjectInitializer {
                     deltaBase = null;
                 }
             }
-            scanResult =
-                    sourceRoots.isEmpty()
-                            ? JandexScanner.scan(
-                                    classFiles,
-                                    List.of(),
-                                    ProjectIndexStore.sourceTokenCache(root),
-                                    ProjectIndexStore.applicationIndexCache(root))
-                            : JandexScanner.scan(
-                                    classFiles,
-                                    sourceRoots,
-                                    ProjectIndexStore.sourceTokenCache(root),
-                                    ProjectIndexStore.applicationIndexCache(root));
+            JandexScanner.ScanResult scanResult =
+                    JandexScanner.scan(
+                            classFiles,
+                            run.sourceRoots().isEmpty() ? List.of() : run.sourceRoots(),
+                            ProjectIndexStore.sourceTokenCache(root),
+                            ProjectIndexStore.applicationIndexCache(root));
             if (scanResult.cacheHits() > 0) {
                 QuillLog.info(
                         "Reusing application index shards "
@@ -810,15 +775,25 @@ public class ProjectInitializer {
                                 + "...");
             }
 
-            isSpring = SpringResolver.isSpringProject(scanResult.index());
-            isCdi = BeanResolver.isCdiProject(scanResult.index());
+            boolean isSpring = SpringResolver.isSpringProject(scanResult.index());
+            boolean isCdi = BeanResolver.isCdiProject(scanResult.index());
             timings.finish("application_scan");
 
-            depResult = dependencyTask.await();
+            DependencyIndexer.DependencyIndexResult depResult = dependencyTask.await();
             depResult.timings().forEach(timings::record);
             timings.record("dependency_total", dependencyTask.elapsedMillis());
+            scan =
+                    new Scan(
+                            classFiles,
+                            classHashes,
+                            deltaBase,
+                            scanResult,
+                            isSpring,
+                            isCdi,
+                            depResult);
         }
         timings.restart();
+        DependencyIndexer.DependencyIndexResult depResult = scan.dependencies();
         if (depResult.status() != DependencyIndexer.Status.COMPLETE) {
             QuillLog.warn(
                     "dependency index "
@@ -827,81 +802,262 @@ public class ProjectInitializer {
                             + depResult.detail()
                             + ")");
         }
+        return analyze(run, scan);
+    }
 
-        StableIds stableIds = StableIds.read(incrementalBase);
-        List<ClassRecord> classes = stableIds.number(scanResult.classes());
+    /** The application scan and dependency index of a run that analyzes classes. */
+    private record Scan(
+            ClassFileSnapshot classFiles,
+            SortedMap<String, String> classHashes,
+            DatabaseDelta.Base deltaBase,
+            JandexScanner.ScanResult result,
+            boolean spring,
+            boolean cdi,
+            DependencyIndexer.DependencyIndexResult dependencies) {
 
-        Map<String, Integer> classNameToSqliteId = new HashMap<>();
-        for (int i = 0; i < classes.size(); i++) {
-            classNameToSqliteId.put(classes.get(i).className(), classes.get(i).id());
+        IndexView index() {
+            return result.index();
         }
-        Map<String, String> deltaInputs =
-                deltaInputs(
+
+        String framework() {
+            return spring && cdi ? "Mixed" : spring ? "Spring" : cdi ? "CDI" : "Plain";
+        }
+    }
+
+    /**
+     * Analyzes the scanned classes, in full or, with a delta plan, only the affected ones, and
+     * publishes the generation.
+     */
+    private static InitializationResult analyze(Run run, Scan scan) {
+        Path root = run.root();
+        PhaseTimings timings = run.timings();
+        StableIds stableIds = StableIds.read(run.incrementalBase());
+        List<ClassRecord> classes = stableIds.number(scan.result().classes());
+        Map<String, Integer> classIds = new HashMap<>();
+        for (ClassRecord cls : classes) classIds.put(cls.className(), cls.id());
+        Map<String, String> deltaInputs = deltaInputs(run, scan.dependencies());
+        DatabaseDelta.Plan deltaPlan = planDelta(run, scan, deltaInputs, classIds, classes.size());
+        ClassFacts facts = extractClassFacts(run, scan, classIds, deltaPlan);
+        SortedMap<String, String> sourceFileClasses = sourceFileClasses(root, classes);
+        timings.finish("analysis_setup");
+
+        Beans beans = resolveBeans(run, scan, facts, classIds, classes, stableIds, deltaInputs);
+        List<BeanRecord> remappedBeans = beans.persisted().beans();
+        classes = markBeanClasses(classes, remappedBeans);
+        timings.finish("bean_resolution");
+
+        Map<String, Integer> sourceFileToClassId = new HashMap<>();
+        sourceFileClasses.forEach(
+                (file, name) -> sourceFileToClassId.put(file, classIds.get(name)));
+        CodeFacts code =
+                analyzeCode(run, scan, facts, classIds, beans, deltaPlan, sourceFileToClassId);
+        GitAnalyzer.GitAnalysisResult gitResult = code.git();
+        List<DependencyRecord> remappedDeps = code.dependencies();
+
+        String lastCommit = gitResult.headHash();
+        String initialHead = run.initialHead();
+        if (!headMatches(root, initialHead)
+                || (initialHead != null && !initialHead.equals(lastCommit)))
+            return run.headChanged("during indexing");
+        Generation generation = Generation.create(run, lastCommit, scan.classFiles());
+
+        FileInventory.Result inventory =
+                FileInventory.build(
                         root,
-                        classesDiscovery,
-                        compiledOutputs,
-                        buildSystem,
-                        sourceRoots,
-                        inputRoots,
-                        moduleDirectories,
-                        depResult);
-        DatabaseDelta.Plan deltaPlan = null;
-        if (deltaBase != null) {
-            String mismatch = DatabaseDelta.globalMismatch(deltaBase, deltaInputs, moduleClasspath);
-            if (mismatch != null) QuillLog.info("Delta update not possible: " + mismatch);
-            else
-                deltaPlan =
-                        DatabaseDelta.plan(
-                                deltaBase,
-                                classFiles,
-                                classHashes,
-                                inputHashes,
-                                scanResult.index(),
-                                classNameToSqliteId);
-            if (deltaPlan != null)
-                QuillLog.info(
-                        "Delta update: "
-                                + deltaPlan.seeds().size()
-                                + " changed and "
-                                + deltaPlan.removed().size()
-                                + " removed classes; recomputing "
-                                + deltaPlan.affected().size()
-                                + " of "
-                                + classes.size()
-                                + ".");
+                        run.moduleDirectories(),
+                        run.sourceRoots(),
+                        classes,
+                        gitResult.fileStats(),
+                        run.initialWorktree(),
+                        facts.occurrences(),
+                        stableIds.fileIds());
+        classes = inventory.classes();
+        if (deltaPlan != null)
+            refreshEligibilityChanges(
+                    deltaPlan, classes, scan.classFiles(), classIds, remappedDeps);
+        ConfigurationScanner.ScanResult references =
+                ConfigurationScanner.scan(
+                        root,
+                        run.moduleDirectories(),
+                        scan.index(),
+                        classIds,
+                        classes,
+                        scan.classFiles());
+        List<InjectionPointRecord> contextualInjectionPoints =
+                ApplicationContextResolver.refine(
+                        beans.persisted().injectionPoints(),
+                        remappedBeans,
+                        classes,
+                        facts.occurrences(),
+                        run.moduleClasspath());
+        replaceInjectionDependencies(remappedDeps, contextualInjectionPoints, remappedBeans);
+        keepCurrentClassDependencies(remappedDeps, classes);
+        timings.finish("file_inventory");
+
+        List<KotlinDeclarationRecord> kotlinDeclarations =
+                kotlinDeclarations(scan.result().kotlinMetadata(), classIds);
+        if (!run.indexOnly()
+                && (!kotlinDeclarations.isEmpty()
+                        || inventory.files().stream()
+                                .anyMatch(
+                                        file ->
+                                                file.kind().equals("kotlin")
+                                                        && file.lifecycle().equals("current")))) {
+            prepareKotlinRuntimes(run.moduleDirectories(), run.buildSystem());
+            timings.finish("kotlin_runtime");
         }
-        // A delta recomputes per-class facts of the affected classes only; the rest stay in the
-        // base database (prototype B of incremental preparation).
-        Map<String, Integer> extractedClassIds = classNameToSqliteId;
-        ClassFileSnapshot extractedClassFiles = classFiles;
+
+        Map<String, String> metadata = new LinkedHashMap<>();
+        putRunMetadata(metadata, run, generation, gitResult, classes);
+        putAnalysisMetadata(
+                metadata, scan, facts, beans, code, references, kotlinDeclarations.size());
+        metadata.put(DatabaseDelta.CLASS_FILE_HASHES, DatabaseDelta.toJson(scan.classHashes()));
+        metadata.put(DatabaseDelta.GIT_SOURCE_CLASSES, DatabaseDelta.toJson(sourceFileClasses));
+        finishMetadata(
+                metadata,
+                run,
+                generation,
+                deltaInputs,
+                deltaPlan != null
+                        ? DatabaseDelta.MODE_CLASSES
+                        : run.incrementalBase() == null ? "fresh" : "incremental");
+        timings.finish("index_metadata");
+
+        IndexSnapshot snapshot =
+                new IndexSnapshot(
+                        classes,
+                        remappedBeans,
+                        contextualInjectionPoints,
+                        remappedDeps,
+                        metadata,
+                        code.externalDependencies(),
+                        beans.problems(),
+                        gitResult.fileStats(),
+                        gitResult.commits(),
+                        gitResult.commitFiles(),
+                        inventory.files(),
+                        deltaPlan == null ? facts.occurrences() : facts.extractedOccurrences(),
+                        facts.annotations(),
+                        facts.members(),
+                        code.methodCalls(),
+                        code.fieldAccesses(),
+                        references.configuration(),
+                        references.resourceUsages(),
+                        JvmApiScanner.capture(facts.classFiles(), classIds),
+                        beans.external(),
+                        run.moduleClasspath(),
+                        kotlinDeclarations,
+                        code.kotlinSourceDebug());
+
+        DeltaWrite deltaWrite = null;
+        if (deltaPlan != null) {
+            Map<String, IndexWriter.TableScope> scopes = new HashMap<>();
+            IndexWriter.ownedTables()
+                    .forEach(table -> scopes.put(table, IndexWriter.TableScope.OWNED));
+            deltaWrite = new DeltaWrite(scopes, deltaPlan.owners());
+        }
+
+        DependencyIndexer.DependencyIndexResult depResult = scan.dependencies();
+        String depStatus =
+                depResult.status() == DependencyIndexer.Status.COMPLETE
+                        ? ""
+                        : " [deps: " + depResult.status().name().toLowerCase() + "]";
+        String done =
+                "Done: "
+                        + classes.size()
+                        + " classes, "
+                        + remappedBeans.size()
+                        + " beans"
+                        + (gitResult.isEmpty()
+                                ? ""
+                                : ", " + gitResult.commits().size() + " git commits")
+                        + depStatus
+                        + ".";
+        return writeAndPublish(run, generation, snapshot, deltaWrite, done);
+    }
+
+    /** The classes a delta update recomputes, or null when the run takes the full path. */
+    private static DatabaseDelta.Plan planDelta(
+            Run run,
+            Scan scan,
+            Map<String, String> deltaInputs,
+            Map<String, Integer> classIds,
+            int classCount) {
+        if (scan.deltaBase() == null) return null;
+        String mismatch =
+                DatabaseDelta.globalMismatch(scan.deltaBase(), deltaInputs, run.moduleClasspath());
+        if (mismatch != null) {
+            QuillLog.info("Delta update not possible: " + mismatch);
+            return null;
+        }
+        DatabaseDelta.Plan plan =
+                DatabaseDelta.plan(
+                        scan.deltaBase(),
+                        scan.classFiles(),
+                        scan.classHashes(),
+                        run.inputHashes(),
+                        scan.index(),
+                        classIds);
+        if (plan != null)
+            QuillLog.info(
+                    "Delta update: "
+                            + plan.seeds().size()
+                            + " changed and "
+                            + plan.removed().size()
+                            + " removed classes; recomputing "
+                            + plan.affected().size()
+                            + " of "
+                            + classCount
+                            + ".");
+        return plan;
+    }
+
+    /**
+     * Per-class facts. A delta extracts them for the affected classes only; the rest stay in the
+     * base database. {@code occurrences} are those of every class, {@code extractedOccurrences} the
+     * ones this run produced.
+     */
+    private record ClassFacts(
+            IndexView annotationLookup,
+            ClassFileSnapshot classFiles,
+            List<ClassAnnotationRecord> annotations,
+            List<ClassMemberRecord> members,
+            List<FrameworkEndpointRecord> frameworkEndpoints,
+            List<ClassOccurrenceRecord> extractedOccurrences,
+            List<ClassOccurrenceRecord> occurrences) {}
+
+    private static ClassFacts extractClassFacts(
+            Run run, Scan scan, Map<String, Integer> classIds, DatabaseDelta.Plan deltaPlan) {
+        Map<String, Integer> extractedClassIds = classIds;
+        ClassFileSnapshot extractedClassFiles = scan.classFiles();
         if (deltaPlan != null) {
             extractedClassIds = new HashMap<>();
             for (String name : deltaPlan.affected())
-                extractedClassIds.put(name, classNameToSqliteId.get(name));
-            extractedClassFiles = classFiles.restrictTo(deltaPlan.affected());
+                extractedClassIds.put(name, classIds.get(name));
+            extractedClassFiles = scan.classFiles().restrictTo(deltaPlan.affected());
         }
+        IndexView dependencyIndex = scan.dependencies().index();
         IndexView annotationLookup =
-                depResult.index() == null
-                        ? scanResult.index()
-                        : CompositeIndex.create(scanResult.index(), depResult.index());
+                dependencyIndex == null
+                        ? scan.index()
+                        : CompositeIndex.create(scan.index(), dependencyIndex);
         List<ClassAnnotationRecord> classAnnotations =
                 JandexScanner.extractClassAnnotations(
-                        scanResult.index(), annotationLookup, extractedClassIds);
+                        scan.index(), annotationLookup, extractedClassIds);
         List<ClassMemberRecord> classMembers =
                 JandexScanner.extractClassMembers(
-                        scanResult.index(), annotationLookup, extractedClassIds);
+                        scan.index(), annotationLookup, extractedClassIds);
         List<FrameworkEndpointRecord> frameworkEndpoints =
-                JandexScanner.extractFrameworkEndpoints(
-                        scanResult.index(), annotationLookup, classNameToSqliteId);
+                JandexScanner.extractFrameworkEndpoints(scan.index(), annotationLookup, classIds);
         List<ClassOccurrenceRecord> extractedOccurrences =
                 ClassOccurrenceScanner.scan(
-                        root,
+                        run.root(),
                         extractedClassFiles,
-                        classDirectoryOwners,
-                        classDirectorySourceSets,
-                        classNameToSqliteId,
-                        sourceRoots,
-                        scanResult.sourceMappings());
+                        run.classDirectoryOwners(),
+                        run.classDirectorySourceSets(),
+                        classIds,
+                        run.sourceRoots(),
+                        scan.result().sourceMappings());
         List<ClassOccurrenceRecord> classOccurrences = extractedOccurrences;
         if (deltaPlan != null) {
             int nextOccurrenceId = DatabaseDelta.maxOccurrenceId(deltaPlan.base()) + 1;
@@ -926,40 +1082,63 @@ public class ProjectInitializer {
                             .thenComparing(ClassOccurrenceRecord::outputDirectory)
                             .thenComparing(ClassOccurrenceRecord::classFile));
         }
+        return new ClassFacts(
+                annotationLookup,
+                extractedClassFiles,
+                classAnnotations,
+                classMembers,
+                frameworkEndpoints,
+                extractedOccurrences,
+                classOccurrences);
+    }
 
-        Map<String, Integer> sourceFileToClassId = new HashMap<>();
-        Map<String, String> sourceFileToClassName = new TreeMap<>();
-        for (int i = 0; i < classes.size(); i++) {
-            String sf = classes.get(i).sourceFile();
-            if (sf != null) {
-                Path sfPath = Path.of(sf);
-                if (sfPath.isAbsolute() && sfPath.startsWith(root)) {
-                    sf = root.relativize(sfPath).toString();
-                }
-                sourceFileToClassId.put(sf.replace('\\', '/'), classes.get(i).id());
-                sourceFileToClassName.put(sf.replace('\\', '/'), classes.get(i).className());
-            }
+    /** Project-relative source file of each class (the last class wins for shared files). */
+    private static SortedMap<String, String> sourceFileClasses(
+            Path root, List<ClassRecord> classes) {
+        SortedMap<String, String> result = new TreeMap<>();
+        for (ClassRecord cls : classes) {
+            String sf = cls.sourceFile();
+            if (sf == null) continue;
+            Path sfPath = Path.of(sf);
+            if (sfPath.isAbsolute() && sfPath.startsWith(root))
+                sf = root.relativize(sfPath).toString();
+            result.put(sf.replace('\\', '/'), cls.className());
         }
-        timings.finish("analysis_setup");
+        return result;
+    }
 
+    /** Resolved application beans with stable ids, their problems, and dependency beans. */
+    private record Beans(
+            PersistedResolution persisted,
+            List<CdiProblem> problems,
+            List<ExternalBeanRecord> external) {}
+
+    private static Beans resolveBeans(
+            Run run,
+            Scan scan,
+            ClassFacts facts,
+            Map<String, Integer> classIds,
+            List<ClassRecord> classes,
+            StableIds stableIds,
+            Map<String, String> deltaInputs) {
+        IndexView dependencyIndex = scan.dependencies().index();
         List<BeanResolver.ResolutionResult> resolutions = new ArrayList<>();
         // A mixed Spring and CDI project drops the CLASS_REFERENCE graph when the two are merged.
-        boolean classReferences = !(isSpring && isCdi);
-        if (isSpring) {
-            resolutions.add(
-                    SpringResolver.resolve(scanResult.index(), depResult.index(), classReferences));
+        boolean classReferences = !(scan.spring() && scan.cdi());
+        if (scan.spring()) {
+            resolutions.add(SpringResolver.resolve(scan.index(), dependencyIndex, classReferences));
         }
-        if (isCdi || !isSpring) {
+        if (scan.cdi() || !scan.spring()) {
             resolutions.add(
                     BeanResolver.resolve(
-                            scanResult.index(),
-                            depResult.index(),
+                            scan.index(),
+                            dependencyIndex,
                             quarkusRestScopes(
-                                    root,
-                                    moduleDirectories,
-                                    buildSystem,
-                                    annotationLookup,
-                                    classOccurrences),
+                                    run.root(),
+                                    run.moduleDirectories(),
+                                    run.buildSystem(),
+                                    facts.annotationLookup(),
+                                    facts.occurrences()),
                             classReferences));
         }
 
@@ -967,7 +1146,7 @@ public class ProjectInitializer {
         for (BeanResolver.ResolutionResult resolution : resolutions) {
             Map<Integer, Integer> brToSqlite = new HashMap<>();
             for (var entry : resolution.classNameToId().entrySet()) {
-                Integer sqliteId = classNameToSqliteId.get(entry.getKey());
+                Integer sqliteId = classIds.get(entry.getKey());
                 if (sqliteId != null) {
                     brToSqlite.put(entry.getValue(), sqliteId);
                 }
@@ -979,27 +1158,56 @@ public class ProjectInitializer {
             classKeys.put(cls.id(), StableIds.classKey(cls.className()));
         PersistedResolution persisted =
                 stableIds.number(
-                        mergePersistedResolutions(persistedParts, isSpring && isCdi), classKeys);
-        List<BeanRecord> remappedBeans = persisted.beans();
+                        mergePersistedResolutions(persistedParts, scan.spring() && scan.cdi()),
+                        classKeys);
+        List<CdiProblem> problems =
+                resolutions.stream()
+                        .flatMap(resolution -> resolution.problems().stream())
+                        .map(
+                                p ->
+                                        new CdiProblem(
+                                                p.id(),
+                                                classIds.get(p.className()),
+                                                p.className(),
+                                                p.problemType(),
+                                                p.message()))
+                        .toList();
         List<ExternalBeanRecord> externalBeans =
-                DatabaseDelta.reusableExternalBeans(incrementalBase, deltaInputs);
+                DatabaseDelta.reusableExternalBeans(run.incrementalBase(), deltaInputs);
         if (externalBeans == null)
-            externalBeans = ExternalBeanScanner.scan(depResult.index(), depResult.jars());
+            externalBeans = ExternalBeanScanner.scan(dependencyIndex, scan.dependencies().jars());
+        return new Beans(persisted, problems, externalBeans);
+    }
 
-        classes = markBeanClasses(classes, remappedBeans);
-        timings.finish("bean_resolution");
+    /** Facts from bytecode, service files and external references, plus the git history. */
+    private record CodeFacts(
+            List<DependencyRecord> dependencies,
+            List<ExternalDepRecord> externalDependencies,
+            ServiceProviderScanner.Result services,
+            List<MethodCallRecord> methodCalls,
+            List<FieldAccessRecord> fieldAccesses,
+            Map<Integer, org.treblereel.mcp.core.KotlinSourceDebug.Info> kotlinSourceDebug,
+            GitAnalyzer.GitAnalysisResult git) {}
 
+    private static CodeFacts analyzeCode(
+            Run run,
+            Scan scan,
+            ClassFacts facts,
+            Map<String, Integer> classIds,
+            Beans beans,
+            DatabaseDelta.Plan deltaPlan,
+            Map<String, Integer> sourceFileToClassId) {
+        Path root = run.root();
+        PhaseTimings timings = run.timings();
         Map<Integer, org.treblereel.mcp.core.KotlinSourceDebug.Info> kotlinSourceDebug =
                 new LinkedHashMap<>();
-        for (var info : org.treblereel.mcp.core.KotlinSourceDebug.scan(extractedClassFiles)) {
-            Integer id = classNameToSqliteId.get(info.className());
+        for (var info : org.treblereel.mcp.core.KotlinSourceDebug.scan(facts.classFiles())) {
+            Integer id = classIds.get(info.className());
             if (id != null) kotlinSourceDebug.put(id, info);
         }
-        List<DependencyRecord> remappedDeps = new ArrayList<>(persisted.dependencies());
+        List<DependencyRecord> remappedDeps = new ArrayList<>(beans.persisted().dependencies());
         List<ExternalDepRecord> externalDeps;
-        int serviceDescriptorCount;
-        int serviceRegistrationCount;
-        List<ServiceProviderScanner.Registration> serviceRegistrations;
+        ServiceProviderScanner.Result services;
         List<ExternalDepRecord> bytecodeServiceExternalDeps = new ArrayList<>();
         List<MethodCallRecord> methodCalls = new ArrayList<>();
         List<FieldAccessRecord> fieldAccesses = new ArrayList<>();
@@ -1013,9 +1221,8 @@ public class ProjectInitializer {
                                                 root, MAX_GIT_COMMITS, sourceFileToClassId)
                                         : GitAnalyzer.GitAnalysisResult.empty())) {
             remapBytecode(
-                    BytecodeDependencyScanner.analyze(
-                            extractedClassFiles, classNameToSqliteId.keySet()),
-                    classNameToSqliteId,
+                    BytecodeDependencyScanner.analyze(facts.classFiles(), classIds.keySet()),
+                    classIds,
                     remappedDeps,
                     bytecodeServiceExternalDeps,
                     methodCalls,
@@ -1025,20 +1232,14 @@ public class ProjectInitializer {
                         DatabaseDelta.keptBytecodeDependencies(deltaPlan, deltaPlan.owners()));
             timings.finish("bytecode_analysis");
 
-            ServiceProviderScanner.Result services =
-                    ServiceProviderScanner.scan(root, moduleDirectories);
-            serviceDescriptorCount = services.descriptorCount();
-            serviceRegistrationCount = services.registrations().size();
-            serviceRegistrations = services.registrations();
+            services = ServiceProviderScanner.scan(root, run.moduleDirectories());
             ServiceProviderScanner.ResolvedDependencies serviceDependencies =
-                    ServiceProviderScanner.resolve(services, classNameToSqliteId);
+                    ServiceProviderScanner.resolve(services, classIds);
             remappedDeps.addAll(serviceDependencies.internal());
             timings.finish("service_analysis");
 
             externalDeps =
-                    new ArrayList<>(
-                            JandexScanner.extractExternalDeps(
-                                    scanResult.index(), classNameToSqliteId));
+                    new ArrayList<>(JandexScanner.extractExternalDeps(scan.index(), classIds));
             externalDeps.addAll(bytecodeServiceExternalDeps);
             externalDeps.addAll(serviceDependencies.external());
             timings.finish("external_dependency_analysis");
@@ -1047,63 +1248,27 @@ public class ProjectInitializer {
             timings.record("git_analysis", gitTask.elapsedMillis());
         }
         timings.restart();
+        return new CodeFacts(
+                remappedDeps,
+                externalDeps,
+                services,
+                methodCalls,
+                fieldAccesses,
+                kotlinSourceDebug,
+                gitResult);
+    }
 
-        String lastCommit = gitResult.headHash();
-        if (!headMatches(root, initialHead)
-                || (initialHead != null && !initialHead.equals(lastCommit)))
-            return run.headChanged("during indexing");
-
-        List<CdiProblem> problems =
-                resolutions.stream().flatMap(resolution -> resolution.problems().stream()).toList();
-        List<CdiProblem> remappedProblems =
-                problems.stream()
-                        .map(
-                                p ->
-                                        new CdiProblem(
-                                                p.id(),
-                                                classNameToSqliteId.get(p.className()),
-                                                p.className(),
-                                                p.problemType(),
-                                                p.message()))
-                        .toList();
-
-        FileInventory.Result inventory =
-                FileInventory.build(
-                        root,
-                        moduleDirectories,
-                        sourceRoots,
-                        classes,
-                        gitResult.fileStats(),
-                        initialWorktree,
-                        classOccurrences,
-                        stableIds.fileIds());
-        classes = inventory.classes();
-        if (deltaPlan != null)
-            refreshEligibilityChanges(
-                    deltaPlan, classes, classFiles, classNameToSqliteId, remappedDeps);
-        ConfigurationScanner.ScanResult references =
-                ConfigurationScanner.scan(
-                        root,
-                        moduleDirectories,
-                        scanResult.index(),
-                        classNameToSqliteId,
-                        classes,
-                        classFiles);
+    /** Counts and details of what the analysis found. */
+    private static void putAnalysisMetadata(
+            Map<String, String> metadata,
+            Scan scan,
+            ClassFacts facts,
+            Beans beans,
+            CodeFacts code,
+            ConfigurationScanner.ScanResult references,
+            int kotlinDeclarations) {
+        JandexScanner.ScanResult scanResult = scan.result();
         ConfigurationScanner.Result configuration = references.configuration();
-        List<InjectionPointRecord> contextualInjectionPoints =
-                ApplicationContextResolver.refine(
-                        persisted.injectionPoints(),
-                        remappedBeans,
-                        classes,
-                        classOccurrences,
-                        moduleClasspath);
-        replaceInjectionDependencies(remappedDeps, contextualInjectionPoints, remappedBeans);
-        keepCurrentClassDependencies(remappedDeps, classes);
-        timings.finish("file_inventory");
-
-        Generation generation = Generation.create(run, lastCommit, classFiles);
-        Map<String, String> metadata = new LinkedHashMap<>();
-        putRunMetadata(metadata, run, generation, gitResult, classes);
         metadata.put("structure_scope", "compiled_snapshot");
         metadata.put("application_index_cache_hits", Integer.toString(scanResult.cacheHits()));
         metadata.put("application_index_cache_shards", Integer.toString(scanResult.cacheShards()));
@@ -1118,100 +1283,27 @@ public class ProjectInitializer {
                                                 value.status()
                                                         != KotlinMetadataReader.Status.PARSED)
                                 .count()));
-        List<KotlinDeclarationRecord> kotlinDeclarations =
-                kotlinDeclarations(scanResult.kotlinMetadata(), classNameToSqliteId);
-        metadata.put("kotlin_declarations", Integer.toString(kotlinDeclarations.size()));
-        if (!indexOnly
-                && (!kotlinDeclarations.isEmpty()
-                        || inventory.files().stream()
-                                .anyMatch(
-                                        file ->
-                                                file.kind().equals("kotlin")
-                                                        && file.lifecycle().equals("current")))) {
-            prepareKotlinRuntimes(moduleDirectories, buildSystem);
-            timings.finish("kotlin_runtime");
-        }
-        metadata.put("class_occurrences", Integer.toString(classOccurrences.size()));
-        metadata.put("service_descriptors", Integer.toString(serviceDescriptorCount));
-        metadata.put("service_registrations", Integer.toString(serviceRegistrationCount));
-        metadata.put("method_calls", Integer.toString(methodCalls.size()));
+        metadata.put("kotlin_declarations", Integer.toString(kotlinDeclarations));
+        metadata.put("class_occurrences", Integer.toString(facts.occurrences().size()));
+        metadata.put("service_descriptors", Integer.toString(code.services().descriptorCount()));
+        metadata.put(
+                "service_registrations", Integer.toString(code.services().registrations().size()));
+        metadata.put("method_calls", Integer.toString(code.methodCalls().size()));
         metadata.put("invokedynamic_evidence_protocol", "2");
         metadata.put("quarkus_rest_discovery_protocol", "2");
-        metadata.put("field_accesses", Integer.toString(fieldAccesses.size()));
-        metadata.put("framework_endpoints", Integer.toString(frameworkEndpoints.size()));
+        metadata.put("field_accesses", Integer.toString(code.fieldAccesses().size()));
+        metadata.put("framework_endpoints", Integer.toString(facts.frameworkEndpoints().size()));
         metadata.put(
                 "configuration_definitions", Integer.toString(configuration.definitions().size()));
         metadata.put("configuration_usages", Integer.toString(configuration.usages().size()));
         metadata.put("resource_usages", Integer.toString(references.resourceUsages().size()));
-        metadata.put("framework_endpoints_detail", frameworkEndpointsJson(frameworkEndpoints));
         metadata.put(
-                "service_registrations_detail", serviceRegistrationsJson(serviceRegistrations));
+                "framework_endpoints_detail", frameworkEndpointsJson(facts.frameworkEndpoints()));
         metadata.put(
-                "framework",
-                isSpring && isCdi ? "Mixed" : isSpring ? "Spring" : isCdi ? "CDI" : "Plain");
-        metadata.put("external_beans", Integer.toString(externalBeans.size()));
-        metadata.put(DatabaseDelta.CLASS_FILE_HASHES, DatabaseDelta.toJson(classHashes));
-        metadata.put(DatabaseDelta.GIT_SOURCE_CLASSES, DatabaseDelta.toJson(sourceFileToClassName));
-        finishMetadata(
-                metadata,
-                run,
-                generation,
-                deltaInputs,
-                deltaPlan != null
-                        ? DatabaseDelta.MODE_CLASSES
-                        : incrementalBase == null ? "fresh" : "incremental");
-        timings.finish("index_metadata");
-
-        IndexSnapshot snapshot =
-                new IndexSnapshot(
-                        classes,
-                        remappedBeans,
-                        contextualInjectionPoints,
-                        remappedDeps,
-                        metadata,
-                        externalDeps,
-                        remappedProblems,
-                        gitResult.fileStats(),
-                        gitResult.commits(),
-                        gitResult.commitFiles(),
-                        inventory.files(),
-                        deltaPlan == null ? classOccurrences : extractedOccurrences,
-                        classAnnotations,
-                        classMembers,
-                        methodCalls,
-                        fieldAccesses,
-                        configuration,
-                        references.resourceUsages(),
-                        JvmApiScanner.capture(extractedClassFiles, classNameToSqliteId),
-                        externalBeans,
-                        moduleClasspath,
-                        kotlinDeclarations,
-                        kotlinSourceDebug);
-
-        DeltaWrite deltaWrite = null;
-        if (deltaPlan != null) {
-            Map<String, IndexWriter.TableScope> scopes = new HashMap<>();
-            IndexWriter.ownedTables()
-                    .forEach(table -> scopes.put(table, IndexWriter.TableScope.OWNED));
-            deltaWrite = new DeltaWrite(scopes, deltaPlan.owners());
-        }
-
-        String depStatus =
-                depResult.status() == DependencyIndexer.Status.COMPLETE
-                        ? ""
-                        : " [deps: " + depResult.status().name().toLowerCase() + "]";
-        String done =
-                "Done: "
-                        + classes.size()
-                        + " classes, "
-                        + remappedBeans.size()
-                        + " beans"
-                        + (gitResult.isEmpty()
-                                ? ""
-                                : ", " + gitResult.commits().size() + " git commits")
-                        + depStatus
-                        + ".";
-        return writeAndPublish(run, generation, snapshot, deltaWrite, done);
+                "service_registrations_detail",
+                serviceRegistrationsJson(code.services().registrations()));
+        metadata.put("framework", scan.framework());
+        metadata.put("external_beans", Integer.toString(beans.external().size()));
     }
 
     /** How a delta update writes the cloned base: table scopes and the classes it owns. */
@@ -1357,14 +1449,12 @@ public class ProjectInitializer {
      * indexer, build files, dependency jars, source roots, compiled outputs) takes the full path.
      */
     private static Map<String, String> deltaInputs(
-            Path root,
-            ProjectLayout.ClassesDiscovery classesDiscovery,
-            List<ProjectLayout.CompiledOutput> compiledOutputs,
-            BuildSystem buildSystem,
-            List<Path> sourceRoots,
-            List<Path> inputRoots,
-            List<Path> moduleDirectories,
-            DependencyIndexer.DependencyIndexResult dependencies) {
+            Run run, DependencyIndexer.DependencyIndexResult dependencies) {
+        Path root = run.root();
+        List<Path> moduleDirectories = run.moduleDirectories();
+        List<Path> inputRoots = run.inputRoots();
+        List<Path> sourceRoots = run.sourceRoots();
+        ProjectLayout.ClassesDiscovery classesDiscovery = run.classesDiscovery();
         Map<String, String> inputs = new LinkedHashMap<>();
         inputs.put(
                 DatabaseDelta.INDEXER_VERSION, org.treblereel.mcp.QuillTopCommand.indexerVersion());
@@ -1392,7 +1482,7 @@ public class ProjectInitializer {
                                 .toList()));
         inputs.put("module_discovery_scope", classesDiscovery.moduleScope());
         inputs.put("module_discovery_complete", Boolean.toString(classesDiscovery.complete()));
-        putCompiledOutputMetadata(inputs, root, compiledOutputs, buildSystem);
+        putCompiledOutputMetadata(inputs, root, run.compiledOutputs(), run.buildSystem());
         return inputs;
     }
 

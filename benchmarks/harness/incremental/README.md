@@ -226,3 +226,13 @@ seconds / user CPU seconds, before / after:
 | no_change | 1.8 / 2.0 -> **1.2 / 0.6** | 1.1 / 1.5 -> **0.6 / 0.3** |
 | commit_only | 1.6 / 1.9 -> **1.2 / 0.6** | 1.1 / 1.5 -> **0.6 / 0.3** |
 | class_body | 2.4 / 2.5 -> 2.5 / 2.6 | 1.8 / 2.1 -> 1.8 / 2.0 |
+
+## Stale test outputs are recorded, not compared (2026-11-24)
+
+`stale_test_output_modules` was a delta input. A main-class change makes a module's test compile
+receipt stale (the tests were compiled against the previous main classes), so the first class
+change after a test compile, and the change that restored the receipt, took the full path; on
+Apollo class_added and class_removed ran 1.2 s slower than class_body. Only test impact and doctor
+read the value, no index row depends on it, so every generation now records it without comparing
+it. Two passes, all 48 runs equal to a fresh index (load average up to 9). Apollo class_removed
+4.0 -> **2.9** s; the other scenarios are within noise.

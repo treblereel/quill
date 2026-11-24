@@ -699,6 +699,15 @@ public class ProjectInitializer {
             Map<String, String> deltaInputs,
             String writeMode) {
         metadata.putAll(deltaInputs);
+        // Read by test impact and doctor only: recorded every time, never a reason to reanalyze
+        // (the first main change after a test compile makes a module's tests stale).
+        metadata.put(
+                "stale_test_output_modules",
+                toJson(
+                        ProjectLayout.staleTestOutputModules(run.compiledOutputs()).stream()
+                                .map(module -> relativeModule(run.root(), module))
+                                .sorted()
+                                .toList()));
         metadata.put("database_write_mode", writeMode);
         Map<String, Long> stageTimings = new LinkedHashMap<>(run.timings().snapshot());
         stageTimings.put("total", elapsedMillis(run.startedAtNanos()));
@@ -1958,13 +1967,6 @@ public class ProjectInitializer {
                 toJson(
                         testModules.stream()
                                 .filter(module -> !testClasspathModules.contains(module))
-                                .map(module -> relativeModule(root, module))
-                                .sorted()
-                                .toList()));
-        metadata.put(
-                "stale_test_output_modules",
-                toJson(
-                        ProjectLayout.staleTestOutputModules(compiledOutputs).stream()
                                 .map(module -> relativeModule(root, module))
                                 .sorted()
                                 .toList()));

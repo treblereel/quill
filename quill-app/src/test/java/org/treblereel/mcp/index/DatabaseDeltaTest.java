@@ -116,6 +116,35 @@ class DatabaseDeltaTest {
     }
 
     @Test
+    void testOutputsGoingStaleAreRecordedWithoutReanalysis() throws Exception {
+        Path testSource = root.resolve("src/test/java/t/CalleeTest.java");
+        Files.createDirectories(testSource.getParent());
+        Files.writeString(
+                testSource, "package t; public class CalleeTest { int run() { return 1; } }");
+        Path testClasses = Files.createDirectories(root.resolve("target/test-classes"));
+        assertEquals(
+                0,
+                javax.tools.ToolProvider.getSystemJavaCompiler()
+                        .run(
+                                null,
+                                null,
+                                null,
+                                "-d",
+                                testClasses.toString(),
+                                testSource.toString()));
+        assertTrue(ProjectInitializer.initializeDetailed(root, true).successful());
+        assertEquals("[]", metadata("stale_test_output_modules"));
+        // The test source is now newer than its classes: stale, though nothing indexed changed.
+        Files.setLastModifiedTime(
+                testSource,
+                java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 60_000));
+
+        assertEquals("unchanged_inputs", update());
+        assertEquals("[\".\"]", metadata("stale_test_output_modules"));
+        assertEqualToFresh();
+    }
+
+    @Test
     void aChangedMethodBodyRewritesOnlyThatClass() throws Exception {
         compile(
                 "b/Callee.java",

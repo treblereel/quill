@@ -135,45 +135,40 @@ public final class ProjectUpdater {
         }
     }
 
-    public static void update(Path root, boolean force, Consumer<String> output)
-            throws IOException {
-        update(root, force, output, false);
+    /** The preparation that ran, or null when the index was already current. */
+    public static ProjectInitializer.InitializationResult update(
+            Path root, boolean force, Consumer<String> output) throws IOException {
+        return update(root, force, output, false);
     }
 
-    private static void update(
+    private static ProjectInitializer.InitializationResult update(
             Path root, boolean force, Consumer<String> output, boolean externallyCompiled)
             throws IOException {
         Path normalized = root.toAbsolutePath().normalize();
-        ProjectIndexLock.withLock(
-                normalized,
-                () -> {
-                    updateLocked(normalized, output, externallyCompiled, force);
-                    return null;
-                });
+        return ProjectIndexLock.withLock(
+                normalized, () -> updateLocked(normalized, output, externallyCompiled, force));
     }
 
-    private static void updateLocked(
+    private static ProjectInitializer.InitializationResult updateLocked(
             Path root, Consumer<String> output, boolean externallyCompiled, boolean force) {
         Path exactDb = ProjectIndexStore.findExactDbForHead(root);
         Path existingDb = exactDb != null ? exactDb : ProjectIndexStore.findBestAvailableDb(root);
         if (existingDb == null) {
             output.accept("No existing index found. Running full init...");
-            runInit(root, null, externallyCompiled);
-            return;
+            return runInit(root, null, externallyCompiled);
         }
 
         if (exactDb == null) {
             output.accept(
                     "No index for the current commit. Re-indexing from the latest generation...");
-            runInit(root, existingDb, externallyCompiled);
-            return;
+            return runInit(root, existingDb, externallyCompiled);
         }
 
         boolean refreshCompiledSnapshot =
                 externallyCompiled && requiresPostCompileRefresh(root, existingDb);
         if (!force && !refreshCompiledSnapshot && !hasProjectChanges(root, existingDb)) {
             output.accept("Index is up to date — project fingerprint has not changed.");
-            return;
+            return null;
         }
 
         if (force) {
@@ -183,7 +178,7 @@ public final class ProjectUpdater {
         } else {
             output.accept("Changes detected. Re-indexing...");
         }
-        runInit(root, existingDb, externallyCompiled);
+        return runInit(root, existingDb, externallyCompiled);
     }
 
     public static boolean requiresPostCompileRefresh(Path root, Path dbPath) {
@@ -241,7 +236,8 @@ public final class ProjectUpdater {
         }
     }
 
-    private static void runInit(Path root, Path incrementalBase, boolean externallyCompiled) {
+    private static ProjectInitializer.InitializationResult runInit(
+            Path root, Path incrementalBase, boolean externallyCompiled) {
         ProjectInitializer.InitializationResult result =
                 ProjectInitializer.initializeLockedDetailed(
                         root, true, externallyCompiled, incrementalBase);
@@ -249,5 +245,6 @@ public final class ProjectUpdater {
             throw new IllegalStateException(
                     result.diagnostic() + " (after " + result.elapsedMillis() + " ms)");
         }
+        return result;
     }
 }

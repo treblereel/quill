@@ -911,6 +911,10 @@ public class ProjectInitializer {
         metadata.put("dependency_index_detail", depResult.detail());
         metadata.put("external_beans", Integer.toString(externalBeans.size()));
         metadata.put("database_write_mode", incrementalBase == null ? "fresh" : "incremental");
+        // Incremental preparation: what each stage cost this generation, up to the snapshot.
+        Map<String, Long> stageTimings = new LinkedHashMap<>(timings.snapshot());
+        stageTimings.put("total", elapsedMillis(startedAtNanos));
+        metadata.put("stage_timings_ms", toJson(stageTimings));
         metadata.put("state_fingerprint", initialStateFingerprint);
         timings.finish("index_metadata");
 

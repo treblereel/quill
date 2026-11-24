@@ -20,12 +20,17 @@ public class UpdateCommand implements Callable<Integer> {
     @Option(names = "--force", description = "Force full re-index even if no changes detected")
     boolean force;
 
+    @Option(names = "--timings", description = "Print the duration of each preparation stage")
+    boolean timings;
+
     @Override
     public Integer call() {
         Path root = ProjectRootFinder.find(projectPath);
 
         try {
-            ProjectUpdater.update(root, force, System.out::println);
+            var result = ProjectUpdater.update(root, force, System.out::println);
+            if (timings && result != null)
+                System.err.println("[quill] " + result.timingsDiagnostic());
             return picocli.CommandLine.ExitCode.OK;
         } catch (IOException e) {
             System.err.println("[quill] Could not lock index for " + root + ": " + e.getMessage());

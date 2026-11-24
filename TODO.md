@@ -72,8 +72,13 @@ and 37 simple names shared by several classes (Cryostat: 1 and 2).
   127/131 (was 132/132): AQ-009 and AQ-029 got the same packets as before (model variance),
   AQ-018 is chronic (baseline 2/3), AQ-035's packet holds the missed key.
 - [ ] AQ-043 rose 212k -> 462k and AQ-013 90k -> 195k per 3 sessions; check whether variance.
-- [ ] AQ-014 r1 never started (rc=1 after 620 s): the warm-up get_overview timed out at 30 s while
-  the server prepared a new generation, and tools/list was never answered. 1 of 132 sessions.
+- [ ] AQ-014 r1 never started (rc=1 after 620 s): mcp_tap held the client's tools/list answer for
+  its readiness probe, the probe's get_overview hit the 30 s tool timeout (retryable) and the tap
+  asserted instead of retrying. Fix the tap: a retryable timeout means wait and probe again.
+  The probe was slow because the caseflows master (real use) ran at 100% CPU: 52 CPU-minutes from
+  15:08 to 17:50 on 2026-11-23, publishing a new 536 MB generation after each commit and build of
+  that 637-module project (13.8k classes), then idle. Not a loop; measure what one preparation
+  costs there before deciding anything.
 - [ ] Bean-name facts: candidates' bean names and why a @Qualifier matches (AQ-012), string
   references to a bean name for a rename (AQ-042), the component scan that admits a class
   (AQ-003), find_cycles for cycle questions (AQ-030: 30 list_injection_points calls).

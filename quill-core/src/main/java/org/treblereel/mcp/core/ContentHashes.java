@@ -29,7 +29,8 @@ public final class ContentHashes {
                 "sources", SourceContentCache.SOURCES,
                 "trees", SourceContentCache.TREES,
                 // Compiled classes, fingerprinted to tell whether outputs changed after indexing.
-                "classes", SourceContentCache.CLASSES);
+                "classes", SourceContentCache.CLASSES,
+                "packages", SourceContentCache.PACKAGES);
     }
 
     /** Seeds the in-memory caches from the project's saved hashes, once per process. */
@@ -61,7 +62,8 @@ public final class ContentHashes {
         long taken =
                 SourceContentCache.SOURCES.taken.get()
                         + SourceContentCache.TREES.taken.get()
-                        + SourceContentCache.CLASSES.taken.get();
+                        + SourceContentCache.CLASSES.taken.get()
+                        + SourceContentCache.PACKAGES.taken.get();
         long now = System.nanoTime();
         Saved last = SAVED.get(root);
         if (last != null && (last.taken() == taken || now - last.atNanos() < SAVE_INTERVAL_NANOS))

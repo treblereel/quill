@@ -169,3 +169,22 @@ Stage timings on an Apollo class change: class_snapshot 120 -> 32 ms, delta_base
 class_facts 360 -> 30 ms. What remains on the critical path: the application scan (0.8-0.9 s, the
 jandex shard cache load), file inventory with configuration (~0.8 s on Apollo), delta inputs
 (~0.2 s) and the database write and validation (~0.5 s).
+
+## Application scan (2026-11-24)
+
+The source-to-class mapping read every JVM source in full on each run to find its package, and
+the application Jandex cache serialized all eight shards again whenever one changed. The package
+of each source is now kept in the content-hash cache by file identity (a `packages` section of
+`.quill/content-hashes.cache`), unchanged shards are written back as the bytes read, shards load in
+parallel, and shard keys are rendered once per class. Same clones, native binaries, two passes, all
+48 runs equal to a fresh index. Mean wall seconds (application_scan ms), before / after; the machine
+was noisy, so single cells move by +-0.4 s:
+
+| scenario | Apollo | cryostat |
+|---|---|---|
+| class_added | 4.0 (1344) / **3.4** (900) | 2.4 (860) / 2.4 (620) |
+| class_body | 3.9 (1123) / **3.3** (914) | 2.5 (1041) / **2.2** (568) |
+| class_removed | 3.2 (908) / 3.6 (806) | 2.5 (669) / **2.2** (244) |
+
+The dependency index read (about 1 s of parallel deserialization) runs beside the scan and competes
+with it for cores.

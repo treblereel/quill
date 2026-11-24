@@ -41,6 +41,32 @@ class BytecodeSourceMapperTest {
     }
 
     @Test
+    void readsASourcePackageOnlyWhenTheFileChanged(@TempDir Path project) throws Exception {
+        Path root = project.resolve("src/main/java");
+        Path source = Files.createDirectories(root.resolve("moved")).resolve("Invoice.java");
+        Files.writeString(source, "package org.acme; class Invoice {}");
+        Path classes = project.resolve("target/classes");
+        writeClass(classes, "org/acme/Invoice", "Invoice.java");
+        writeClass(classes, "org/other/Invoice", "Invoice.java");
+        var snapshot = ClassFileSnapshot.capture(List.of(classes));
+
+        assertEquals(
+                source, BytecodeSourceMapper.map(snapshot, List.of(root)).get("org.acme.Invoice"));
+        long read = SourceContentCache.PACKAGES.taken.get();
+        assertEquals(
+                source, BytecodeSourceMapper.map(snapshot, List.of(root)).get("org.acme.Invoice"));
+        assertEquals(
+                read,
+                SourceContentCache.PACKAGES.taken.get(),
+                "an unchanged file is not read again");
+
+        Files.writeString(source, "package org.other;   class Invoice {}");
+        var mapping = BytecodeSourceMapper.map(snapshot, List.of(root));
+        assertEquals(source, mapping.get("org.other.Invoice"));
+        assertFalse(mapping.containsKey("org.acme.Invoice"));
+    }
+
+    @Test
     void leavesMovedJavaDuplicatesUnresolved(@TempDir Path project) throws Exception {
         Path root = project.resolve("src/main/java");
         for (String directory : List.of("one", "two")) {

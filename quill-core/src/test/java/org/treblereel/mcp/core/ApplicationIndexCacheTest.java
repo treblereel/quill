@@ -48,6 +48,13 @@ class ApplicationIndexCacheTest {
 
         assertEquals(7, changed.hits());
         assertEquals(16, changed.index().getKnownClasses().size());
+
+        // The rewritten cache keeps the unchanged shards and the rebuilt one.
+        var again =
+                ApplicationIndexCache.loadOrBuild(
+                        ClassFileSnapshot.capture(List.of(classes)), cache);
+        assertEquals(8, again.hits());
+        assertEquals(16, again.index().getKnownClasses().size());
     }
 
     @Test

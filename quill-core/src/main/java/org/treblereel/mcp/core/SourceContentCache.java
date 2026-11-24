@@ -65,6 +65,12 @@ final class SourceContentCache {
     /** Compiled classes; sized for large multi-module outputs. */
     static final Store CLASSES = new Store(1 << 17);
 
+    /**
+     * The package each JVM source declares, which maps classes to moved sources: "-" for a Java
+     * file without a package declaration.
+     */
+    static final Store PACKAGES = new Store(1 << 16);
+
     record Volume(Object device, boolean supported) {}
 
     static Volume volume(Path root) {
@@ -248,9 +254,11 @@ final class SourceContentCache {
             if (store == null) continue;
             try {
                 Path path = Path.of(parts[1]);
-                if (!path.isAbsolute()
-                        || !path.startsWith(project)
-                        || !parts[7].matches("[0-9a-f]{64}")) continue;
+                boolean valid =
+                        store == PACKAGES
+                                ? parts[7].matches("[^\\t\\r\\n]*")
+                                : parts[7].matches("[0-9a-f]{64}");
+                if (!path.isAbsolute() || !path.startsWith(project) || !valid) continue;
                 var entry =
                         new Entry(
                                 new Token(

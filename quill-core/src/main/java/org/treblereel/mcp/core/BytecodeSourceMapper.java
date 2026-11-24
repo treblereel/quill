@@ -86,6 +86,7 @@ final class BytecodeSourceMapper {
         Map<String, List<Path>> result = new LinkedHashMap<>();
         for (Path root : sourceRoots) {
             if (!Files.isDirectory(root)) continue;
+            SourceContentCache.Volume volume = SourceContentCache.volume(root);
             try (Stream<Path> files = Files.walk(root)) {
                 files.filter(Files::isRegularFile)
                         .filter(JvmSourceFiles::isSourceFile)
@@ -94,37 +95,25 @@ final class BytecodeSourceMapper {
                                 path -> {
                                     String relative =
                                             root.relativize(path).toString().replace('\\', '/');
-                                    if (path.toString().endsWith(".kt")) {
-                                        try {
-                                            String pkg =
-                                                    KotlinSourceText.packageName(
-                                                            Files.readString(path));
-                                            relative =
-                                                    (pkg.isEmpty()
-                                                                    ? ""
-                                                                    : pkg.replace('.', '/') + "/")
-                                                            + path.getFileName();
-                                        } catch (IOException ignored) {
-                                            return;
-                                        }
-                                    } else {
-                                        try {
-                                            var declaration =
-                                                    JAVA_PACKAGE.matcher(
-                                                            KotlinSourceText.code(
-                                                                    Files.readString(path)));
-                                            if (declaration.find())
-                                                relative =
-                                                        declaration
-                                                                        .group(1)
-                                                                        .replaceAll("\\s", "")
-                                                                        .replace('.', '/')
-                                                                + "/"
-                                                                + path.getFileName();
-                                        } catch (IOException ignored) {
-                                            return;
-                                        }
+                                    String pkg;
+                                    try {
+                                        // Read again only when the file changed (see
+                                        // SourceContentCache).
+                                        pkg =
+                                                SourceContentCache.hash(
+                                                        path,
+                                                        volume,
+                                                        BytecodeSourceMapper::declaredPackage,
+                                                        SourceContentCache.PACKAGES);
+                                    } catch (IOException ignored) {
+                                        return;
                                     }
+                                    if (path.toString().endsWith(".kt"))
+                                        relative =
+                                                (pkg.isEmpty() ? "" : pkg.replace('.', '/') + "/")
+                                                        + path.getFileName();
+                                    else if (!pkg.equals(NO_PACKAGE))
+                                        relative = pkg.replace('.', '/') + "/" + path.getFileName();
                                     result.computeIfAbsent(relative, key -> new ArrayList<>())
                                             .add(path);
                                 });
@@ -133,6 +122,16 @@ final class BytecodeSourceMapper {
             }
         }
         return result;
+    }
+
+    private static final String NO_PACKAGE = "-";
+
+    /** The package a source declares; for Java "-" when it declares none the scanner can read. */
+    private static String declaredPackage(Path path) throws IOException {
+        if (path.toString().endsWith(".kt"))
+            return KotlinSourceText.packageName(Files.readString(path));
+        var declaration = JAVA_PACKAGE.matcher(KotlinSourceText.code(Files.readString(path)));
+        return declaration.find() ? declaration.group(1).replaceAll("\\s", "") : NO_PACKAGE;
     }
 
     private static Path select(List<Path> paths, ClassFileSnapshot.Entry entry) {

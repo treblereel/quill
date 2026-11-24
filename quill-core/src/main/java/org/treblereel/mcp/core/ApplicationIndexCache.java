@@ -38,6 +38,8 @@ final class ApplicationIndexCache {
 
     private record CachedShard(String fingerprint, byte[] index) {}
 
+    private record Keyed(String key, String relativePath, ClassFileSnapshot.Entry entry) {}
+
     static Result loadOrBuild(ClassFileSnapshot snapshot, Path cachePath) {
         if (cachePath == null) {
             return new Result(index(snapshot.entries()), 0, 1);
@@ -46,37 +48,47 @@ final class ApplicationIndexCache {
         List<String> fingerprints =
                 entries.stream().map(ApplicationIndexCache::fingerprint).toList();
         List<CachedShard> cached = read(cachePath);
-        List<Index> indexes = new ArrayList<>(SHARDS);
+        // Unchanged shards are deserialized and written back as the bytes read; only a changed
+        // shard is indexed and serialized again.
+        Index[] indexes = new Index[SHARDS];
+        byte[][] serialized = new byte[SHARDS][];
+        java.util.stream.IntStream.range(0, SHARDS)
+                .parallel()
+                .forEach(
+                        shard -> {
+                            CachedShard candidate = cached != null ? cached.get(shard) : null;
+                            if (candidate != null
+                                    && candidate.fingerprint().equals(fingerprints.get(shard))) {
+                                try {
+                                    indexes[shard] = readIndex(candidate.index());
+                                    serialized[shard] = candidate.index();
+                                    return;
+                                } catch (IOException | RuntimeException ignored) {
+                                    QuillLog.swallowed(ignored);
+                                    // Rebuild only the unreadable shard below.
+                                }
+                            }
+                            indexes[shard] = index(entries.get(shard));
+                        });
         int hits = 0;
-        for (int shard = 0; shard < SHARDS; shard++) {
-            CachedShard candidate = cached != null ? cached.get(shard) : null;
-            if (candidate != null && candidate.fingerprint().equals(fingerprints.get(shard))) {
-                try {
-                    indexes.add(readIndex(candidate.index()));
-                    hits++;
-                    continue;
-                } catch (IOException | RuntimeException ignored) {
-                    QuillLog.swallowed(ignored);
-                    // Rebuild only the unreadable shard below.
-                }
-            }
-            indexes.add(index(entries.get(shard)));
-        }
-        if (hits != SHARDS) write(cachePath, fingerprints, indexes);
-        List<IndexView> views = new ArrayList<>(indexes);
-        IndexView view = indexes.size() == 1 ? indexes.getFirst() : CompositeIndex.create(views);
+        for (byte[] bytes : serialized) if (bytes != null) hits++;
+        if (hits != SHARDS) write(cachePath, fingerprints, indexes, serialized);
+        List<IndexView> views = new ArrayList<>(List.of(indexes));
+        IndexView view = indexes.length == 1 ? indexes[0] : CompositeIndex.create(views);
         return new Result(view, hits, SHARDS);
     }
 
     private static List<List<ClassFileSnapshot.Entry>> buckets(ClassFileSnapshot snapshot) {
         List<List<ClassFileSnapshot.Entry>> result = new ArrayList<>(SHARDS);
         for (int i = 0; i < SHARDS; i++) result.add(new ArrayList<>());
+        // Each entry's key and path are rendered once, not on every comparison.
         snapshot.entries().stream()
-                .sorted(Comparator.comparing(ApplicationIndexCache::key))
+                .map(entry -> new Keyed(key(entry), relativePath(entry), entry))
+                .sorted(Comparator.comparing(Keyed::key))
                 .forEach(
-                        entry ->
-                                result.get(Math.floorMod(relativePath(entry).hashCode(), SHARDS))
-                                        .add(entry));
+                        keyed ->
+                                result.get(Math.floorMod(keyed.relativePath().hashCode(), SHARDS))
+                                        .add(keyed.entry()));
         return result;
     }
 
@@ -143,7 +155,8 @@ final class ApplicationIndexCache {
         return new IndexReader(new ByteArrayInputStream(serialized)).read();
     }
 
-    private static void write(Path cachePath, List<String> fingerprints, List<Index> indexes) {
+    private static void write(
+            Path cachePath, List<String> fingerprints, Index[] indexes, byte[][] serialized) {
         if (cachePath == null) return;
         Path temporary = null;
         try {
@@ -155,11 +168,15 @@ final class ApplicationIndexCache {
                 output.writeUTF(FORMAT);
                 output.writeInt(SHARDS);
                 for (int i = 0; i < SHARDS; i++) {
-                    ByteArrayOutputStream serialized = new ByteArrayOutputStream();
-                    new IndexWriter(serialized).write(indexes.get(i));
+                    byte[] bytes = serialized[i];
+                    if (bytes == null) {
+                        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                        new IndexWriter(buffer).write(indexes[i]);
+                        bytes = buffer.toByteArray();
+                    }
                     output.writeUTF(fingerprints.get(i));
-                    output.writeInt(serialized.size());
-                    serialized.writeTo(output);
+                    output.writeInt(bytes.length);
+                    output.write(bytes);
                 }
             }
             try {

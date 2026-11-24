@@ -44,28 +44,124 @@ final class ProgrammaticConfigurationScanner {
             ClassFileSnapshot classFiles,
             Map<String, Integer> classNameToId,
             Map<String, ClassRecord> classesByName) {
-        Map<String, Wrapper> wrappers = new HashMap<>();
-        ScanResult scanned = ScanResult.EMPTY;
-        for (int pass = 0; pass < WRAPPER_PASSES; pass++) {
-            int known = wrappers.size();
-            scanned = scanOnce(classFiles, classNameToId, classesByName, wrappers);
-            if (wrappers.size() == known) break;
-        }
-        return scanned;
-    }
-
-    private static ScanResult scanOnce(
-            ClassFileSnapshot classFiles,
-            Map<String, Integer> classNameToId,
-            Map<String, ClassRecord> classesByName,
-            Map<String, Wrapper> wrappers) {
-        List<ConfigurationScanner.Usage> result = new ArrayList<>();
-        List<ResourceUsageRecord> resources = new ArrayList<>();
-        Set<String> unique = new LinkedHashSet<>();
-        for (ClassFileSnapshot.Entry entry :
+        List<ClassFileSnapshot.Entry> entries =
                 classFiles.entries().stream()
                         .sorted(Comparator.comparing(value -> value.path().toString()))
-                        .toList()) {
+                        .toList();
+        int count = entries.size();
+        WrapperTable wrappers = new WrapperTable();
+        List<List<ConfigurationScanner.Usage>> usages = new ArrayList<>(count);
+        List<List<ResourceUsageRecord>> resources = new ArrayList<>(count);
+        List<Set<String>> reached = new ArrayList<>(count);
+        int[] scannedAt = new int[count];
+        for (int i = 0; i < count; i++) {
+            usages.add(List.of());
+            resources.add(List.of());
+            reached.add(Set.of());
+        }
+        // Every pass sees the wrappers found so far. A class whose calls reach none of the wrappers
+        // found since its last scan would scan the same again, so it keeps that scan.
+        for (int pass = 0; pass < WRAPPER_PASSES; pass++) {
+            int known = wrappers.size();
+            for (int i = 0; i < count; i++) {
+                if (pass > 0 && !wrappers.ownedSince(scannedAt[i], reached.get(i))) continue;
+                scannedAt[i] = wrappers.owners.size();
+                List<ConfigurationScanner.Usage> classUsages = new ArrayList<>();
+                List<ResourceUsageRecord> classResources = new ArrayList<>();
+                Set<String> callOwners = new java.util.HashSet<>();
+                scanClass(
+                        entries.get(i),
+                        classNameToId,
+                        classesByName,
+                        wrappers,
+                        classUsages,
+                        classResources,
+                        callOwners);
+                usages.set(i, classUsages);
+                resources.set(i, classResources);
+                reached.set(i, supertypes(callOwners, classesByName));
+            }
+            if (wrappers.size() == known) break;
+        }
+        // Classes sharing a name share an id; a read they repeat counts once, as in one pass.
+        Set<String> unique = new java.util.HashSet<>();
+        List<ConfigurationScanner.Usage> result = new ArrayList<>();
+        usages.forEach(
+                list ->
+                        list.forEach(
+                                usage -> {
+                                    if (unique.add(
+                                            usage.classId()
+                                                    + "\n"
+                                                    + usage.member()
+                                                    + "\n"
+                                                    + usage.annotation()
+                                                    + "\n"
+                                                    + usage.key())) result.add(usage);
+                                }));
+        List<ResourceUsageRecord> resourceResult = new ArrayList<>();
+        resources.forEach(
+                list ->
+                        list.forEach(
+                                usage -> {
+                                    if (unique.add(
+                                            usage.classId()
+                                                    + "\n"
+                                                    + usage.member()
+                                                    + "\n"
+                                                    + usage.api()
+                                                    + "\n"
+                                                    + usage.resourcePath()))
+                                        resourceResult.add(usage);
+                                }));
+        return sorted(result, resourceResult);
+    }
+
+    /** Wrappers in the order found, with the internal name of each one's class. */
+    private static final class WrapperTable extends java.util.LinkedHashMap<String, Wrapper> {
+        final List<String> owners = new ArrayList<>();
+
+        @Override
+        public Wrapper putIfAbsent(String key, Wrapper value) {
+            Wrapper previous = super.putIfAbsent(key, value);
+            if (previous == null) owners.add(key.substring(0, key.indexOf('#')));
+            return previous;
+        }
+
+        boolean ownedSince(int from, Set<String> types) {
+            for (int i = from; i < owners.size(); i++)
+                if (types.contains(owners.get(i))) return true;
+            return false;
+        }
+    }
+
+    /**
+     * Internal names of the called classes and their indexed superclasses, where wrappers are
+     * looked up.
+     */
+    private static Set<String> supertypes(
+            Set<String> owners, Map<String, ClassRecord> classesByName) {
+        Set<String> result = new java.util.HashSet<>();
+        for (String owner : owners) {
+            String type = owner.replace('/', '.');
+            while (type != null && result.add(type.replace('.', '/'))) {
+                ClassRecord record = classesByName.get(type);
+                type = record == null ? null : record.superclass();
+            }
+        }
+        return result;
+    }
+
+    private static void scanClass(
+            ClassFileSnapshot.Entry entry,
+            Map<String, Integer> classNameToId,
+            Map<String, ClassRecord> classesByName,
+            Map<String, Wrapper> wrappers,
+            List<ConfigurationScanner.Usage> result,
+            List<ResourceUsageRecord> resources,
+            Set<String> callOwners) {
+        Set<String> unique = new LinkedHashSet<>();
+        {
             new ClassReader(entry.bytecode())
                     .accept(
                             new ClassVisitor(Opcodes.ASM9) {
@@ -123,6 +219,7 @@ final class ProgrammaticConfigurationScanner {
                                                     resources,
                                                     unique);
                                     visitor.wrappers = wrappers;
+                                    visitor.callOwners = callOwners;
                                     visitor.methodKey = internalClassName + "#" + name + descriptor;
                                     int slot = (access & Opcodes.ACC_STATIC) != 0 ? 0 : 1;
                                     Type[] parameters = Type.getArgumentTypes(descriptor);
@@ -136,6 +233,10 @@ final class ProgrammaticConfigurationScanner {
                             },
                             ClassReader.SKIP_FRAMES);
         }
+    }
+
+    private static ScanResult sorted(
+            List<ConfigurationScanner.Usage> result, List<ResourceUsageRecord> resources) {
         List<ConfigurationScanner.Usage> configurations =
                 result.stream()
                         .sorted(
@@ -165,6 +266,7 @@ final class ProgrammaticConfigurationScanner {
         private record ClassLiteral(String className) {}
 
         private Map<String, Wrapper> wrappers = Map.of();
+        private Set<String> callOwners = new java.util.HashSet<>();
         private String methodKey;
         private final Map<Integer, Param> params = new HashMap<>();
 
@@ -258,6 +360,7 @@ final class ProgrammaticConfigurationScanner {
         @Override
         public void visitMethodInsn(
                 int opcode, String owner, String name, String descriptor, boolean isInterface) {
+            callOwners.add(owner);
             Type[] argumentTypes = Type.getArgumentTypes(descriptor);
             Object[] arguments = new Object[argumentTypes.length];
             for (int i = argumentTypes.length - 1; i >= 0; i--) arguments[i] = pop();

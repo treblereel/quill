@@ -188,3 +188,22 @@ was noisy, so single cells move by +-0.4 s:
 
 The dependency index read (about 1 s of parallel deserialization) runs beside the scan and competes
 with it for cores.
+
+## Configuration and context refinement (2026-11-24)
+
+Native probes put 0.30-0.35 s of an Apollo class change in the programmatic configuration scan
+(up to four passes over every class's bytecode, so wrappers found on one pass reach the callers on
+the next) and ~0.15 s in the per-module refinement of injection points (every point and context
+scanned every bean for a type match). Now a later pass rescans only the classes whose calls reach
+the class, or a subclass, of a wrapper found since their previous scan; every other class would
+scan the same, so the result is the full pass's. The refinement looks candidates up in a
+type-to-beans index built once, in bean order. Same clones, two passes, all 48 runs equal to a
+fresh index. macOS mediaanalysisd held a core throughout, so wall times are inflated; the stage
+itself, file_inventory (inventory, configuration and refinement), on a class change, before /
+after:
+
+| scenario | Apollo | cryostat |
+|---|---|---|
+| class_added | 630 / **352** ms | 113 / 116 ms |
+| class_body | 648 / **418** ms | 118 / 118 ms |
+| class_removed | 582 / **328** ms | 118 / 120 ms |

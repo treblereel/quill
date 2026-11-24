@@ -38,6 +38,18 @@ public final class ApplicationContextResolver {
         Map<Integer, ClassRecord> classesById = new HashMap<>();
         classes.forEach(cls -> classesById.put(cls.id(), cls));
         Map<Integer, Set<String>> modulesByClass = modulesByClass(classesById, occurrences);
+        // Beans by each of their types, in bean order: a point's typed candidates without a scan.
+        Map<String, List<BeanRecord>> beansByType = new HashMap<>();
+        for (BeanRecord bean : beans) {
+            if (bean.beanTypes() == null) continue;
+            Set<String> types = new LinkedHashSet<>();
+            bean.beanTypes().forEach(type -> types.add(BeanResolver.assignableType(type)));
+            types.forEach(
+                    type ->
+                            beansByType
+                                    .computeIfAbsent(type, ignored -> new ArrayList<>())
+                                    .add(bean));
+        }
         Map<String, Set<String>> visibleByApplication = new LinkedHashMap<>();
         for (ModuleClasspathRecord entry : moduleClasspath) {
             visibleByApplication
@@ -75,7 +87,7 @@ public final class ApplicationContextResolver {
                                     context ->
                                             resolve(
                                                     point,
-                                                    beans,
+                                                    beansByType,
                                                     classesById,
                                                     modulesByClass,
                                                     visibleByApplication.get(context),
@@ -94,7 +106,7 @@ public final class ApplicationContextResolver {
 
     private static InjectionPointRecord resolve(
             InjectionPointRecord point,
-            List<BeanRecord> beans,
+            Map<String, List<BeanRecord>> beansByType,
             Map<Integer, ClassRecord> classesById,
             Map<Integer, Set<String>> modulesByClass,
             Set<String> visibleModules,
@@ -102,14 +114,13 @@ public final class ApplicationContextResolver {
             ClassRecord ownerClass) {
         boolean spring = InjectionPointRecord.STATIC_SPRING.equals(point.resolutionStrategy());
         if (point.isCdiBuiltin()) return point.asCdiBuiltin();
+        List<BeanRecord> typed =
+                beansByType.getOrDefault(
+                        BeanResolver.assignableType(SpringResolver.lookupType(point.targetType())),
+                        List.of());
         List<BeanRecord> candidates =
-                beans.stream()
+                typed.stream()
                         .filter(bean -> spring || BeanResolver.injectionCandidate(bean))
-                        .filter(
-                                bean ->
-                                        BeanResolver.hasBeanType(
-                                                bean,
-                                                SpringResolver.lookupType(point.targetType())))
                         .filter(
                                 bean ->
                                         modulesByClass
@@ -191,12 +202,7 @@ public final class ApplicationContextResolver {
                         .map(BeanRecord::id)
                         .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
         List<ResolutionCandidate> traceCandidates =
-                beans.stream()
-                        .filter(
-                                bean ->
-                                        BeanResolver.hasBeanType(
-                                                bean,
-                                                SpringResolver.lookupType(point.targetType())))
+                typed.stream()
                         .map(
                                 bean ->
                                         new ResolutionCandidate(

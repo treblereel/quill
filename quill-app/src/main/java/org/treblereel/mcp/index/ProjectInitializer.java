@@ -612,8 +612,8 @@ public class ProjectInitializer {
                             + ")");
         }
 
-        List<ClassRecord> classes = new ArrayList<>(scanResult.classes().size());
-        for (ClassRecord cls : scanResult.classes()) classes.add(cls.withId(classes.size() + 1));
+        StableIds stableIds = StableIds.read(incrementalBase);
+        List<ClassRecord> classes = stableIds.number(scanResult.classes());
 
         Map<String, Integer> classNameToSqliteId = new HashMap<>();
         for (int i = 0; i < classes.size(); i++) {
@@ -683,8 +683,12 @@ public class ProjectInitializer {
             }
             persistedParts.add(remapForPersistence(resolution, brToSqlite));
         }
+        Map<Integer, String> classKeys = new HashMap<>();
+        for (ClassRecord cls : classes)
+            classKeys.put(cls.id(), StableIds.classKey(cls.className(), cls.sourceSet()));
         PersistedResolution persisted =
-                mergePersistedResolutions(persistedParts, isSpring && isCdi);
+                stableIds.number(
+                        mergePersistedResolutions(persistedParts, isSpring && isCdi), classKeys);
         List<BeanRecord> remappedBeans = persisted.beans();
         List<ExternalBeanRecord> externalBeans =
                 ExternalBeanScanner.scan(depResult.index(), depResult.jars());

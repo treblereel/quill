@@ -43,9 +43,8 @@ final class ApplicationIndexCache {
             return new Result(index(snapshot.entries()), 0, 1);
         }
         List<List<ClassFileSnapshot.Entry>> entries = buckets(snapshot);
-        List<String> fingerprints = entries.stream()
-                .map(ApplicationIndexCache::fingerprint)
-                .toList();
+        List<String> fingerprints =
+                entries.stream().map(ApplicationIndexCache::fingerprint).toList();
         List<CachedShard> cached = read(cachePath);
         List<Index> indexes = new ArrayList<>(SHARDS);
         int hits = 0;
@@ -74,8 +73,10 @@ final class ApplicationIndexCache {
         for (int i = 0; i < SHARDS; i++) result.add(new ArrayList<>());
         snapshot.entries().stream()
                 .sorted(Comparator.comparing(ApplicationIndexCache::key))
-                .forEach(entry -> result.get(Math.floorMod(relativePath(entry).hashCode(), SHARDS))
-                        .add(entry));
+                .forEach(
+                        entry ->
+                                result.get(Math.floorMod(relativePath(entry).hashCode(), SHARDS))
+                                        .add(entry));
         return result;
     }
 
@@ -118,8 +119,8 @@ final class ApplicationIndexCache {
 
     private static List<CachedShard> read(Path cachePath) {
         if (cachePath == null || !Files.isRegularFile(cachePath)) return null;
-        try (DataInputStream input = new DataInputStream(
-                new BufferedInputStream(Files.newInputStream(cachePath)))) {
+        try (DataInputStream input =
+                new DataInputStream(new BufferedInputStream(Files.newInputStream(cachePath)))) {
             if (!FORMAT.equals(input.readUTF()) || input.readInt() != SHARDS) return null;
             long cacheSize = Files.size(cachePath);
             List<CachedShard> result = new ArrayList<>(SHARDS);
@@ -148,8 +149,9 @@ final class ApplicationIndexCache {
         try {
             Files.createDirectories(cachePath.getParent());
             temporary = Files.createTempFile(cachePath.getParent(), ".application-jandex-", ".tmp");
-            try (DataOutputStream output = new DataOutputStream(
-                    new BufferedOutputStream(Files.newOutputStream(temporary)))) {
+            try (DataOutputStream output =
+                    new DataOutputStream(
+                            new BufferedOutputStream(Files.newOutputStream(temporary)))) {
                 output.writeUTF(FORMAT);
                 output.writeInt(SHARDS);
                 for (int i = 0; i < SHARDS; i++) {
@@ -161,7 +163,10 @@ final class ApplicationIndexCache {
                 }
             }
             try {
-                Files.move(temporary, cachePath, StandardCopyOption.ATOMIC_MOVE,
+                Files.move(
+                        temporary,
+                        cachePath,
+                        StandardCopyOption.ATOMIC_MOVE,
                         StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException ignored) {
                 Files.move(temporary, cachePath, StandardCopyOption.REPLACE_EXISTING);

@@ -67,3 +67,28 @@ With stable file ids as well, same clone, every scenario equal:
 
 The row delta now follows the change (one class: its own rows plus metadata). Time is the full
 analysis in every case; that is what prototypes A, B and C compete on.
+
+## Prototypes A, B, C (2026-11-23)
+
+Branches: A `claude/proto-a-class-cache-7dab97` (d74192cb, per-class bytecode fact cache),
+B `claude/proto-b-db-state-a6c514` (0c6d7ed7, previous database as state), C
+`claude/proto-c-module-reuse-0c7d23` (00671628, reuse by build module); each has its own
+`prototype-*.md`. Measured on clones of the Apollo fixture (12 modules, 676 main classes) and the
+cryostat fixture (1 module, 460 classes), native binaries, two passes in opposite arm order (another
+build was running on the machine, so expect +-1 s noise); every one of the 96 runs equal to a fresh
+index. Mean wall seconds of `quill update`:
+
+| scenario | Apollo base | A | B | C | cryostat base | A | B | C |
+|---|---|---|---|---|---|---|---|---|
+| no_change | 8.0 | 7.5 | **3.5** | 6.5 | 4.4 | 3.8 | **2.4** | 4.8 |
+| commit_only | 9.0 | 7.8 | **3.9** | 6.8 | 4.7 | 4.7 | **2.2** | 4.0 |
+| class_added | 8.1 | 9.2 | 8.4 | 7.6 | 5.5 | 4.5 | 4.2 | 4.6 |
+| class_body | 9.0 | 8.2 | 7.0 | 7.1 | 4.8 | 4.4 | 4.3 | 4.8 |
+| class_removed | 8.0 | 7.5 | 6.8 | 7.1 | 4.6 | 4.4 | 4.4 | 4.9 |
+
+Stage totals for class_body on Apollo: base 7.5 s, A 6.8, B 5.6, C 5.8; what remains in every arm
+is global: bean_resolution 2.0-2.7 s, application_scan 1.1-1.3, dependency_cache_read ~1.0,
+git_analysis 0.8-1.3. Only B skips the analysis when inputs are unchanged (no_change and
+commit_only take half the time). On a class change the global stages bound all three: per-class
+extraction is small on projects of this size, so A's bytecode cache barely shows here (on caseflows
+bytecode_analysis is 16-22 s), and C helps only multi-module projects.

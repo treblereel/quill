@@ -6,9 +6,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.LinkedHashSet;
 import java.util.stream.Stream;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
@@ -17,14 +17,19 @@ import org.treblereel.mcp.diagnostics.QuillLog;
 
 /** Maps JVM classes to sources using the compiler-emitted SourceFile attribute. */
 final class BytecodeSourceMapper {
-    private static final String JAVA_IDENTIFIER = "\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*";
-    private static final java.util.regex.Pattern JAVA_PACKAGE = java.util.regex.Pattern.compile(
-            "\\bpackage\\s+(" + JAVA_IDENTIFIER + "(?:\\s*\\.\\s*" + JAVA_IDENTIFIER + ")*)\\s*;");
+    private static final String JAVA_IDENTIFIER =
+            "\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*";
+    private static final java.util.regex.Pattern JAVA_PACKAGE =
+            java.util.regex.Pattern.compile(
+                    "\\bpackage\\s+("
+                            + JAVA_IDENTIFIER
+                            + "(?:\\s*\\.\\s*"
+                            + JAVA_IDENTIFIER
+                            + ")*)\\s*;");
 
     private BytecodeSourceMapper() {}
 
-    static Map<String, Path> map(
-            ClassFileSnapshot snapshot, List<Path> sourceRoots) {
+    static Map<String, Path> map(ClassFileSnapshot snapshot, List<Path> sourceRoots) {
         Map<String, List<Path>> sources = sourcesByRelativePath(sourceRoots);
         Map<String, Path> result = new HashMap<>();
         for (ClassFileSnapshot.Entry entry : snapshot.entries()) {
@@ -42,7 +47,9 @@ final class BytecodeSourceMapper {
 
     static Path source(ClassFileSnapshot.Entry entry, Map<String, List<Path>> sources) {
         ClassSource classSource = classSource(entry);
-        return classSource == null ? null : select(sources.get(classSource.relativeSource()), entry);
+        return classSource == null
+                ? null
+                : select(sources.get(classSource.relativeSource()), entry);
     }
 
     private static ClassSource classSource(ClassFileSnapshot.Entry entry) {
@@ -51,15 +58,17 @@ final class BytecodeSourceMapper {
             String className = reader.getClassName().replace('/', '.');
             String packagePath = packagePath(reader.getClassName());
             String[] sourceFile = new String[1];
-            reader.accept(new ClassVisitor(Opcodes.ASM9) {
-                @Override
-                public void visitSource(String source, String debug) {
-                    sourceFile[0] = source;
-                }
-            }, ClassReader.SKIP_CODE | ClassReader.SKIP_FRAMES);
+            reader.accept(
+                    new ClassVisitor(Opcodes.ASM9) {
+                        @Override
+                        public void visitSource(String source, String debug) {
+                            sourceFile[0] = source;
+                        }
+                    },
+                    ClassReader.SKIP_CODE | ClassReader.SKIP_FRAMES);
             if (sourceFile[0] == null || sourceFile[0].isBlank()) return null;
-            String relative = packagePath.isEmpty()
-                    ? sourceFile[0] : packagePath + "/" + sourceFile[0];
+            String relative =
+                    packagePath.isEmpty() ? sourceFile[0] : packagePath + "/" + sourceFile[0];
             return new ClassSource(className, relative);
         } catch (RuntimeException ignored) {
             QuillLog.swallowed(ignored);
@@ -81,23 +90,44 @@ final class BytecodeSourceMapper {
                 files.filter(Files::isRegularFile)
                         .filter(JvmSourceFiles::isSourceFile)
                         .sorted()
-                        .forEach(path -> {
-                            String relative = root.relativize(path).toString().replace('\\', '/');
-                            if (path.toString().endsWith(".kt")) {
-                                try {
-                                    String pkg = KotlinSourceText.packageName(Files.readString(path));
-                                    relative = (pkg.isEmpty() ? "" : pkg.replace('.', '/') + "/")
-                                            + path.getFileName();
-                                } catch (IOException ignored) { return; }
-                            } else {
-                                try {
-                                    var declaration = JAVA_PACKAGE.matcher(KotlinSourceText.code(Files.readString(path)));
-                                    if (declaration.find()) relative = declaration.group(1).replaceAll("\\s", "")
-                                            .replace('.', '/') + "/" + path.getFileName();
-                                } catch (IOException ignored) { return; }
-                            }
-                            result.computeIfAbsent(relative, key -> new ArrayList<>()).add(path);
-                        });
+                        .forEach(
+                                path -> {
+                                    String relative =
+                                            root.relativize(path).toString().replace('\\', '/');
+                                    if (path.toString().endsWith(".kt")) {
+                                        try {
+                                            String pkg =
+                                                    KotlinSourceText.packageName(
+                                                            Files.readString(path));
+                                            relative =
+                                                    (pkg.isEmpty()
+                                                                    ? ""
+                                                                    : pkg.replace('.', '/') + "/")
+                                                            + path.getFileName();
+                                        } catch (IOException ignored) {
+                                            return;
+                                        }
+                                    } else {
+                                        try {
+                                            var declaration =
+                                                    JAVA_PACKAGE.matcher(
+                                                            KotlinSourceText.code(
+                                                                    Files.readString(path)));
+                                            if (declaration.find())
+                                                relative =
+                                                        declaration
+                                                                        .group(1)
+                                                                        .replaceAll("\\s", "")
+                                                                        .replace('.', '/')
+                                                                + "/"
+                                                                + path.getFileName();
+                                        } catch (IOException ignored) {
+                                            return;
+                                        }
+                                    }
+                                    result.computeIfAbsent(relative, key -> new ArrayList<>())
+                                            .add(path);
+                                });
             } catch (IOException ignored) {
                 // Unreadable roots simply cannot contribute source mappings.
             }
@@ -110,21 +140,37 @@ final class BytecodeSourceMapper {
         List<Path> candidates = new ArrayList<>(new LinkedHashSet<>(paths));
         Path output = entry.classesDirectory().toAbsolutePath().normalize();
         Path module = output;
-        while (module != null && module.getFileName() != null && !module.getFileName().toString().equals("build")
+        while (module != null
+                && module.getFileName() != null
+                && !module.getFileName().toString().equals("build")
                 && !module.getFileName().toString().equals("target")) module = module.getParent();
         if (module != null && module.getParent() != null) {
             Path owner = module.getParent();
-            var local = candidates.stream().filter(path -> path.toAbsolutePath().normalize()
-                    .startsWith(owner)).toList();
+            var local =
+                    candidates.stream()
+                            .filter(path -> path.toAbsolutePath().normalize().startsWith(owner))
+                            .toList();
             if (local.isEmpty()) return null;
             candidates = new ArrayList<>(local);
-            String set = output.toString().replace('\\', '/').matches(".*/(?:test|test-classes)$")
-                    ? "test" : "main";
-            var sameSet = candidates.stream().filter(path -> path.toString().replace('\\', '/')
-                    .contains("/" + set + "/")).toList();
+            String set =
+                    output.toString().replace('\\', '/').matches(".*/(?:test|test-classes)$")
+                            ? "test"
+                            : "main";
+            var sameSet =
+                    candidates.stream()
+                            .filter(
+                                    path ->
+                                            path.toString()
+                                                    .replace('\\', '/')
+                                                    .contains("/" + set + "/"))
+                            .toList();
             if (!sameSet.isEmpty()) candidates = new ArrayList<>(sameSet);
-            else candidates.removeIf(path -> path.toString().replace('\\', '/')
-                    .matches(".*/src/(?:main|test)/.*"));
+            else
+                candidates.removeIf(
+                        path ->
+                                path.toString()
+                                        .replace('\\', '/')
+                                        .matches(".*/src/(?:main|test)/.*"));
         }
         // Duplicate declarations must remain unresolved instead of picking a random file.
         return candidates.size() == 1 ? candidates.getFirst() : null;

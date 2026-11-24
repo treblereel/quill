@@ -28,10 +28,12 @@ class ApplicationIndexCacheTest {
         compile(classes, sourceFiles);
 
         Path cache = tempDir.resolve("application-jandex.cache");
-        var first = ApplicationIndexCache.loadOrBuild(
-                ClassFileSnapshot.capture(List.of(classes)), cache);
-        var unchanged = ApplicationIndexCache.loadOrBuild(
-                ClassFileSnapshot.capture(List.of(classes)), cache);
+        var first =
+                ApplicationIndexCache.loadOrBuild(
+                        ClassFileSnapshot.capture(List.of(classes)), cache);
+        var unchanged =
+                ApplicationIndexCache.loadOrBuild(
+                        ClassFileSnapshot.capture(List.of(classes)), cache);
 
         assertEquals(0, first.hits());
         assertEquals(8, unchanged.hits());
@@ -40,8 +42,9 @@ class ApplicationIndexCacheTest {
         Path changedSource = sources.resolve("Type0.java");
         Files.writeString(changedSource, source(0, 2));
         compile(classes, List.of(changedSource));
-        var changed = ApplicationIndexCache.loadOrBuild(
-                ClassFileSnapshot.capture(List.of(classes)), cache);
+        var changed =
+                ApplicationIndexCache.loadOrBuild(
+                        ClassFileSnapshot.capture(List.of(classes)), cache);
 
         assertEquals(7, changed.hits());
         assertEquals(16, changed.index().getKnownClasses().size());
@@ -57,8 +60,9 @@ class ApplicationIndexCacheTest {
         Path cache = tempDir.resolve("corrupt.cache");
         Files.writeString(cache, "not an index");
 
-        var result = ApplicationIndexCache.loadOrBuild(
-                ClassFileSnapshot.capture(List.of(classes)), cache);
+        var result =
+                ApplicationIndexCache.loadOrBuild(
+                        ClassFileSnapshot.capture(List.of(classes)), cache);
 
         assertEquals(0, result.hits());
         assertEquals(1, result.index().getKnownClasses().size());
@@ -66,8 +70,11 @@ class ApplicationIndexCacheTest {
     }
 
     private static String source(int type, int value) {
-        return "package sample; public class Type" + type
-                + " { public int value() { return " + value + "; } }\n";
+        return "package sample; public class Type"
+                + type
+                + " { public int value() { return "
+                + value
+                + "; } }\n";
     }
 
     private static void compile(Path classes, List<Path> sources) {
@@ -75,8 +82,9 @@ class ApplicationIndexCacheTest {
         arguments.add("-d");
         arguments.add(classes.toString());
         sources.stream().map(Path::toString).forEach(arguments::add);
-        int exit = ToolProvider.getSystemJavaCompiler().run(
-                null, null, null, arguments.toArray(String[]::new));
+        int exit =
+                ToolProvider.getSystemJavaCompiler()
+                        .run(null, null, null, arguments.toArray(String[]::new));
         assertEquals(0, exit);
     }
 }

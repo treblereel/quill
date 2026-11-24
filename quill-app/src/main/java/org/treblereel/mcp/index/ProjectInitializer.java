@@ -1299,7 +1299,8 @@ public class ProjectInitializer {
             List<Path> moduleDirectories,
             DependencyIndexer.DependencyIndexResult dependencies) {
         Map<String, String> inputs = new LinkedHashMap<>();
-        inputs.put(DatabaseDelta.INDEXER_VERSION, org.treblereel.mcp.QuillTopCommand.version());
+        inputs.put(
+                DatabaseDelta.INDEXER_VERSION, org.treblereel.mcp.QuillTopCommand.indexerVersion());
         inputs.put(
                 DatabaseDelta.BUILD_FILES_FINGERPRINT,
                 DatabaseDelta.buildFilesFingerprint(root, moduleDirectories));

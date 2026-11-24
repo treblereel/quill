@@ -115,8 +115,9 @@ run. On the unchanged path `application_scan`, `analysis_setup`, `bean_resolutio
   by the four unit scenarios and the six fixture scenarios only; untested on Kotlin, Spring,
   generated sources, duplicate class names across modules and class moves between modules
   (hashes include the output path, so a move is a change).
-- `indexer_version` is `dev` for development builds: a code change in Quill between two dev runs
-  is not detected. A release version changes it.
+- `indexer_version` is the version plus the Maven build time (fixed 2026-11-24; it was `dev` or
+  the bare snapshot version, so a Quill code change between two snapshot builds went unseen).
+  Without filtered resources it is unique per process and no base matches.
 - Dependency jar fingerprint uses size and mtime, not content.
 - A source-only edit (no recompilation) seeds classes by `source_file` and conventional path; a
   Kotlin file whose classes are named otherwise is found only through `source_file`.

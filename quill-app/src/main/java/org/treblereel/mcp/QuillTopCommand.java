@@ -123,6 +123,24 @@ public class QuillTopCommand implements Callable<Integer> {
         return version == null ? "dev" : version;
     }
 
+    /** Stands in for a build time when the resources were not filtered. */
+    private static final String PROCESS_BUILD =
+            "process-" + java.util.UUID.randomUUID().toString().replace("-", "");
+
+    /**
+     * The version index generations record and compare: the release version plus the build time, so
+     * a code change between snapshot builds is not mistaken for the same indexer. Without a build
+     * time the value holds for this process only, and no earlier generation matches it.
+     */
+    public static String indexerVersion() {
+        return indexerVersion(version(), property("build-time"));
+    }
+
+    static String indexerVersion(String version, String buildTime) {
+        boolean known = buildTime != null && !buildTime.isBlank() && !buildTime.contains("${");
+        return version + "+" + (known ? buildTime : PROCESS_BUILD);
+    }
+
     public static String property(String name) {
         try (InputStream in = QuillTopCommand.class.getResourceAsStream("/quill.properties")) {
             if (in == null) return null;

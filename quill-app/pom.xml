@@ -9,7 +9,12 @@
 
     <artifactId>quill-app</artifactId>
     <packaging>jar</packaging>
-    <properties><maven-resolver.version>1.9.22</maven-resolver.version></properties>
+    <properties>
+        <maven-resolver.version>1.9.22</maven-resolver.version>
+        <!-- Build identity recorded by index generations (QuillTopCommand.indexerVersion). -->
+        <maven.build.timestamp.format>yyyyMMddHHmmssSSS</maven.build.timestamp.format>
+        <quill.build.time>${maven.build.timestamp}</quill.build.time>
+    </properties>
 
     <dependencies>
         <dependency>

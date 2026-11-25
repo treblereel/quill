@@ -175,7 +175,7 @@ class MavenExtensionUpdaterTest {
         Path second = Files.createDirectories(root.resolve("second/.git")).getParent();
         Path file1 = configuration(first, "<extensions>" + extension("org.treblereel.mcp", "0.1.0") + "</extensions>");
         Path file2 = configuration(second, "<extensions>" + extension("org.treblereel.mcp", "0.1.0") + "</extensions>");
-        new ProjectRegistry(new WorkspaceProjectScope(root)).upgradeBuildIntegrations();
+        new ProjectRegistry(new WorkspaceProjectScope(root)).upgradeProjectIntegrations();
         assertTrue(Files.readString(file1).contains("<version>0.1.6-SNAPSHOT</version>"));
         assertTrue(Files.readString(file2).contains("<version>0.1.6-SNAPSHOT</version>"));
     }

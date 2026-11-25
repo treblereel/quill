@@ -884,11 +884,19 @@ public class ProjectRegistry implements AutoCloseable {
                         false);
     }
 
-    public void upgradeBuildIntegrations() {
-        scope.snapshot().projects().stream()
-                .map(ProjectScope.Project::root)
-                .distinct()
-                .forEach(org.treblereel.mcp.index.MavenExtensionUpdater::upgrade);
+    /**
+     * Brings each project's Maven extension and Quill instruction blocks up to this Quill: only
+     * `client refresh` rewrote the blocks, and caseflows kept instructions v5 for days.
+     */
+    public void upgradeProjectIntegrations() {
+        java.util.Set<Path> roots = new java.util.LinkedHashSet<>();
+        scope.snapshot().projects().forEach(project -> roots.add(project.root()));
+        roots.forEach(org.treblereel.mcp.index.MavenExtensionUpdater::upgrade);
+        if (scope instanceof WorkspaceProjectScope workspace) roots.add(workspace.root());
+        for (Path root : roots) {
+            if (org.treblereel.mcp.index.ProjectConfiguration.refreshOlderInstructions(root))
+                QuillLog.info("Refreshed the Quill instructions in " + root);
+        }
     }
 
     public CompletableFuture<Void> awaitPrepared(String selector) {

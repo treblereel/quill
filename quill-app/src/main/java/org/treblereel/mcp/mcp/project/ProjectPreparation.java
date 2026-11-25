@@ -189,7 +189,7 @@ final class ProjectPreparation implements AutoCloseable {
         var snapshot = scope.snapshot();
         if (closed) return;
         if (!integrationsUpgraded) {
-            registry.upgradeBuildIntegrations();
+            registry.upgradeProjectIntegrations();
             integrationsUpgraded = true;
         }
         registry.expectProjects(snapshot.projects().size());

@@ -17,6 +17,48 @@ class ProjectConfigurationTest {
 
     @TempDir Path root;
 
+    /**
+     * caseflows kept instructions v5 for days because only `client refresh` rewrote the block; a
+     * server start now refreshes a block an older Quill wrote.
+     */
+    @Test
+    void aBlockFromAnOlderQuillIsRefreshedAndTheUsersTextKept() throws Exception {
+        String old = "<!-- quill:managed:start -->\n<!-- quill:instructions:v5 -->\nold\n"
+                + "<!-- quill:managed:end -->\n";
+        Files.writeString(root.resolve("CLAUDE.md"), "# Mine\n\n" + old);
+        Files.writeString(root.resolve("AGENTS.md"), old + "\n# Also mine\n");
+
+        assertTrue(ProjectConfiguration.refreshOlderInstructions(root));
+
+        assertEquals(
+                ProjectConfiguration.InstructionsState.CURRENT,
+                ProjectConfiguration.inspectClaudeMd(root));
+        assertEquals(
+                ProjectConfiguration.InstructionsState.CURRENT,
+                ProjectConfiguration.inspectAgentsMd(root));
+        assertTrue(Files.readString(root.resolve("CLAUDE.md")).startsWith("# Mine\n"));
+        assertTrue(Files.readString(root.resolve("AGENTS.md")).contains("# Also mine"));
+    }
+
+    @Test
+    void aStartLeavesNewerUnversionedAndAbsentInstructionsAlone() throws Exception {
+        String newer = "<!-- quill:managed:start -->\n<!-- quill:instructions:v999 -->\nnew\n"
+                + "<!-- quill:managed:end -->\n";
+        String unversioned = "<!-- quill:managed:start -->\nhand\n<!-- quill:managed:end -->\n";
+        Files.writeString(root.resolve("CLAUDE.md"), newer);
+        Files.writeString(root.resolve("AGENTS.md"), unversioned);
+
+        assertFalse(ProjectConfiguration.refreshOlderInstructions(root));
+        assertEquals(newer, Files.readString(root.resolve("CLAUDE.md")));
+        assertEquals(unversioned, Files.readString(root.resolve("AGENTS.md")));
+
+        Path empty = Files.createDirectories(root.resolve("empty"));
+        Files.writeString(empty.resolve("CLAUDE.md"), "# No block\n");
+        assertFalse(ProjectConfiguration.refreshOlderInstructions(empty));
+        assertEquals("# No block\n", Files.readString(empty.resolve("CLAUDE.md")));
+        assertFalse(Files.exists(empty.resolve("AGENTS.md")));
+    }
+
     @Test
     void refreshesManagedClaudeInstructionsWithoutDuplicatingThem() throws Exception {
         Path claude = root.resolve("CLAUDE.md");

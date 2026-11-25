@@ -155,7 +155,9 @@ one session of each; every other session only did the handshake and tools/list.
 - [x] caseflows CLAUDE.md still carries instructions v5: the server never refreshes the managed
   block; consider refreshing it on start, or run `quill client refresh` there. Done by hand
   2026-11-23 after removing a stale `.quill-workspace` (one repository, itself) that made refresh
-  demand --workspace. Refreshing on start is still open.
+  demand --workspace. Refreshing on start: done 2026-11-24, a server start rewrites a managed
+  block an older Quill wrote (by its `quill:instructions:vN`) in each project and the workspace
+  root; missing files, unversioned blocks and newer versions stay as they are.
 - [x] `client refresh` rebuilt the `.mcp.json` entry and dropped the user's --debug (caseflows and
   the casehub root, restored by hand). McpJsonInstaller now keeps --debug, --debug-directory,
   --telemetry and --standalone.

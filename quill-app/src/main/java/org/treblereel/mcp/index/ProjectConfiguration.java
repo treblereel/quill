@@ -203,6 +203,40 @@ public final class ProjectConfiguration {
         return true;
     }
 
+    /**
+     * Rewrites a managed block that an older Quill wrote, in CLAUDE.md and AGENTS.md; a missing
+     * file or block, an unversioned block and one from a newer Quill stay as they are, so servers
+     * of different versions do not undo each other. Returns whether a file changed.
+     */
+    public static boolean refreshOlderInstructions(Path root) {
+        boolean claude = olderVersion(root.resolve("CLAUDE.md"));
+        boolean agents = olderVersion(root.resolve("AGENTS.md"));
+        if (claude) ensureClaudeMd(root);
+        if (agents) ensureAgentsMd(root);
+        return claude || agents;
+    }
+
+    private static final java.util.regex.Pattern INSTRUCTIONS_VERSION =
+            java.util.regex.Pattern.compile("<!-- quill:instructions:v(\\d+) -->");
+
+    private static boolean olderVersion(Path file) {
+        if (!Files.isRegularFile(file) || Files.isSymbolicLink(file)) return false;
+        try {
+            String content = Files.readString(file);
+            if (!content.contains(CLAUDE_BLOCK_START) || !validMarkers(content)) return false;
+            String block =
+                    content.substring(
+                            content.indexOf(CLAUDE_BLOCK_START), content.indexOf(CLAUDE_BLOCK_END));
+            var found = INSTRUCTIONS_VERSION.matcher(block);
+            var current = INSTRUCTIONS_VERSION.matcher(QUILL_CLAUDE_MD);
+            return found.find()
+                    && current.find()
+                    && Integer.parseInt(found.group(1)) < Integer.parseInt(current.group(1));
+        } catch (IOException | NumberFormatException unreadable) {
+            return false;
+        }
+    }
+
     public static InstructionsState inspectClaudeMd(Path root) {
         return inspectInstructions(root.resolve("CLAUDE.md"), QUILL_CLAUDE_MD);
     }

@@ -6,6 +6,8 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import org.treblereel.mcp.diagnostics.QuillLog;
 
@@ -32,7 +34,7 @@ public final class CodexConfigInstaller {
         if (Files.exists(config)) return installIfPresent(projectRoot, binary);
 
         try {
-            String updated = appendBlock("", projectRoot, binary, APPROVAL_MODE);
+            String updated = appendBlock("", projectRoot, binary, APPROVAL_MODE, List.of());
             writeAtomically(config, updated);
             QuillLog.info("Created " + config + " with the Quill MCP server.");
             return Result.ADDED;
@@ -62,7 +64,7 @@ public final class CodexConfigInstaller {
                     return Result.ALREADY_CONFIGURED;
                 }
                 String updated = appendBlock(removeQuillServer(content), projectRoot, binary,
-                        approvalMode(content));
+                        approvalMode(content), userFlags(content));
                 writeAtomically(config, updated);
                 QuillLog.info("Repaired the Quill launcher in " + config + ".");
                 return Result.REPLACED;
@@ -72,7 +74,7 @@ public final class CodexConfigInstaller {
                 return Result.UNSUPPORTED;
             }
 
-            String updated = appendBlock(content, projectRoot, binary, APPROVAL_MODE);
+            String updated = appendBlock(content, projectRoot, binary, APPROVAL_MODE, List.of());
             writeAtomically(config, updated);
             QuillLog.info("Added the Quill MCP server to " + config + ".");
             return Result.ADDED;
@@ -99,7 +101,7 @@ public final class CodexConfigInstaller {
             boolean replaced = definesQuillServer(content);
             String cleaned = removeQuillServer(content);
             String updated = appendWorkspaceBlock(cleaned, projectRoot, workspaceRoot, binary,
-                    approvalMode(content));
+                    approvalMode(content), userFlags(content));
             writeAtomically(config, updated);
             return replaced ? Result.REPLACED : Result.ADDED;
         } catch (IOException e) {
@@ -114,7 +116,7 @@ public final class CodexConfigInstaller {
             return installWorkspaceIfPresent(projectRoot, workspaceRoot, binary);
         }
         try {
-            writeAtomically(config, appendWorkspaceBlock("", projectRoot, workspaceRoot, binary, APPROVAL_MODE));
+            writeAtomically(config, appendWorkspaceBlock("", projectRoot, workspaceRoot, binary, APPROVAL_MODE, List.of()));
             QuillLog.info("Created " + config
                     + " with the workspace-aware Quill MCP server.");
             return Result.ADDED;
@@ -319,7 +321,7 @@ public final class CodexConfigInstaller {
     }
 
     private static String appendBlock(
-            String content, Path projectRoot, String binary, String approvalMode) {
+            String content, Path projectRoot, String binary, String approvalMode, List<String> flags) {
         String newline = content.contains("\r\n") ? "\r\n" : "\n";
         String command = binary != null ? binary : "quill";
 
@@ -334,14 +336,15 @@ public final class CodexConfigInstaller {
                 .append("enabled = true").append(newline)
                 .append("default_tools_approval_mode = ").append(tomlString(approvalMode)).append(newline)
                 .append("command = ").append(tomlString(command)).append(newline)
-                .append(PROJECT_ARGS).append(newline)
+                .append(flags.isEmpty() ? PROJECT_ARGS
+                        : argsLine(List.of("--mcp", "--tools", "codex"), flags)).append(newline)
                 .append("cwd = ").append(tomlString(projectRoot.toAbsolutePath().normalize().toString()))
                 .append(newline);
         return content + block;
     }
 
     private static String appendWorkspaceBlock(String content, Path projectRoot,
-            Path workspaceRoot, String binary, String approvalMode) {
+            Path workspaceRoot, String binary, String approvalMode, List<String> flags) {
         String newline = content.contains("\r\n") ? "\r\n" : "\n";
         String command = binary != null ? binary : "quill";
         StringBuilder block = new StringBuilder();
@@ -354,13 +357,90 @@ public final class CodexConfigInstaller {
                 .append("enabled = true").append(newline)
                 .append("default_tools_approval_mode = ").append(tomlString(approvalMode)).append(newline)
                 .append("command = ").append(tomlString(command)).append(newline)
-                .append("args = [\"--mcp\", \"--tools\", \"codex\", \"--workspace\", ")
-                .append(tomlString(workspaceRoot.toAbsolutePath().normalize().toString()))
-                .append(']').append(newline)
+                .append(argsLine(List.of("--mcp", "--tools", "codex", "--workspace",
+                        workspaceRoot.toAbsolutePath().normalize().toString()), flags))
+                .append(newline)
                 .append("cwd = ")
                 .append(tomlString(projectRoot.toAbsolutePath().normalize().toString()))
                 .append(newline);
         return content + block;
+    }
+
+    private static String argsLine(List<String> base, List<String> flags) {
+        StringBuilder line = new StringBuilder("args = [");
+        List<String> all = new ArrayList<>(base);
+        all.addAll(flags);
+        for (int i = 0; i < all.size(); i++) {
+            if (i > 0) line.append(", ");
+            line.append(tomlString(all.get(i)));
+        }
+        return line.append(']').toString();
+    }
+
+    /**
+     * Diagnostic flags a user adds to the entry, kept when Quill rewrites it, as McpJsonInstaller
+     * does (caseflows and casehub 2026-11-23: a refresh dropped --debug and the real-use capture).
+     */
+    static List<String> userFlags(String content) {
+        List<String> old = quillArgs(content);
+        List<String> kept = new ArrayList<>();
+        for (int i = 0; i < old.size(); i++) {
+            String arg = old.get(i);
+            if (List.of("--debug", "--telemetry", "--standalone").contains(arg)) kept.add(arg);
+            else if (arg.equals("--debug-directory") && i + 1 < old.size()) {
+                kept.add(arg);
+                kept.add(old.get(++i));
+            } else if (arg.startsWith("--debug-directory=")) kept.add(arg);
+        }
+        return kept;
+    }
+
+    /** The strings of a one-line {@code args} array in the quill table; empty if absent or not one line. */
+    private static List<String> quillArgs(String content) {
+        boolean inQuillTable = false;
+        for (String line : content.split("\\R", -1)) {
+            String withoutComment = stripComment(line).trim();
+            if (withoutComment.startsWith("[")) {
+                inQuillTable = "mcp_servers.quill".equals(tableName(withoutComment));
+                continue;
+            }
+            if (!inQuillTable || !"args".equals(assignmentKey(withoutComment))) continue;
+            String value = withoutComment.substring(indexOfUnquoted(withoutComment, '=') + 1).trim();
+            if (!value.startsWith("[") || !value.endsWith("]")) return List.of();
+            return tomlStrings(value.substring(1, value.length() - 1));
+        }
+        return List.of();
+    }
+
+    private static List<String> tomlStrings(String items) {
+        List<String> values = new ArrayList<>();
+        int i = 0;
+        while (i < items.length()) {
+            char ch = items.charAt(i);
+            if (ch == ',' || Character.isWhitespace(ch)) {
+                i++;
+            } else if (ch == '\'') {
+                int end = items.indexOf('\'', i + 1);
+                if (end < 0) return List.of();
+                values.add(items.substring(i + 1, end));
+                i = end + 1;
+            } else if (ch == '"') {
+                StringBuilder value = new StringBuilder();
+                int j = i + 1;
+                while (j < items.length() && items.charAt(j) != '"') {
+                    char c = items.charAt(j);
+                    if (c == '\\' && j + 1 < items.length()) c = items.charAt(++j);
+                    value.append(c);
+                    j++;
+                }
+                if (j >= items.length()) return List.of();
+                values.add(value.toString());
+                i = j + 1;
+            } else {
+                return List.of();
+            }
+        }
+        return values;
     }
 
     /**

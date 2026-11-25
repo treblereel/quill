@@ -358,6 +358,59 @@ class CodexConfigInstallerTest {
                         .contains("# Added by Quill for workspace "));
     }
 
+    /** A rewritten entry keeps the diagnostic flags the user added, like .mcp.json does. */
+    @Test
+    void aWorkspaceRewriteKeepsTheUsersDiagnosticFlags() throws Exception {
+        Path workspace = tempDir.resolve("workspace");
+        Path config =
+                createConfig(
+                        """
+                # Added by Quill.
+                [mcp_servers.quill]
+                command = "/opt/quill"
+                args = ["--mcp", "--tools", "codex", "--debug", "--debug-directory", "/tmp/c d", \
+                "--telemetry", "--standalone", "--unknown"]
+                cwd = "/old"
+                """);
+
+        CodexConfigInstaller.installWorkspaceIfPresent(tempDir, workspace, "/opt/quill");
+
+        assertTrue(
+                Files.readString(config)
+                        .contains(
+                                "args = [\"--mcp\", \"--tools\", \"codex\", \"--workspace\", \""
+                                        + escaped(workspace.toAbsolutePath().toString())
+                                        + "\", \"--debug\", \"--debug-directory\", \"/tmp/c d\","
+                                        + " \"--telemetry\", \"--standalone\"]"),
+                Files.readString(config));
+    }
+
+    @Test
+    void aRepairedLauncherKeepsTheUsersDiagnosticFlags() throws Exception {
+        Path replacement = Files.createFile(tempDir.resolve("quill-new"));
+        assertTrue(replacement.toFile().setExecutable(true));
+        String missing = tempDir.resolve("missing/quill").toAbsolutePath().toString();
+        Path config =
+                createConfig(
+                        """
+                # Added by Quill.
+                [mcp_servers.quill]
+                command = "%s"
+                args = ["--mcp", "--tools", "codex", "--debug-directory=/tmp/x", "--debug"]
+                cwd = "/old"
+                """
+                                .formatted(escaped(missing)));
+
+        CodexConfigInstaller.installIfPresent(tempDir, replacement.toString());
+
+        assertTrue(
+                Files.readString(config)
+                        .contains(
+                                "args = [\"--mcp\", \"--tools\", \"codex\","
+                                        + " \"--debug-directory=/tmp/x\", \"--debug\"]"),
+                Files.readString(config));
+    }
+
     private Path createConfig(String content) throws Exception {
         Path config = tempDir.resolve(".codex/config.toml");
         Files.createDirectories(config.getParent());

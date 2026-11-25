@@ -146,8 +146,8 @@ one session of each; every other session only did the handshake and tools/list.
 - [x] `client refresh` rebuilt the `.mcp.json` entry and dropped the user's --debug (caseflows and
   the casehub root, restored by hand). McpJsonInstaller now keeps --debug, --debug-directory,
   --telemetry and --standalone.
-- [ ] CodexConfigInstaller writes fixed args too and would drop the same flags from
-  `.codex/config.toml`.
+- [x] CodexConfigInstaller writes fixed args too and would drop the same flags from
+  `.codex/config.toml`. Fixed: a workspace rewrite and a launcher repair keep them.
 
 ### Workspace answers lose the result
 

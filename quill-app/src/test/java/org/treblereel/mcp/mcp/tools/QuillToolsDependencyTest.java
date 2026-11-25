@@ -66,6 +66,29 @@ class QuillToolsDependencyTest extends QuillToolsTestBase {
         assertEquals("[\"paymentService (FIELD)\"]", usages.get(0).path("injected_at").toString());
     }
 
+    /**
+     * Apollo 2026-11-24 (Codex): a bean whose point resolved to the target also had a CDI or Spring
+     * injection edge, and get_context listed it twice, once with injected_at and once without; 358
+     * of 1601 usage rows repeated a class.
+     */
+    @Test
+    void aResolvedInjectionIsOneUsageRowWithItsPoints() throws Exception {
+        jdbi.useHandle(
+                handle ->
+                        handle.execute(
+                                "INSERT INTO dependencies(from_class_id, to_class_id, kind, occurrence_count, evidence_lines) "
+                                        + "VALUES (1, 2, 'CDI_INJECT', 1, '[12]')"));
+        JsonNode result = JDBI_READS.findUsages(jdbi, "PaymentService", "injection", null, 10, 0);
+        JsonNode usages = result.path("usages");
+
+        assertEquals(1, usages.size(), result.toString());
+        JsonNode usage = usages.get(0);
+        assertEquals("org.acme.OrderService", usage.path("class").asText());
+        assertEquals("CDI_INJECT", usage.path("indexed_kind").asText());
+        assertEquals("[\"paymentService (FIELD)\"]", usage.path("injected_at").toString());
+        assertEquals("[12]", usage.path("evidence_lines").toString());
+    }
+
     /** Apollo AQ-023: an ObjectProvider<UserService> point is an injection of UserService. */
     @Test
     void aLazyProviderPointCountsAsAnInjectionOfItsArgument() throws Exception {

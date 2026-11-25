@@ -261,7 +261,31 @@ public final class UsageToolQueries {
         points.forEach(
                 (owner, members) -> {
                     ClassRecord consumer = classes.get(owner);
-                    if (consumer != null && consumer.id() != target.id())
+                    if (consumer == null || consumer.id() == target.id()) return;
+                    List<String> injectedAt = List.copyOf(new java.util.LinkedHashSet<>(members));
+                    // A point that resolved to the target is the same injection as its edge.
+                    var resolved =
+                            result.entrySet().stream()
+                                    .filter(
+                                            entry ->
+                                                    entry.getKey().callerId() == owner
+                                                            && "injection"
+                                                                    .equals(
+                                                                            entry.getKey()
+                                                                                    .usageKind()))
+                                    .findFirst();
+                    if (resolved.isPresent()) {
+                        Usage edge = resolved.get().getValue();
+                        resolved.get()
+                                .setValue(
+                                        new Usage(
+                                                edge.caller(),
+                                                edge.usageKind(),
+                                                edge.indexedKind(),
+                                                edge.occurrenceCount(),
+                                                edge.evidenceLines(),
+                                                injectedAt));
+                    } else
                         add(
                                 result,
                                 new Usage(
@@ -270,7 +294,7 @@ public final class UsageToolQueries {
                                         "INJECTION_POINT",
                                         members.size(),
                                         List.of(),
-                                        List.copyOf(new java.util.LinkedHashSet<>(members))));
+                                        injectedAt));
                 });
     }
 

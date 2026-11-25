@@ -72,4 +72,22 @@ class WorkspaceProjectScopeTest {
         scope.refresh();
         assertEquals(3, discoveries.get());
     }
+
+    @Test
+    void theLastDiscoveryIsKeptWithoutWalkingAgain() throws Exception {
+        WorkspaceManifestStore.initialize(root, 1);
+        AtomicInteger discoveries = new AtomicInteger();
+        var found = new WorkspaceDiscovery.Result(List.of(), "same", List.of());
+        var scope =
+                new WorkspaceProjectScope(
+                        root,
+                        () -> 0L,
+                        manifest -> {
+                            discoveries.incrementAndGet();
+                            return found;
+                        });
+
+        assertEquals(found, scope.discovery());
+        assertEquals(1, discoveries.get());
+    }
 }

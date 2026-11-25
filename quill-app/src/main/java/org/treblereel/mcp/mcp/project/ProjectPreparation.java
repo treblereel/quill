@@ -912,7 +912,11 @@ final class ProjectPreparation implements AutoCloseable {
                                                                 : issue)
                                         .toList());
                 if (scope instanceof WorkspaceProjectScope workspace) {
-                    var catalog = WorkspaceCoordinateCatalog.discover(workspace.manifest());
+                    // The scope's last discovery: walking the workspace again cost 70-200 ms per
+                    // preparation on casehub.
+                    var catalog =
+                            WorkspaceCoordinateCatalog.discover(
+                                    workspace.manifest(), workspace.discovery());
                     Map<String, Set<Path>> aliases = new HashMap<>();
                     catalog.modulesByGa()
                             .forEach(

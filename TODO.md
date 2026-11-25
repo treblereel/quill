@@ -32,11 +32,17 @@ serving after its own session left and all exited once the last session closed.
   (`ProjectPreparation.projects` is published after the first discovery pass) and ran again a
   second later. Fixed: preparations read the snapshot being reconciled.
   WorkspaceFirstPreparationTest.
-- [ ] Each project preparation in a workspace calls WorkspaceCoordinateCatalog.discover, which
+- [x] Each project preparation in a workspace calls WorkspaceCoordinateCatalog.discover, which
   walks the workspace and its submodules before its cache check: 70-200 ms warm on casehub, per
-  preparation. Not urgent; cache by the workspace snapshot if startup needs it.
+  preparation. Fixed: a preparation passes the scope's last discovery instead of walking again.
 - [ ] After a schema bump every index of a workspace is rebuilt at once, on up to all cores
   (2.7 GB peak on casehub). Consider bounding concurrency or rebuilding on first use.
+  Checked 2026-11-24, no code change: ProjectPreparation already runs at most 2 preparations at a
+  time (`slots`), and one fresh index now takes 9.8 s, 1.4 cores and 637 MB peak RSS on Apollo
+  (11.8 s, 539 MB on cryostat; native, 10 cores). One slot would halve the peak but about double
+  the rebuild; rebuilding on first use moves ~10 s onto the first query. Re-measure on casehub
+  after the next schema or indexer-version bump before choosing; since the indexer version names
+  the build, every new Quill build now triggers this rebuild.
 - [x] An index waited up to 3 hours (RunningBuilds.MAX_AGE) for a live marked build, and agents
   were told to wait for it. The extension now touches its marker at every module and mojo start
   (`progress=mtime`); a live build with no step for 15 minutes stops holding preparation and its

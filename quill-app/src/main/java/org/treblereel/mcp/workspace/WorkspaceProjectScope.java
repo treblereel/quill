@@ -20,9 +20,16 @@ public final class WorkspaceProjectScope implements ProjectScope {
     private static final long MAX_RECONCILE_INTERVAL_NANOS = Duration.ofSeconds(15).toNanos();
 
     private record State(
-            Snapshot snapshot, String fingerprint, long checkedAtNanos, long intervalNanos) {
-        State(Snapshot snapshot, String fingerprint, long checkedAtNanos) {
-            this(snapshot, fingerprint, checkedAtNanos, RECONCILE_INTERVAL_NANOS);
+            Snapshot snapshot,
+            WorkspaceDiscovery.Result discovery,
+            long checkedAtNanos,
+            long intervalNanos) {
+        State(Snapshot snapshot, WorkspaceDiscovery.Result discovery, long checkedAtNanos) {
+            this(snapshot, discovery, checkedAtNanos, RECONCILE_INTERVAL_NANOS);
+        }
+
+        String fingerprint() {
+            return discovery.fingerprint();
         }
     }
 
@@ -32,7 +39,11 @@ public final class WorkspaceProjectScope implements ProjectScope {
 
     private final WorkspaceManifest manifest;
     private final AtomicReference<State> state =
-            new AtomicReference<>(new State(new Snapshot(0, List.of()), "", 0));
+            new AtomicReference<>(
+                    new State(
+                            new Snapshot(0, List.of()),
+                            new WorkspaceDiscovery.Result(List.of(), "", List.of()),
+                            0));
 
     public WorkspaceProjectScope(Path workspaceRoot) {
         this(workspaceRoot, System::nanoTime, WorkspaceDiscovery::discover);
@@ -64,6 +75,11 @@ public final class WorkspaceProjectScope implements ProjectScope {
 
     public Snapshot refresh() {
         return reconcile(true);
+    }
+
+    /** The repositories behind the current snapshot, found without walking the workspace again. */
+    public WorkspaceDiscovery.Result discovery() {
+        return state.get().discovery();
     }
 
     public Path root() {
@@ -112,7 +128,7 @@ public final class WorkspaceProjectScope implements ProjectScope {
             state.set(
                     new State(
                             previous.snapshot(),
-                            previous.fingerprint(),
+                            discovery,
                             now,
                             Math.min(MAX_RECONCILE_INTERVAL_NANOS, previous.intervalNanos() * 2)));
             return previous.snapshot();
@@ -123,7 +139,7 @@ public final class WorkspaceProjectScope implements ProjectScope {
                         .toList();
         long revision = previous.snapshot().revision() + 1;
         Snapshot snapshot = new Snapshot(revision, projects, discovery.diagnostics());
-        state.set(new State(snapshot, discovery.fingerprint(), now));
+        state.set(new State(snapshot, discovery, now));
         return snapshot;
     }
 

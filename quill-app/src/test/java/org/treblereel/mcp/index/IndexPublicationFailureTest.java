@@ -141,6 +141,39 @@ class IndexPublicationFailureTest {
         }
     }
 
+    /**
+     * Apollo (2026-11-25): test-compile regenerated OpenAPI sources with a new date in a
+     * source-retention annotation; classes and classpath files kept their bytes, so update called
+     * the index current while the server saw the indexed sources changed and never served it.
+     */
+    @Test void aRegeneratedSourceWithUnchangedClassesIsAChangeForUpdate() throws Exception {
+        Path source = root.resolve("src/main/java/Marker.java");
+        Path generated = root.resolve("target/generated-sources/openapi/Api.java");
+        Files.createDirectories(source.getParent()); Files.createDirectories(generated.getParent());
+        Files.writeString(source, "class Marker {}");
+        Files.writeString(generated, "// generated at 1\nclass Api {}");
+        Files.writeString(root.resolve("pom.xml"), "<project><modelVersion>4.0.0</modelVersion><groupId>p</groupId><artifactId>generated</artifactId><version>1</version></project>");
+        Files.writeString(root.resolve(".gitignore"), "target/\n.quill/\n");
+        var classes = java.util.List.of(Files.createDirectories(root.resolve("target/classes")));
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null,null,null,"-d",classes.getFirst().toString(), source.toString(), generated.toString()));
+        try (var git = org.eclipse.jgit.api.Git.init().setDirectory(root.toFile()).call()) {
+            git.add().addFilepattern(".").call();
+            git.commit().setSign(false).setMessage("fixture").setAuthor("Fixture", "fixture@example.test").call();
+            var roots = java.util.List.of(source.getParent(), generated.getParent());
+            var hashes = org.treblereel.mcp.core.SourceFileHashes.captureInputsCached(root, roots);
+            var metadata = Map.of(
+                    "indexed_input_fingerprint", org.treblereel.mcp.core.WorktreeInspector.inspect(root).indexInputFingerprint(),
+                    "state_fingerprint", ProjectLayout.computeStateFingerprint(root, classes),
+                    "source_input_hashes", org.treblereel.mcp.core.Json.MAPPER.writeValueAsString(hashes),
+                    "source_input_roots", "[\"src/main/java\",\"target/generated-sources/openapi\"]");
+            assertFalse(ProjectUpdater.hasProjectChanges(root, metadata, classes));
+
+            Files.writeString(generated, "// generated at 2\nclass Api {}");
+
+            assertTrue(ProjectUpdater.hasProjectChanges(root, metadata, classes));
+        }
+    }
+
     @Test void failedRefsReplacementPreservesTheCompletedGenerationForRecovery() throws Exception {
         Files.writeString(root.resolve("pom.xml"), """
                 <project><modelVersion>4.0.0</modelVersion><groupId>p</groupId>

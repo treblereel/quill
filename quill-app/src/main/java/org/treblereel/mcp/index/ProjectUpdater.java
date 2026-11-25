@@ -229,11 +229,28 @@ public final class ProjectUpdater {
                             : indexedWorktree != null
                                     ? !indexedWorktree.equals(worktree.structuralFingerprint())
                                     : worktree.structuralDirty();
-            return !indexedFingerprint.equals(currentFingerprint) || worktreeChanged;
+            return !indexedFingerprint.equals(currentFingerprint)
+                    || worktreeChanged
+                    || indexedSourcesChanged(root, metadata);
         } catch (Exception unavailable) {
             QuillLog.swallowed(unavailable);
             return true;
         }
+    }
+
+    /**
+     * The source check a server applies before it serves an index: generated sources can change
+     * while classes keep their bytes, and update must not call such an index current.
+     */
+    private static boolean indexedSourcesChanged(Path root, Map<String, String> metadata)
+            throws IOException {
+        String hashes = metadata.get("source_input_hashes");
+        String roots = metadata.get("source_input_roots");
+        if (hashes == null || roots == null) return false;
+        List<Path> paths = new java.util.ArrayList<>();
+        for (var value : JSON.readTree(roots)) paths.add(root.resolve(value.asText()).normalize());
+        return !JSON.readTree(hashes)
+                .equals(JSON.valueToTree(SourceFileHashes.captureInputsCached(root, paths)));
     }
 
     private static ProjectInitializer.InitializationResult runInit(

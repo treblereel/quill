@@ -47,10 +47,17 @@ serving after its own session left and all exited once the last session closed.
   were told to wait for it. The extension now touches its marker at every module and mojo start
   (`progress=mtime`); a live build with no step for 15 minutes stops holding preparation and its
   marker stays. Markers of older extensions keep the 3-hour limit. Needs extension 0.1.6.
-- [ ] McpStdioIT.nativeMcpReadsSurviveRepeatedConcurrentIndexPublications failed once in three
+- [x] McpStdioIT.nativeMcpReadsSurviveRepeatedConcurrentIndexPublications failed once in three
   full-class runs on 2026-11-23 (WORKTREE_CHANGED, "compiled outputs or ignored sources may have
   changed") and passed twice alone and twice in the class. Not root-caused; check whether a
   master of the previous test, still within its idle period, touches `.quill` during the next.
+  Cause found 2026-11-24 in the failing run's log: "Publication input checks: worktree=true,
+  compiled state=false". The compiled-state fingerprint took the size and mtime of
+  `target/quill-classpath.txt` and `quill-test-classpath.txt`, which Quill processes regenerate
+  with the same content, so a rewrite by another process (here likely the running server or a
+  lingering master) during the forced update discarded its staged index. The classpath files now
+  count by content; the jars they list keep size and mtime. Which process rewrote the file was not
+  captured.
 - [ ] `--telemetry` is still one per process: daemon sessions share a telemetry session id.
 - [ ] Windows stays standalone until detaching the daemon and the file modes are tested there.
 

@@ -53,6 +53,32 @@ class ProjectLayoutTest {
                         new ProjectLayout.CompiledOutput(testOutput, module, "test"))));
     }
 
+    /**
+     * Quill processes regenerate the classpath files with the same content; a new mtime alone made
+     * a concurrent update discard its staged index (McpStdioIT, 2026-11-23: "compiled state=false").
+     */
+    @Test
+    void rewritingAClasspathFileWithTheSameContentKeepsTheState(@TempDir Path project)
+            throws Exception {
+        Files.writeString(project.resolve("pom.xml"), "<project/>");
+        Path main = classOutput(project.resolve("target/classes"), "Main.class");
+        Path test = classOutput(project.resolve("target/test-classes"), "MainTest.class");
+        Path dependency = Files.write(project.resolve("library.jar"), new byte[] {1, 2, 3});
+        Path classpath = project.resolve("target/quill-classpath.txt");
+        Path testClasspath = project.resolve("target/quill-test-classpath.txt");
+        Files.writeString(classpath, dependency.toString());
+        Files.writeString(testClasspath, dependency.toString());
+        String before = ProjectLayout.computeStateFingerprint(project, List.of(main, test));
+
+        FileTime later = FileTime.from(Instant.now().plusSeconds(60));
+        Files.writeString(classpath, dependency.toString());
+        Files.setLastModifiedTime(classpath, later);
+        Files.writeString(testClasspath, dependency.toString());
+        Files.setLastModifiedTime(testClasspath, later);
+
+        assertEquals(before, ProjectLayout.computeStateFingerprint(project, List.of(main, test)));
+    }
+
     @Test
     void stateFingerprintIncludesCapturedTestClasspath(@TempDir Path project) throws Exception {
         Files.writeString(project.resolve("pom.xml"), "<project/>");

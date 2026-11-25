@@ -350,10 +350,27 @@ public final class ProjectLayout {
             updateDigest(digest, missingKey, moduleDir.toString());
             return;
         }
-        updateFileIdentity(digest, root, classpathFile);
+        // By content: Quill processes regenerate these files with the same entries, and a new mtime
+        // alone discarded a concurrent update's staged index. The jars keep size and mtime.
+        updateFileContent(digest, root, classpathFile);
         for (Path jar : DependencyIndexer.parseClasspathFile(classpathFile).stream()
                 .map(path -> path.toAbsolutePath().normalize()).sorted().toList()) {
             updateFileIdentity(digest, root, jar);
+        }
+    }
+
+    private static void updateFileContent(MessageDigest digest, Path base, Path file) {
+        Path normalized = file.toAbsolutePath().normalize();
+        Path normalizedBase = base.toAbsolutePath().normalize();
+        String name = normalized.startsWith(normalizedBase)
+                ? normalizedBase.relativize(normalized).toString() : normalized.toString();
+        updateDigest(digest, "file", name);
+        try {
+            updateDigest(digest, "content",
+                    HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                            .digest(Files.readAllBytes(normalized))));
+        } catch (IOException | NoSuchAlgorithmException error) {
+            updateDigest(digest, "missing", normalized.toString());
         }
     }
 

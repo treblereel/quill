@@ -163,7 +163,7 @@ public final class PrefetchContext {
                     JsonNode impact = methodFact(db, root, hashes, target, selector, missing);
                     if (!impact.isNull()) selected.add(impact);
                 } while (method.find());
-            ProfileActivation.annotate(result, prompt);
+            ProfileActivation.annotate(db, root, result, prompt);
             return restated(result).put("status", "ready");
         }
         Map<String, List<ClassRecord>> names = new HashMap<>();
@@ -290,7 +290,7 @@ public final class PrefetchContext {
                 && previousEndpoint != null)
             return EndpointPrefetch.collect(db, root, previousEndpoint, deliveredCurrentIndex);
         result.put("index_id", metadata.getOrDefault("index_id", "unknown"));
-        ProfileActivation.annotate(result, prompt);
+        ProfileActivation.annotate(db, root, result, prompt);
         return restated(result).put("status", "ready");
     }
 

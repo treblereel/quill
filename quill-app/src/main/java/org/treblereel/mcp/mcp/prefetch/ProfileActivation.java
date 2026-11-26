@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -13,6 +14,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.treblereel.mcp.core.SpringProfiles;
+import org.treblereel.mcp.db.ReadQueryContext;
 
 /**
  * Marks ambiguous injection candidates by whether their @Profile matches the Spring profiles the
@@ -32,11 +34,27 @@ final class ProfileActivation {
     private ProfileActivation() {}
 
     static void annotate(ObjectNode packet, String prompt) {
+        annotate(packet, prompt, null);
+    }
+
+    /** With the groups and includes of the project's main configuration joining the profiles. */
+    static void annotate(ReadQueryContext db, Path root, ObjectNode packet, String prompt) {
+        if (prompt == null || !ACTIVE.matcher(prompt).find()) return;
+        annotate(packet, prompt, ProfileGroups.load(db, root));
+    }
+
+    private static void annotate(ObjectNode packet, String prompt, ProfileGroups groups) {
         if (prompt == null) return;
         Matcher given = ACTIVE.matcher(prompt);
         if (!given.find()) return;
-        Set<String> active = names(given.group(1));
-        String label = String.join(",", active);
+        Set<String> named = names(given.group(1));
+        Set<String> active = groups == null ? named : groups.expand(named);
+        String label = String.join(",", named);
+        if (active.size() > named.size()) {
+            List<String> added = new ArrayList<>(active);
+            added.removeAll(named);
+            label += " (+" + String.join(",", added) + " from spring.profiles.group/include)";
+        }
         for (JsonNode fact : packet.path("facts")) {
             markTrace(
                     fact.path("injection_point").path("resolution_trace").path("candidates"),

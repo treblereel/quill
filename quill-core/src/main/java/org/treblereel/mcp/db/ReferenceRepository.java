@@ -390,6 +390,16 @@ public final class ReferenceRepository {
                 .bind("key", key).map((rs, ctx) -> keyDeclaration(rs)).list();
     }
 
+    /** Main property and YAML declarations of Spring Boot profile groups and includes, by file and line; values stay in the sources. */
+    public List<KeyDeclaration> findProfileExpansionDeclarations() {
+        return handle.createQuery("""
+                SELECT key, kind, file, line, evidence FROM configuration_definitions
+                WHERE kind IN ('property','yaml_property') AND source_set = 'main' AND
+                  (key LIKE 'spring.profiles.group.%' OR key = 'spring.profiles.include')
+                ORDER BY file, line LIMIT 64""")
+                .map((rs, ctx) -> keyDeclaration(rs)).list();
+    }
+
     private static KeyDeclaration keyDeclaration(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new KeyDeclaration(rs.getString("key"), rs.getString("kind"), rs.getString("file"), nullableInt(rs, "line"), rs.getString("evidence"));
     }

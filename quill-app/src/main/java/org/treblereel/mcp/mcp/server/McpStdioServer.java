@@ -92,10 +92,23 @@ public final class McpStdioServer {
             OutputStream output,
             McpToolProfile profile,
             org.treblereel.mcp.diagnostics.SessionDiagnostics diagnostics) {
+        serve(registry, input, output, profile, diagnostics, capture -> {});
+    }
+
+    /** As above; {@code opened} learns the session's capture, so its holder can end it. */
+    public static void serve(
+            ProjectRegistry registry,
+            InputStream input,
+            OutputStream output,
+            McpToolProfile profile,
+            org.treblereel.mcp.diagnostics.SessionDiagnostics diagnostics,
+            java.util.function.Consumer<org.treblereel.mcp.diagnostics.SessionCapture.Session>
+                    opened) {
         try (var capture =
                 org.treblereel.mcp.diagnostics.SessionCapture.Session.open(
                         diagnostics.debug(), diagnostics.debugRoot())) {
             capture.started(diagnostics.details());
+            opened.accept(capture);
             String reason = "stdin_eof";
             try {
                 startServer(

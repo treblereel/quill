@@ -47,6 +47,8 @@ public final class DaemonServer implements AutoCloseable {
     private final ProjectRegistry registry;
     private final String version;
     private final Duration idle;
+    private final java.util.Map<Socket, org.treblereel.mcp.diagnostics.SessionCapture.Session>
+            captures = new java.util.concurrent.ConcurrentHashMap<>();
     private final ServerSocket listener;
     private final String token;
     private final Set<Socket> open = ConcurrentHashMap.newKeySet();
@@ -195,11 +197,13 @@ public final class DaemonServer implements AutoCloseable {
                     in,
                     out,
                     McpToolProfile.parse(hello.get().tools()),
-                    diagnostics(hello.get()));
+                    diagnostics(hello.get()),
+                    capture -> captures.put(socket, capture));
         } catch (IOException | RuntimeException ended) {
             // The client went away, or its session failed: only this connection ends.
         } finally {
             if (session) {
+                captures.remove(socket);
                 open.remove(socket);
                 activity.incrementAndGet();
                 scheduleIdleCheck();
@@ -247,7 +251,7 @@ public final class DaemonServer implements AutoCloseable {
         try {
             timer.schedule(
                     () -> {
-                        if (open.isEmpty() && activity.get() == seen) close();
+                        if (open.isEmpty() && activity.get() == seen) close("idle");
                     },
                     idle.toMillis(),
                     TimeUnit.MILLISECONDS);
@@ -268,7 +272,19 @@ public final class DaemonServer implements AutoCloseable {
     /** Stops listening, ends open sessions and withdraws the announcement. Not the registry. */
     @Override
     public void close() {
+        close("closed");
+    }
+
+    /**
+     * As {@link #close()}, ending each open session's capture with the reason first. casehub
+     * (2026-11-21..26): 42 sessions of daemons that died had no end line, so nothing told why.
+     */
+    public void close(String reason) {
         if (!stopped.compareAndSet(false, true)) return;
+        int held = captures.size();
+        captures.values().forEach(capture -> capture.ended("daemon_stopped: " + reason));
+        org.treblereel.mcp.diagnostics.QuillLog.info(
+                "Daemon " + key.key16() + " stopped (" + reason + ") with " + held + " open sessions");
         DaemonAnnouncement.remove(key.announcement(), token);
         try {
             listener.close();

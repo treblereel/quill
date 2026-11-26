@@ -360,7 +360,10 @@ public class QuillTopCommand implements Callable<Integer> {
         master = server.get();
         masterLock = served.lock();
         masterRuntime = McpStdioServer.sharedRuntime(served.registry());
-        Runtime.getRuntime().addShutdownHook(new Thread(master::close, "quill-master-stop"));
+        var stopping = master;
+        Runtime.getRuntime()
+                .addShutdownHook(
+                        new Thread(() -> stopping.close("shutdown_signal"), "quill-master-stop"));
     }
 
     /**

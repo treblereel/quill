@@ -247,4 +247,31 @@ class DaemonServerTest {
             assertEquals(1, sessions.count(), "The debug session was captured");
         }
     }
+
+    /**
+     * Real use (casehub, 2026-11-21..26): 42 captured sessions of dead daemons had no end line, so
+     * nothing told why they ended. A daemon that stops ends the sessions it still holds with its
+     * reason.
+     */
+    @Test
+    void aStoppingDaemonEndsTheSessionsItHoldsWithItsReason() throws Exception {
+        DaemonServer server = open(Duration.ofSeconds(30));
+        try (var held = session("router", true)) {
+            held.tools();
+
+            server.close("shutdown_signal");
+
+            Path file;
+            try (var sessions = Files.list(root.resolve(".quill/debug/sessions"))) {
+                file = sessions.findFirst().orElseThrow();
+            }
+            JsonNode end = null;
+            for (String line : Files.readAllLines(file)) {
+                JsonNode node = JSON.readTree(line);
+                if (node.path("kind").asText().equals("session_end")) end = node;
+            }
+            assertTrue(end != null, Files.readString(file));
+            assertEquals("daemon_stopped: shutdown_signal", end.path("reason").asText());
+        }
+    }
 }

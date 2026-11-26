@@ -467,6 +467,10 @@ public final class PrefetchContext {
                     "qualifier_origin",
                     JSON.valueToTree(
                             QualifierOrigin.lines(db, points.path("target").asText(), point)));
+            List<String> selection =
+                    SpringCandidateSelection.forPoint(
+                            db, points.path("target").asText(), name, point);
+            if (selection != null) fact.set("spring_selection", JSON.valueToTree(selection));
             if (points.has("resolution_context"))
                 fact.set("resolution_context", points.get("resolution_context"));
             String required = point.path("required_type").asText();
@@ -649,6 +653,7 @@ public final class PrefetchContext {
                     // Apollo AQ-013: how Spring picks among candidates matters only to questions
                     // about that choice; AQ-004/AQ-007 lost the bean fact to it.
                     "spring_candidate_selection",
+                    "spring_selection",
                     // Apollo AQ-007/AQ-045: candidates of a class's ambiguous points matter only to
                     // injection questions, which ask for them and so keep them.
                     "ambiguous_candidates");
@@ -861,7 +866,8 @@ public final class PrefetchContext {
     }
 
     /** Removed without a note in context_omitted_fields: rules, not evidence. */
-    private static final Set<String> UNLISTED_OMISSIONS = Set.of("spring_candidate_selection");
+    private static final Set<String> UNLISTED_OMISSIONS =
+            Set.of("spring_candidate_selection", "spring_selection");
 
     private static boolean statesReach(String field) {
         return REACH.contains(field) || REACH_SUFFIXES.stream().anyMatch(field::endsWith);

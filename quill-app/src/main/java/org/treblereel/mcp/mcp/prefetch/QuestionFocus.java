@@ -85,7 +85,7 @@ final class QuestionFocus {
         // Apollo AQ-006/AQ-013: why one candidate wins (see also the choice rule in fields()).
         FOCUS.put(
                 List.of("qualifier", "primary", "parameter name"),
-                List.of("spring_candidate_selection", "ambiguous_candidates"));
+                List.of("spring_candidate_selection", "spring_selection", "ambiguous_candidates"));
         FOCUS.put(List.of("bean name"), List.of("bean_name_expressions", "bean"));
         FOCUS.put(
                 List.of("transaction", "propagation"),
@@ -172,7 +172,11 @@ final class QuestionFocus {
         // "which of the two beans does Spring pick": a choice about beans, not "choose the tests".
         if (CHOICE.stream().anyMatch(question::contains)
                 && BEAN_WORDS.stream().anyMatch(question::contains))
-            fields.addAll(List.of("spring_candidate_selection", "ambiguous_candidates"));
+            fields.addAll(
+                    List.of(
+                            "spring_candidate_selection",
+                            "spring_selection",
+                            "ambiguous_candidates"));
         return fields;
     }
 }

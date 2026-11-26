@@ -52,6 +52,17 @@ public final class GitLocalExcludes {
         }
     }
 
+    /** Whether Quill's block lists this path, relative to {@code root}. */
+    public static boolean lists(Path root, String path) {
+        Location location = locate(root);
+        if (location == null) return false;
+        try {
+            return block(read(location.exclude())).contains(prefix(location, root) + path);
+        } catch (IOException unreadable) {
+            return false;
+        }
+    }
+
     /** Which of these paths, relative to {@code root}, exist now. */
     public static Set<String> existing(Path root, Collection<String> paths) {
         Set<String> present = new LinkedHashSet<>();

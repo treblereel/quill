@@ -132,4 +132,60 @@ class DoctorCommandTest {
         report.path("checks").forEach(check -> checks.put(check.path("id").asText(), check));
         return checks;
     }
+
+    /**
+     * Real use (caseflows, 2026-11): CLAUDE.md kept a hand-written Quill section above the managed
+     * block that told agents to load Quill tools through ToolSearch (they were loaded eagerly) and
+     * to use a server named quill-caseflows, which .mcp.json did not define.
+     */
+    @Test
+    void reportsHandWrittenQuillInstructionsAndUnknownServerNames(@TempDir Path project) throws Exception {
+        Files.writeString(project.resolve("pom.xml"), "<project/>");
+        Files.writeString(
+                project.resolve("CLAUDE.md"),
+                "## Quill routing\n\nUse `quill-caseflows` for files of this project.\n\n");
+        ProjectConfiguration.ensureClaudeMd(project);
+        McpJsonInstaller.installProject(project, null);
+        // Codex defines that name, but CLAUDE.md is read by Claude, whose .mcp.json does not.
+        Files.createDirectories(project.resolve(".codex"));
+        Files.writeString(
+                project.resolve(".codex/config.toml"),
+                "[mcp_servers.quill-caseflows]\ncommand = \"quill\"\n[mcp_servers.quill-caseflows.tools.get_overview]\n");
+
+        var checks = checksById(JSON.readTree(DoctorCommand.toJson(DoctorCommand.inspect(project))));
+
+        JsonNode outside = checks.get("quill_instructions_outside_block");
+        assertEquals("warning", outside.path("status").asText(), outside.toString());
+        assertTrue(outside.path("message").asText().contains("CLAUDE.md:1"), outside.toString());
+        JsonNode names = checks.get("mcp_server_names");
+        assertEquals("warning", names.path("status").asText(), names.toString());
+        assertTrue(names.path("message").asText().contains("quill-caseflows"), names.toString());
+    }
+
+    /** Only the managed block mentions Quill and the server it names exists: both checks pass. */
+    @Test
+    void managedInstructionsAloneRaiseNoInstructionWarnings(@TempDir Path project) throws Exception {
+        Files.writeString(project.resolve("pom.xml"), "<project/>");
+        Files.writeString(project.resolve("CLAUDE.md"), "# My project\n\nBuild with Maven.\n");
+        ProjectConfiguration.ensureClaudeMd(project);
+        McpJsonInstaller.installProject(project, null);
+
+        var checks = checksById(JSON.readTree(DoctorCommand.toJson(DoctorCommand.inspect(project))));
+
+        assertEquals("pass", checks.get("quill_instructions_outside_block").path("status").asText());
+        assertEquals("pass", checks.get("mcp_server_names").path("status").asText());
+    }
+
+    /** quill init lists .quill/ in the repository's local exclude instead of .gitignore. */
+    @Test
+    void theLocalGitExcludeCountsAsIgnoringTheIndex(@TempDir Path project) throws Exception {
+        Files.writeString(project.resolve("pom.xml"), "<project/>");
+        try (var ignored = org.eclipse.jgit.api.Git.init().setDirectory(project.toFile()).call()) {
+            ProjectConfiguration.ignoreIndexDirectory(project);
+        }
+
+        var checks = checksById(JSON.readTree(DoctorCommand.toJson(DoctorCommand.inspect(project))));
+
+        assertEquals("pass", checks.get("gitignore").path("status").asText(), checks.get("gitignore").toString());
+    }
 }

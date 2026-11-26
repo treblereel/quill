@@ -798,6 +798,7 @@ public final class ChangeSessionQueries {
                                 "verification_scope",
                                 "repository_status",
                                 "repository_stale_modules",
+                                "repository_stale_modules_outside_change",
                                 "build_reason",
                                 "reason",
                                 "action",
@@ -939,6 +940,7 @@ public final class ChangeSessionQueries {
         copy(build, observed, "verification_scope");
         copy(build, observed, "repository_status");
         copy(build, observed, "repository_stale_modules");
+        copy(build, observed, "repository_stale_modules_outside_change");
         observed.put("index_current", !metadata.path("structure_stale").asBoolean());
         observed.put(
                 "structural_worktree_dirty",

@@ -33,11 +33,13 @@ class ChangeVerificationScopeTest {
         assertEquals("build_required", result.path("build").path("repository_status").asText());
         assertEquals(
                 "fresh", result.path("build").path("compiled_outputs").path("status").asText());
-        assertTrue(
-                result.path("build")
-                        .path("repository_stale_modules")
-                        .toString()
-                        .contains("unrelated"));
+        // A stale module outside the change is counted, not listed (caseflows, 2026-11: 13 and
+        // more untouched modules were listed in every answer).
+        assertEquals(
+                1,
+                result.path("build").path("repository_stale_modules_outside_change").asInt(),
+                result.path("build").toString());
+        assertFalse(result.path("build").path("repository_stale_modules").toString().contains("unrelated"));
         assertEquals(
                 List.of(".", "app", "base"),
                 result.path("verification_plan")
@@ -123,6 +125,37 @@ class ChangeVerificationScopeTest {
                 root.resolve(".quill/build-state.json"),
                 "{\"buildTool\":\"maven\",\"successful\":false,\"diagnostics\":[],\"failureMessages\":[]}");
         assertEquals("blocked", verify(database()).path("verdict").asText());
+    }
+
+    /**
+     * caseflows (2026-11): the last build failed in a module the change does not touch, and
+     * change_session blocked the change on it. A located problem outside the change's modules is
+     * stated, not blocking; the module of the change still has to be built fresh.
+     */
+    @Test
+    void aFailureLocatedInAnotherModuleDoesNotBlockTheChange() throws Exception {
+        fixture();
+        Files.writeString(
+                root.resolve(".quill/build-state.json"),
+                JSON.createObjectNode()
+                        .put("buildTool", "maven")
+                        .put("successful", false)
+                        .set(
+                                "diagnostics",
+                                JSON.createArrayNode()
+                                        .add(
+                                                "[ERROR] "
+                                                        + root.resolve("unrelated/src/main/java/Other.java")
+                                                        + ":[3,5] cannot find symbol"))
+                        .toString());
+
+        JsonNode result = verify(database());
+
+        assertFalse(result.path("verdict").asText().equals("blocked"), result.toString());
+        assertEquals(
+                1,
+                result.path("diagnostics").path("outside_change").path("problems").asInt(),
+                result.path("diagnostics").toString());
     }
 
     private void stale(String path) throws Exception {

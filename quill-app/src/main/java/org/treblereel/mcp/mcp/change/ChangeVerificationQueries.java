@@ -203,6 +203,26 @@ public final class ChangeVerificationQueries {
                     .set("stale_source_sets", JSON.valueToTree(staleSets));
         }
         ObjectNode diagnostics = BuildProblemInspector.inspect(projectRoot, "all", null, limit, 0);
+        // Only the modules this change concerns block it (caseflows, 2026-11).
+        java.util.Set<String> changeModules = ChangeModules.of(reader, context);
+        ChangeModules.scopeDiagnostics(diagnostics, changeModules);
+        if (context.path("impacted_tests") instanceof ObjectNode impacted
+                && !impacted.path("answer_complete").asBoolean(true)) {
+            ChangeModules.scopeCoverage(impacted, changeModules);
+            if (impacted.path("answer_complete").asBoolean()
+                    && !context.path("answer_complete").asBoolean()
+                    && context.path("unresolved_target_count").asInt() == 0
+                    && context.path("contexts")
+                            .valueStream()
+                            .allMatch(
+                                    target ->
+                                            !target.has("method_context")
+                                                    || target.path("method_context")
+                                                            .path("answer_complete")
+                                                            .asBoolean()))
+                context.put("answer_complete", true);
+        }
+        trimStaleModules(build, changeModules);
 
         ProjectAvailabilityResponses.appendBuildGuidance(build, diagnostics);
         ObjectNode root = JSON.createObjectNode();
@@ -248,6 +268,7 @@ public final class ChangeVerificationQueries {
                                 "verification_scope",
                                 "repository_status",
                                 "repository_stale_modules",
+                                "repository_stale_modules_outside_change",
                                 "build_was_started")));
         root.set(
                 "diagnostics",
@@ -260,6 +281,7 @@ public final class ChangeVerificationQueries {
                                 "capture_scope",
                                 "limitations",
                                 "problems",
+                                "outside_change",
                                 "showing",
                                 "total",
                                 "has_more",
@@ -320,6 +342,24 @@ public final class ChangeVerificationQueries {
         appendChangedTestGuidance(changedTests, verificationPlan, blockers, nextActions);
         root.set("_meta", context.path("_meta").deepCopy());
         return root;
+    }
+
+    /**
+     * The repository's stale modules that the change concerns stay listed; the others are counted
+     * (caseflows: 13 and more modules nobody touched were listed in every answer).
+     */
+    static void trimStaleModules(ObjectNode build, java.util.Set<String> modules) {
+        if (modules == null
+                || !(build.path("repository_stale_modules")
+                        instanceof com.fasterxml.jackson.databind.node.ArrayNode stale)) return;
+        int outside = 0;
+        for (int i = stale.size() - 1; i >= 0; i--) {
+            if (modules.contains(stale.get(i).asText())) continue;
+            stale.remove(i);
+            outside++;
+        }
+        if (outside > 0) build.put("repository_stale_modules_outside_change", outside);
+        if (stale.isEmpty()) build.remove("repository_stale_modules");
     }
 
     private static String verdict(

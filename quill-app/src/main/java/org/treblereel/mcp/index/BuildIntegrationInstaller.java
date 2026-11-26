@@ -10,6 +10,7 @@ import org.treblereel.mcp.QuillTopCommand;
 import org.treblereel.mcp.core.BuildSystem;
 import org.treblereel.mcp.core.JavaGradleCapture;
 import org.treblereel.mcp.core.KotlinGradleCapture;
+import org.treblereel.mcp.core.MavenProjectDiscovery;
 import org.treblereel.mcp.diagnostics.QuillLog;
 
 /** Installs and removes the build-result notification owned by Quill. */
@@ -211,6 +212,15 @@ public final class BuildIntegrationInstaller {
 
     private static Result installMaven(Path root) throws IOException {
         Path file = root.resolve(".mvn/extensions.xml");
+        Path reactor = MavenProjectDiscovery.findReactorRoot(root);
+        if (!reactor.equals(root.toAbsolutePath().normalize())) {
+            QuillLog.info(
+                    root
+                            + " is a module of the Maven reactor at "
+                            + reactor
+                            + "; Quill's extension is installed only in the reactor parent");
+            return Result.UNCHANGED;
+        }
         Path enclosing = enclosingExtension(root);
         if (enclosing != null) {
             QuillLog.info(

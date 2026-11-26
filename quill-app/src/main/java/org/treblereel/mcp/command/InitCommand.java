@@ -39,6 +39,16 @@ public class InitCommand implements Callable<Integer> {
             return picocli.CommandLine.ExitCode.USAGE;
         }
         Path root = ProjectRootFinder.find(projectPath);
+        // Quill is initialized only in the reactor parent, never in a module.
+        if (java.nio.file.Files.isRegularFile(root.resolve("pom.xml"))) {
+            Path reactor = org.treblereel.mcp.core.MavenProjectDiscovery.findReactorRoot(root);
+            if (!reactor.equals(root.toAbsolutePath().normalize())) {
+                System.err.println("[quill] " + root + " is a module of the Maven reactor at "
+                        + reactor + "; Quill is initialized only in the reactor parent. Run: quill init --project "
+                        + reactor);
+                return picocli.CommandLine.ExitCode.USAGE;
+            }
+        }
 
         System.out.println("Indexing project at " + root + " ...");
         ProjectInitializer.InitializationResult result =

@@ -74,28 +74,6 @@ final class SpringCandidateSelection {
             List<String> pointQualifiers,
             List<Candidate> candidates) {
         Boolean modern = modern(versions);
-        String rule =
-                Boolean.FALSE.equals(modern)
-                        ? "a point @Qualifier keeps the candidates whose @Qualifier value or bean name equals it; then the single @Primary; "
-                                + "then the highest @Priority of the bean's class; then the candidate whose bean name equals the field or "
-                                + "parameter name; otherwise NoUniqueBeanDefinitionException at startup"
-                        : "a point @Qualifier keeps the candidates whose @Qualifier value or bean name equals it; a candidate whose bean "
-                                + "name equals the field or parameter name wins unless it is @Fallback or another is @Primary; then the single "
-                                + "@Primary, else the single candidate not @Fallback; then the highest @Priority of the bean's class; then the "
-                                + "single default candidate; otherwise NoUniqueBeanDefinitionException at startup";
-        String source =
-                versions.isEmpty()
-                        ? "Spring version not found on the indexed classpaths; 6.2 and later, where earlier versions check "
-                                + "the name after @Priority and have no @Fallback"
-                        : modern == null
-                                ? "Spring versions differ across modules ("
-                                        + String.join(", ", versions)
-                                        + "); 6.2 and later, where earlier versions check the name after @Priority and have no @Fallback"
-                                : "Spring "
-                                        + String.join(", ", versions)
-                                        + (Boolean.TRUE.equals(modern)
-                                                ? ", DefaultListableBeanFactory#doResolveDependency and #determineAutowireCandidate"
-                                                : ", DefaultListableBeanFactory#determineAutowireCandidate");
         boolean newer = !Boolean.FALSE.equals(modern);
 
         List<String> applied = new ArrayList<>();
@@ -151,9 +129,41 @@ final class SpringCandidateSelection {
         if (newer && beanMethods) applied.add("@Bean(defaultCandidate) not read");
 
         return List.of(
-                "rule (" + source + "): " + rule,
+                rule(versions),
                 "applied: " + String.join("; ", applied),
                 "outcome: " + outcome(kept, named, primaries, fallbacks, prioritized, newer));
+    }
+
+    /** The selection order of the spring-beans version on the project's classpaths. */
+    static String rule(ReadQueryContext db) {
+        return rule(springVersions(db));
+    }
+
+    static String rule(Set<String> versions) {
+        Boolean modern = modern(versions);
+        String rule =
+                Boolean.FALSE.equals(modern)
+                        ? "a point @Qualifier keeps the candidates whose @Qualifier value or bean name equals it; then the single @Primary; "
+                                + "then the highest @Priority of the bean's class; then the candidate whose bean name equals the field or "
+                                + "parameter name; otherwise NoUniqueBeanDefinitionException at startup"
+                        : "a point @Qualifier keeps the candidates whose @Qualifier value or bean name equals it; a candidate whose bean "
+                                + "name equals the field or parameter name wins unless it is @Fallback or another is @Primary; then the single "
+                                + "@Primary, else the single candidate not @Fallback; then the highest @Priority of the bean's class; then the "
+                                + "single default candidate; otherwise NoUniqueBeanDefinitionException at startup";
+        String source =
+                versions.isEmpty()
+                        ? "Spring version not found on the indexed classpaths; 6.2 and later, where earlier versions check "
+                                + "the name after @Priority and have no @Fallback"
+                        : modern == null
+                                ? "Spring versions differ across modules ("
+                                        + String.join(", ", versions)
+                                        + "); 6.2 and later, where earlier versions check the name after @Priority and have no @Fallback"
+                                : "Spring "
+                                        + String.join(", ", versions)
+                                        + (Boolean.TRUE.equals(modern)
+                                                ? ", DefaultListableBeanFactory#doResolveDependency and #determineAutowireCandidate"
+                                                : ", DefaultListableBeanFactory#determineAutowireCandidate");
+        return "rule (" + source + "): " + rule;
     }
 
     private static String outcome(

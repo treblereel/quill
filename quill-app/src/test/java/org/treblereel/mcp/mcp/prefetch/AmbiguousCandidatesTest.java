@@ -165,10 +165,13 @@ class AmbiguousCandidatesTest {
         // A bean named after its method states nothing extra.
         assertTrue(listed.matches(".*\"AuthConfig#authHolder\".*"), listed);
         String basis = fact.path("spring_candidate_selection").asText();
+        // The order of the spring-beans version on the classpath, as on an injection point fact;
+        // the fixture has no classpath, so the 6.2 order with how earlier versions differ.
         assertTrue(
-                basis.contains("@Qualifier")
-                        && basis.contains("@Primary")
-                        && basis.contains("parameter or field name"),
+                basis.startsWith("rule (Spring version not found on the indexed classpaths; 6.2")
+                        && basis.contains("@Fallback")
+                        && basis.contains("equals the field or parameter name")
+                        && basis.contains("lines mark @Primary"),
                 fact.toString());
     }
 

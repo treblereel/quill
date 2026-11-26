@@ -818,9 +818,8 @@ final class ClassPrefetchRelations {
         if (anySpring)
             fact.put(
                     "spring_candidate_selection",
-                    "Spring narrows several registered candidates by the point's @Qualifier, then a single @Primary (marked on its line), "
-                            + "then the parameter or field name equal to a bean name (a @Bean method's bean name is its method "
-                            + "name unless listed); otherwise startup fails with NoUniqueBeanDefinitionException");
+                    SpringCandidateSelection.rule(db)
+                            + "; candidate lines mark @Primary and bean names other than a @Bean method's own");
     }
 
     /** The point's explicit Spring qualifiers, or that it has none beyond the implicit default. */

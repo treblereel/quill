@@ -32,6 +32,13 @@ public final class PrefetchContext {
             Pattern.compile(
                     "([\\p{L}_$][\\p{L}\\p{N}_$.]*)#([\\p{L}_$][\\p{L}\\p{N}_$]*)(?![\\p{L}\\p{N}_$(])");
 
+    // "the holder parameter of the constructor of a.B" or "parameter holder of the constructor of
+    // a.B": constructor injection named in words, as Spring beans usually take dependencies.
+    private static final Pattern CONSTRUCTOR_PARAMETER =
+            Pattern.compile(
+                    "(?:\\b([\\p{L}_$][\\p{L}\\p{N}_$]*) parameter|\\bparameter ([\\p{L}_$][\\p{L}\\p{N}_$]*))"
+                            + " of (?:the )?constructor of ([\\p{L}_$][\\p{L}\\p{N}_$.]*[\\p{L}\\p{N}_$])");
+
     public static ObjectNode collect(ReadQueryContext db, Path root, String prompt)
             throws Exception {
         return collect(db, root, prompt, null);
@@ -106,7 +113,9 @@ public final class PrefetchContext {
         boolean methods = method.find();
         var field = FIELD.matcher(prompt);
         boolean fields = field.find();
-        if (methods || fields) {
+        var parameter = CONSTRUCTOR_PARAMETER.matcher(prompt);
+        boolean parameters = parameter.find();
+        if (methods || fields || parameters) {
             result.put(
                             "basis",
                             methods
@@ -117,6 +126,21 @@ public final class PrefetchContext {
             var missing = result.putArray("unavailable");
             result.putArray("ambiguities");
             Set<String> selectors = new HashSet<>();
+            if (parameters)
+                do {
+                    String owner = parameter.group(3),
+                            name =
+                                    parameter.group(1) != null
+                                            ? parameter.group(1)
+                                            : parameter.group(2);
+                    if (!selectors.add(owner + "#" + name)) continue;
+                    if (selectors.size() > 3) {
+                        missing.addObject().put("status", "member_target_limit");
+                        break;
+                    }
+                    JsonNode point = memberFact(db, root, hashes, owner, name, missing);
+                    if (!point.isNull()) selected.add(point);
+                } while (parameter.find());
             if (fields)
                 do {
                     String owner = field.group(1), name = field.group(2);
@@ -366,6 +390,25 @@ public final class PrefetchContext {
             } else if (members.stream()
                     .anyMatch(m -> "METHOD".equals(m.kind()) && name.equals(m.name())))
                 return methodFact(db, root, hashes, owner, name, missing);
+            else {
+                // A constructor parameter no field is named after.
+                for (var constructor : members) {
+                    int index =
+                            "CONSTRUCTOR".equals(constructor.kind())
+                                    ? constructor.parameterNames().indexOf(name)
+                                    : -1;
+                    if (index < 0 || index >= constructor.parameterTypes().size()) continue;
+                    var select =
+                            constructorParameter(
+                                    members, name, constructor.parameterTypes().get(index));
+                    JsonNode viaConstructor =
+                            select == null
+                                    ? com.fasterxml.jackson.databind.node.NullNode.getInstance()
+                                    : injectionPointFact(
+                                            db, owner, name, JSON.createArrayNode(), select);
+                    if (!viaConstructor.isNull()) return viaConstructor;
+                }
+            }
         }
         missing.addAll(probe);
         return com.fasterxml.jackson.databind.node.NullNode.getInstance();

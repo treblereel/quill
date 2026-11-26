@@ -115,9 +115,38 @@ class PrefetchLifecycleTest {
         assertEquals(prompt.length(), delivered.path("prompt_chars").asInt());
         assertFalse(delivered.toString().contains(prompt), "The prompt text is not recorded");
         assertTrue(delivered.path("duration_ms").isNumber());
+        // Real use (caseflows, 2026-11-26): 40 of 53 packets answered words like "of" and "from"
+        // read as configuration keys, which only the agents' transcripts showed. What a run
+        // matched is recorded, also when the session already has it.
+        assertEquals("[\"CLASS:p.Fixture\"]", delivered.path("matched").toString());
+        assertTrue(delivered.path("collect_ms").isNumber(), delivered.toString());
+        assertFalse(delivered.path("version").asText().isEmpty(), delivered.toString());
+        assertFalse(delivered.has("stage"), "A finished run names no stage");
         assertEquals("nothing_new", lines.get(1).path("outcome").asText(), lines.get(1).toString());
+        assertEquals("[\"CLASS:p.Fixture\"]", lines.get(1).path("matched").toString());
         assertEquals(
                 "session_reset", lines.get(2).path("outcome").asText(), lines.get(2).toString());
+    }
+
+    /**
+     * Real use (caseflows, 2026-11): the client cancelled 18 hook runs at its 30 second limit and
+     * none left a line, since the process died before writing one. A terminated run records the
+     * stage it reached, once.
+     */
+    @Test
+    void aRunTheClientTerminatesLeavesOneLineWithTheStageItReached() throws Exception {
+        Files.createDirectories(root.resolve(".quill/debug/sessions"));
+        var run = org.treblereel.mcp.diagnostics.PrefetchLog.Run.begin(root);
+        run.record().put("event", "UserPromptSubmit").put("stage", "collect");
+
+        run.terminated();
+        run.finish();
+
+        var lines = Files.readAllLines(root.resolve(".quill/debug/prefetch.jsonl"));
+        assertEquals(1, lines.size(), lines.toString());
+        var line = new ObjectMapper().readTree(lines.get(0));
+        assertEquals("terminated", line.path("outcome").asText());
+        assertEquals("collect", line.path("stage").asText());
     }
 
     @Test

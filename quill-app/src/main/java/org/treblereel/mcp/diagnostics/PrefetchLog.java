@@ -43,6 +43,49 @@ public final class PrefetchLog {
         }
     }
 
+    /**
+     * One hook run's line, written once: when the run ends, or when the client terminates the
+     * process first, with the stage reached.
+     */
+    public static final class Run {
+        private final ObjectNode record = Json.MAPPER.createObjectNode();
+        private final long started = System.nanoTime();
+        private final java.util.concurrent.atomic.AtomicBoolean written =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        private volatile Path root;
+
+        private Run(Path root) {
+            this.root = root;
+        }
+
+        public static Run begin(Path root) {
+            return new Run(root);
+        }
+
+        public ObjectNode record() {
+            return record;
+        }
+
+        public void root(Path root) {
+            this.root = root;
+        }
+
+        public void finish() {
+            if (!written.compareAndSet(false, true)) return;
+            record.remove("stage");
+            write(root, record, started);
+        }
+
+        public void terminated() {
+            if (!written.compareAndSet(false, true)) return;
+            try {
+                write(root, record.deepCopy().put("outcome", "terminated"), started);
+            } catch (RuntimeException changing) {
+                // The run's thread may be writing the record: diagnostics only.
+            }
+        }
+    }
+
     private static boolean environmentEnabled() {
         String value = System.getenv("QUILL_DEBUG");
         return value != null

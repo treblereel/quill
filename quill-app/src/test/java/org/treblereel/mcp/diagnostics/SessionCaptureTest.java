@@ -297,4 +297,61 @@ class SessionCaptureTest {
                         })
                 .toList();
     }
+
+    /**
+     * Real use (caseflows and casehub, 2026-11-26): how many answers were stale, partial or errors
+     * had to be dug out of each message. A tool response's line states its own status.
+     */
+    @Test
+    void aToolResponseLineStatesTheAnswersStatus() throws Exception {
+        SessionCapture.configure(true, tempDir);
+        Path file = SessionCapture.file();
+        SessionCapture.incoming(
+                new McpSchema.JSONRPCRequest(
+                        "2.0",
+                        "tools/call",
+                        1,
+                        Map.of("name", "get_context", "arguments", Map.of())));
+        SessionCapture.outgoing(
+                new McpSchema.JSONRPCResponse(
+                        "2.0",
+                        1,
+                        McpSchema.CallToolResult.builder()
+                                .structuredContent(
+                                        Map.of(
+                                                "status",
+                                                "stale",
+                                                "answer_complete",
+                                                false,
+                                                "truncated",
+                                                true))
+                                .isError(false)
+                                .build(),
+                        null));
+        SessionCapture.incoming(
+                new McpSchema.JSONRPCRequest(
+                        "2.0",
+                        "tools/call",
+                        2,
+                        Map.of("name", "get_context", "arguments", Map.of())));
+        SessionCapture.outgoing(
+                new McpSchema.JSONRPCResponse(
+                        "2.0",
+                        2,
+                        McpSchema.CallToolResult.builder()
+                                .addTextContent("{\"error_code\":\"project_not_indexed\"}")
+                                .isError(true)
+                                .build(),
+                        null));
+
+        List<JsonNode> lines = lines(file);
+        JsonNode stale = lines.get(1);
+        assertEquals("stale", stale.path("answer_status").asText(), stale.toString());
+        assertEquals(false, stale.path("answer_complete").asBoolean(true));
+        assertEquals(true, stale.path("answer_truncated").asBoolean(false));
+        JsonNode failed = lines.get(3);
+        assertEquals("project_not_indexed", failed.path("error_code").asText(), failed.toString());
+        // A response that states none of these adds no field.
+        assertFalse(failed.has("answer_status"));
+    }
 }

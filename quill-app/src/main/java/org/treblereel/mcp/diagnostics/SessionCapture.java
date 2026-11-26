@@ -14,6 +14,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.treblereel.mcp.core.Json;
@@ -249,12 +250,11 @@ public final class SessionCapture {
                 Call call =
                         response.id() == null ? null : current.pending.remove(key(response.id()));
                 if (call != null) call.finish(line);
+                JsonNode result = JSON.valueToTree(response.result());
                 line.put(
                         "is_error",
-                        response.error() != null
-                                || JSON.valueToTree(response.result())
-                                        .path("isError")
-                                        .asBoolean(false));
+                        response.error() != null || result.path("isError").asBoolean(false));
+                if (call != null && call.tool != null) answerStatus(line, result);
             }
             case McpSchema.JSONRPCRequest request -> {
                 line.put("kind", "request");
@@ -268,6 +268,31 @@ public final class SessionCapture {
             default -> line.put("kind", "unknown");
         }
         current.write(line, message);
+    }
+
+    /**
+     * What a tool's answer says of itself, on its line: counting stale, partial or failed answers
+     * needs no parsing of the messages.
+     */
+    private static void answerStatus(ObjectNode line, JsonNode result) {
+        JsonNode answer = result.path("structuredContent");
+        if (!answer.isObject()) {
+            String text = result.path("content").path(0).path("text").asText("");
+            if (!text.startsWith("{")) return;
+            try {
+                answer = JSON.readTree(text);
+            } catch (Exception notJson) {
+                return;
+            }
+        }
+        if (answer.path("status").isTextual())
+            line.put("answer_status", answer.path("status").asText());
+        if (answer.path("answer_complete").isBoolean())
+            line.put("answer_complete", answer.path("answer_complete").asBoolean());
+        for (String field : List.of("truncated", "context_truncated"))
+            if (answer.path(field).asBoolean(false)) line.put("answer_truncated", true);
+        if (answer.path("error_code").isTextual())
+            line.put("error_code", answer.path("error_code").asText());
     }
 
     /** Records that the client cancelled a request; the SDK sends no response for it. */

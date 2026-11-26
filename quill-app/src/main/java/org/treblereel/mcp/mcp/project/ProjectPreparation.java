@@ -761,12 +761,31 @@ final class ProjectPreparation implements AutoCloseable {
             preparingTask =
                     workers.submit(
                             () -> {
+                                // With the debug capture on: which preparations ran, why and for
+                                // how long (caseflows: several Quill processes held most cores).
+                                var trace =
+                                        org.treblereel.mcp.diagnostics.DebugTrace.start(
+                                                "index_preparation");
+                                trace.event(
+                                        "preparation_started",
+                                        java.util.Map.of(
+                                                "project",
+                                                project.name(),
+                                                "inputs_changed",
+                                                inputsChanged));
                                 try {
                                     // Each tree is walked once per preparation.
                                     org.treblereel.mcp.core.ContentHashes.withinPreparation(
                                             () -> prepare(version, worktreeVersion, inputsChanged));
                                     completion.complete(null);
                                 } catch (Throwable failure) {
+                                    trace.event(
+                                            "preparation_failed",
+                                            java.util.Map.of(
+                                                    "error_type",
+                                                    failure.getClass().getSimpleName(),
+                                                    "stage",
+                                                    String.valueOf(stage)));
                                     synchronized (this) {
                                         if (!stopped && revision.get() == version) {
                                             var issue =
@@ -818,6 +837,7 @@ final class ProjectPreparation implements AutoCloseable {
                                                     + failure);
                                     completion.completeExceptionally(failure);
                                 } finally {
+                                    trace.close();
                                     synchronized (this) {
                                         preparing = null;
                                         notifyAll();

@@ -687,6 +687,64 @@ class ProjectPreparationTest {
     }
 
     /**
+     * caseflows (2026-11-23): "five quill processes take about 7 cores", and nothing recorded which
+     * preparations ran, why, or for how long; only stderr named them. With the debug capture on
+     * each preparation leaves its start and its end in quill-debug.jsonl.
+     */
+    @Test
+    void aPreparationIsRecordedInTheDebugLog() throws Exception {
+        Files.writeString(root.resolve("README.md"), "Not a JVM project");
+        org.treblereel.mcp.diagnostics.DebugTrace.configure(true, root);
+        try (var registry = registry()) {
+            registry.prewarm();
+            await(() -> registry.preparations(root) > 0 ? Boolean.TRUE : null);
+            Path log = org.treblereel.mcp.diagnostics.DebugTrace.logFile();
+            var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            var events =
+                    await(
+                            () -> {
+                                try {
+                                    var lines =
+                                            new java.util.ArrayList<
+                                                    com.fasterxml.jackson.databind.JsonNode>();
+                                    for (String line : Files.readAllLines(log)) {
+                                        var event = mapper.readTree(line);
+                                        if (event.path("operation")
+                                                .asText()
+                                                .equals("index_preparation")) lines.add(event);
+                                    }
+                                    return lines.stream()
+                                                    .anyMatch(
+                                                            e ->
+                                                                    e.path("event")
+                                                                            .asText()
+                                                                            .equals(
+                                                                                    "query_completed"))
+                                            ? lines
+                                            : null;
+                                } catch (Exception notYet) {
+                                    return null;
+                                }
+                            });
+            var started =
+                    events.stream()
+                            .filter(e -> e.path("event").asText().equals("preparation_started"))
+                            .findFirst()
+                            .orElseThrow();
+            assertEquals(root.getFileName().toString(), started.path("project").asText());
+            assertTrue(started.path("inputs_changed").isBoolean(), started.toString());
+            var completed =
+                    events.stream()
+                            .filter(e -> e.path("event").asText().equals("query_completed"))
+                            .findFirst()
+                            .orElseThrow();
+            assertTrue(completed.path("elapsed_ms").isNumber(), completed.toString());
+        } finally {
+            org.treblereel.mcp.diagnostics.DebugTrace.configure(false, root);
+        }
+    }
+
+    /**
      * casehub (2026-11-21): eight repositories without a build file were prepared again every 30 s,
      * forever, by every workspace server. Only a build file appearing can change their answer.
      */

@@ -45,15 +45,29 @@ public final class PrefetchCommand implements Callable<Integer> {
     @Override
     public Integer call() {
         root = scope.workspace != null ? scope.workspace : scope.project;
-        long started = System.nanoTime();
-        ObjectNode record = JSON.createObjectNode();
+        var run = org.treblereel.mcp.diagnostics.PrefetchLog.Run.begin(root);
+        ObjectNode record = run.record();
+        record.put("version", org.treblereel.mcp.QuillTopCommand.version());
+        // A client that gives up on the hook terminates it: the line then says how far it got.
+        Thread terminated = new Thread(run::terminated, "quill-prefetch-terminated");
+        try {
+            Runtime.getRuntime().addShutdownHook(terminated);
+        } catch (RuntimeException shuttingDown) {
+            terminated = null;
+        }
         try {
             run(record);
         } catch (Exception unavailable) {
             record.put("outcome", "error: " + unavailable.getClass().getSimpleName());
             System.err.println("[quill] Prefetch unavailable; use MCP for current evidence.");
         } finally {
-            org.treblereel.mcp.diagnostics.PrefetchLog.write(root, record, started);
+            run.root(root);
+            run.finish();
+            try {
+                if (terminated != null) Runtime.getRuntime().removeShutdownHook(terminated);
+            } catch (RuntimeException shuttingDown) {
+                // Already terminating: the hook has run or is running.
+            }
         }
         return 0;
     }
@@ -86,6 +100,7 @@ public final class PrefetchCommand implements Callable<Integer> {
                 return;
             }
             record.put("session", session);
+            record.put("stage", "lock");
             Path directory = root.resolve(".quill/prefetch");
             if (Files.isSymbolicLink(root.resolve(".quill")) || Files.isSymbolicLink(directory)) {
                 skip(record, "unsafe_path");
@@ -127,6 +142,8 @@ public final class PrefetchCommand implements Callable<Integer> {
                                 ? (ObjectNode) JSON.readTree(state.toFile())
                                 : JSON.createObjectNode();
                 ObjectNode data;
+                record.put("stage", "collect");
+                long collecting = System.nanoTime();
                 if (scope.workspace != null)
                     data =
                             org.treblereel.mcp.mcp.prefetch.WorkspacePrefetch.collect(
@@ -158,6 +175,27 @@ public final class PrefetchCommand implements Callable<Integer> {
                                             org.treblereel.mcp.mcp.prefetch.NameTargetPrefetch
                                                     .projectFact(db, root));
                     }
+                record.put("collect_ms", (System.nanoTime() - collecting) / 1_000_000L);
+                record.put("stage", "bound");
+                // What the prompt matched, also when the session already has it; never the prompt.
+                var matched = record.putArray("matched");
+                for (JsonNode fact : data.path("facts")) {
+                    if (matched.size() >= 8) break;
+                    JsonNode arguments = fact.path("arguments");
+                    String name =
+                            arguments
+                                    .path("key")
+                                    .asText(
+                                            fact.path("target")
+                                                    .asText(
+                                                            fact.path("class")
+                                                                    .asText(
+                                                                            arguments
+                                                                                    .path("target")
+                                                                                    .asText(""))));
+                    String label = fact.path("kind").asText() + ":" + name;
+                    matched.add(label.length() > 160 ? label.substring(0, 160) : label);
+                }
                 // shortcut: cache tracks stdout emission, not host acknowledgement; verify delivery
                 // in future CLI captures.
                 if (!data.path("index_id").asText().equals(delivered.path("_index_id").asText()))

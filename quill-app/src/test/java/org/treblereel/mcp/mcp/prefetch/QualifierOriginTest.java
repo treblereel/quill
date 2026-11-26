@@ -1,5 +1,6 @@
 package org.treblereel.mcp.mcp.prefetch;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -108,5 +109,69 @@ class QualifierOriginTest {
                         "@x.Tag type: the same fully qualified annotation type on 1 of 2 candidates (x.A); "
                                 + "another type with the same simple name does not match: x.B (@y.Tag)"),
                 lines.toString());
+    }
+
+    /**
+     * Apollo AQ-013 (Codex, 2026-11-26): "implied @Qualifier(\"springSecurityUserInfoHolder\")" on
+     * a Spring candidate is Quill's notation; Spring has no implied qualifier. In each of three
+     * sessions Codex read QualifierAnnotationAutowireCandidateResolver from the spring-beans
+     * sources to learn what a bean name does: it matches a point's @Qualifier value when the bean
+     * has no qualifier of that type (checkQualifier). How the field or parameter name chooses among
+     * candidates is spring_selection's.
+     */
+    @Test
+    void aSpringCandidatesBeanNameIsStatedAsWhatSpringDoesWithIt() throws Exception {
+        var db =
+                org.treblereel.mcp.mcp.JavaEvidenceFixture.index(
+                        root,
+                        "package x; interface Holder {} class Consumer { Holder holder; } "
+                                + "class Config { Holder a() { return null; } Holder b() { return null; } }");
+        db.useHandle(
+                handle -> {
+                    handle.execute(
+                            "UPDATE class_members SET annotations = ? WHERE name = 'a'",
+                            "[\"org.springframework.beans.factory.annotation.Qualifier\",\"org.springframework.context.annotation.Bean\"]");
+                    handle.execute(
+                            "UPDATE class_members SET annotations = ? WHERE name = 'b'",
+                            "[\"org.springframework.context.annotation.Bean\"]");
+                    for (String[] row :
+                            new String[][] {
+                                {
+                                    "a",
+                                    "[\"@Qualifier(\\\"special\\\")\",\"@Default\",\"@Qualifier(\\\"a\\\")\"]"
+                                },
+                                {"b", "[\"@Default\",\"@Qualifier(\\\"b\\\")\"]"}
+                            })
+                        handle.execute(
+                                "INSERT INTO beans(class_id, kind, scope, qualifiers, bean_types, declaring_class_id, member_name, framework) "
+                                        + "SELECT id, 'PRODUCER_METHOD', 'singleton', ?, '[\"x.Holder\"]', id, ?, 'spring' FROM classes WHERE class_name = 'x.Config'",
+                                row[1],
+                                row[0]);
+                });
+        List<Integer> ids =
+                db.withHandle(
+                        h ->
+                                h.createQuery("SELECT id FROM beans ORDER BY member_name")
+                                        .mapTo(Integer.class)
+                                        .list());
+        var point =
+                new ObjectMapper()
+                        .readTree(
+                                "{\"field\":\"holder\",\"qualifiers\":[],\"resolution_strategy\":\"STATIC_SPRING\","
+                                        + "\"resolution_trace\":{\"candidates\":[{\"bean_id\":"
+                                        + ids.get(0)
+                                        + "},{\"bean_id\":"
+                                        + ids.get(1)
+                                        + "}]}}");
+        List<String> lines =
+                TestReads.read(db, reader -> QualifierOrigin.lines(reader, "x.Consumer", point));
+        assertEquals(
+                List.of(
+                        "x.Consumer#holder: declared none",
+                        "x.Config#a (BEAN_METHOD): declared @Qualifier(\"special\"); bean name a; annotations @Qualifier, @Bean",
+                        "x.Config#b (BEAN_METHOD): declared none; bean name b; annotations @Bean",
+                        "Spring has no implied qualifiers: a bean name or alias matches a point's @Qualifier value only when the bean "
+                                + "has no qualifier of that type (QualifierAnnotationAutowireCandidateResolver#checkQualifier)"),
+                lines);
     }
 }

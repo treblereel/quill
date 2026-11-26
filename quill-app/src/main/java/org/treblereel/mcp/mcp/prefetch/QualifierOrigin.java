@@ -11,6 +11,7 @@ import org.treblereel.mcp.db.ReadQueryContext;
 import org.treblereel.mcp.diagnostics.QuillLog;
 import org.treblereel.mcp.mcp.query.ExternalSymbolQueries;
 import org.treblereel.mcp.mcp.support.BeanTerms;
+import org.treblereel.mcp.model.BeanRecord;
 
 /**
  * Which qualifiers of an injection point and of its candidate beans are written in source and which
@@ -35,12 +36,21 @@ final class QualifierOrigin {
                                         !name.equals("jakarta.inject.Inject")
                                                 && !name.equals("javax.inject.Inject"))
                         .toList();
-        lines.add(owner + "#" + member + ": " + origin(point.path("qualifiers"), pointAnnotations));
+        boolean spring = "STATIC_SPRING".equals(point.path("resolution_strategy").asText());
+        String pointOrigin = origin(point.path("qualifiers"), pointAnnotations);
+        // Spring has no implied qualifiers.
+        if (spring) pointOrigin = pointOrigin.replaceFirst("; implied none", "");
+        lines.add(owner + "#" + member + ": " + pointOrigin);
         Set<Integer> beans = new LinkedHashSet<>();
         for (JsonNode candidate : point.path("resolution_trace").path("candidates"))
             if (candidate.path("bean_id").isNumber()) beans.add(candidate.path("bean_id").asInt());
         if (beans.isEmpty()) db.beans.findResolvedBeanIds(owner, member).forEach(beans::add);
-        beans.stream().limit(MAX_CANDIDATES).forEach(id -> candidate(db, id, lines));
+        int before = lines.size();
+        boolean[] springBeans = {false};
+        beans.stream()
+                .limit(MAX_CANDIDATES)
+                .forEach(id -> springBeans[0] |= candidate(db, id, lines));
+        if (springBeans[0] && lines.size() > before) lines.add(SPRING_BEAN_NAMES);
         Set<String> withValues = new LinkedHashSet<>();
         for (JsonNode qualifier : point.path("qualifiers"))
             if (qualifier.asText().contains("("))
@@ -170,7 +180,18 @@ final class QualifierOrigin {
                         : "; " + String.join(", ", ignored) + " ignored (@Nonbinding)");
     }
 
-    private static void candidate(ReadQueryContext db, int id, List<String> lines) {
+    /**
+     * QualifierAnnotationAutowireCandidateResolver#checkQualifier (spring-beans 6 and 7) matches a
+     * point's qualifier value against the bean name or an alias only when the bean definition has
+     * no qualifier of that type.
+     */
+    static final String SPRING_BEAN_NAMES =
+            "Spring has no implied qualifiers: a bean name or alias matches a point's @Qualifier value only when the bean "
+                    + "has no qualifier of that type (QualifierAnnotationAutowireCandidateResolver#checkQualifier)";
+
+    /** Whether the bean is a Spring bean, its line added. */
+    private static boolean candidate(ReadQueryContext db, int id, List<String> lines) {
+        boolean[] spring = {false};
         db.beans
                 .findBeanOrigin(id)
                 .ifPresent(
@@ -191,6 +212,16 @@ final class QualifierOrigin {
                                             : classAnnotations(
                                                     db, String.valueOf(bean.className()));
                             String kind = BeanTerms.kind((Object) bean.framework(), bean.kind());
+                            if (BeanRecord.SPRING.equals(bean.framework())) {
+                                spring[0] = true;
+                                lines.add(
+                                        label
+                                                + (kind.equals("CLASS") ? "" : " (" + kind + ")")
+                                                + ": "
+                                                + springOrigin(
+                                                        parse(bean.qualifiers()), annotations));
+                                return;
+                            }
                             lines.add(
                                     label
                                             + (kind.equals("CLASS") ? "" : " (" + kind + ")")
@@ -202,6 +233,41 @@ final class QualifierOrigin {
                                                                     bean.qualifiers())),
                                                     annotations));
                         });
+        return spring[0];
+    }
+
+    /**
+     * A Spring bean's qualifiers: the indexer lists those written on it before @Default and its
+     * bean names after it.
+     */
+    private static String springOrigin(JsonNode qualifiers, List<String> annotations) {
+        List<String> declared = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        boolean afterDefault = false;
+        for (JsonNode qualifier : qualifiers) {
+            String text = qualifier.asText();
+            if (text.equals("@Default")) afterDefault = true;
+            else if (text.equals("@Any")) continue;
+            else if (afterDefault && text.startsWith("@Qualifier(\"") && text.endsWith("\")"))
+                names.add(text.substring(12, text.length() - 2));
+            else declared.add(text);
+        }
+        return "declared "
+                + (declared.isEmpty() ? "none" : String.join(", ", declared))
+                + (names.isEmpty()
+                        ? ""
+                        : (names.size() == 1 ? "; bean name " : "; bean names ")
+                                + String.join(", ", names))
+                // Simple names: a qualifier's full name is in "declared" (Apollo AQ-013: four
+                // candidates' full annotation names took a packet over its budget).
+                + (annotations.isEmpty()
+                        ? ""
+                        : "; annotations "
+                                + String.join(
+                                        ", ",
+                                        annotations.stream()
+                                                .map(a -> "@" + a.substring(a.lastIndexOf('.') + 1))
+                                                .toList()));
     }
 
     /**

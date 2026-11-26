@@ -53,6 +53,7 @@ public class CleanCommand implements Callable<Integer> {
         boolean codexInstructions = ProjectConfiguration.removeAgentsMd(normalized);
         PrefetchHooksInstaller.uninstall(normalized);
         boolean claudeApproval = ClaudeSettingsInstaller.uninstall(normalized);
+        org.treblereel.mcp.index.GitLocalExcludes.removeAll(normalized);
         boolean existed = Files.exists(normalized.resolve(".quill"));
         boolean removed = ProjectIndexLock.withLockAndDeleteDirectory(
                 normalized, () -> cleanIndexData(normalized));

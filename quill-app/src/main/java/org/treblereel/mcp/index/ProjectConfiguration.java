@@ -85,9 +85,26 @@ public final class ProjectConfiguration {
 
     private ProjectConfiguration() {}
 
+    /** Files initialization may create; created ones Git does not track go to the local exclude. */
+    public static final java.util.List<String> CREATED_FILES =
+            java.util.List.of(
+                    ".mcp.json",
+                    ".codex/config.toml",
+                    ".claude/settings.local.json",
+                    ".claude/quill-permissions.json",
+                    ".mvn/extensions.xml",
+                    "AGENTS.md",
+                    "CLAUDE.md");
+
+    /** What existed before initialization wrote anything, per project root. */
+    private static final java.util.Map<Path, java.util.Set<String>> BEFORE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     public static BuildIntegrationInstaller.Result prepareForIndex(Path root, boolean indexOnly) {
         if (indexOnly) return BuildIntegrationInstaller.Result.NOT_FOUND;
-        ensureGitignore(root);
+        BEFORE.putIfAbsent(
+                root.toAbsolutePath().normalize(), GitLocalExcludes.existing(root, CREATED_FILES));
+        ignoreIndexDirectory(root);
         return BuildIntegrationInstaller.install(root);
     }
 
@@ -100,6 +117,18 @@ public final class ProjectConfiguration {
             PrefetchHooksInstaller.install(root, QuillLauncher.detect());
         }
         ensureCodexConfig(root, indexOnly);
+        var before = BEFORE.remove(root.toAbsolutePath().normalize());
+        if (!indexOnly && before != null)
+            GitLocalExcludes.excludeCreated(root, CREATED_FILES, before);
+    }
+
+    /**
+     * In a Git repository the index directory goes to the local .git/info/exclude; a tracked
+     * .gitignore is never edited. Outside Git, .gitignore as before.
+     */
+    public static void ignoreIndexDirectory(Path root) {
+        if (GitLocalExcludes.isRepository(root)) GitLocalExcludes.add(root, java.util.List.of(".quill/"));
+        else ensureGitignore(root);
     }
 
     public static McpJsonInstaller.Result ensureMcpJson(Path root) {

@@ -107,6 +107,8 @@ public final class ConfigurationScanner {
             resources.add(module.resolve("src/main/resources"));
             resources.add(module.resolve("src/test/resources"));
         }
+        List<Path> otherYaml = new ArrayList<>();
+        Set<String> named = new LinkedHashSet<>();
         for (Path directory : resources) {
             if (!Files.isDirectory(directory)) continue;
             try (Stream<Path> files = Files.walk(directory)) {
@@ -115,8 +117,12 @@ public final class ConfigurationScanner {
                     SourceContext context = context(root, modules, file);
                     if (name.endsWith(".properties")) {
                         parseProperties(root, file, context, result);
+                        if (frameworkFile(name)) namedConfiguration(file, false, named);
                     } else if (name.endsWith(".yml") || name.endsWith(".yaml")) {
-                        parseYaml(root, file, context, result);
+                        if (frameworkFile(name)) {
+                            parseYaml(root, file, context, result);
+                            namedConfiguration(file, true, named);
+                        } else otherYaml.add(file);
                     } else if (name.equals("persistence.xml")) {
                         parsePersistence(root, file, context, result);
                     }
@@ -126,9 +132,56 @@ public final class ConfigurationScanner {
                         error);
             }
         }
+        for (Path file : otherYaml) {
+            String name = file.getFileName().toString().toLowerCase();
+            String stem = name.substring(0, name.lastIndexOf('.'));
+            if (!named.contains(name) && !named.contains(stem)) continue;
+            try {
+                parseYaml(root, file, context(root, modules, file), result);
+            } catch (IOException error) {
+                throw new RuntimeException("Failed to inspect configuration " + file, error);
+            }
+        }
         result.sort(Comparator.comparing(Definition::key)
                 .thenComparing(Definition::file).thenComparingInt(Definition::line));
         return result;
+    }
+
+    /**
+     * Configuration files Spring Boot, Spring Cloud, Quarkus and SmallRye read by name. Other YAML
+     * (workflow DSLs, JSON schemas, test data) is configuration only when one of these names it.
+     * Real use (caseflows, 2026-11): 203 such files gave keys like "of" and "from".
+     */
+    private static boolean frameworkFile(String name) {
+        return name.startsWith("application")
+                || name.startsWith("bootstrap")
+                || name.equals("microprofile-config.properties");
+    }
+
+    private static final Set<String> CONFIGURATION_NAMES = Set.of(
+            "spring.config.name",
+            "spring.config.import",
+            "spring.config.location",
+            "spring.config.additional-location",
+            "quarkus.config.locations",
+            "smallrye.config.locations");
+
+    /** The file names and stems a framework file points the configuration at. */
+    private static void namedConfiguration(Path file, boolean yaml, Set<String> named)
+            throws IOException {
+        for (DeclaredProperty property
+                : declaredProperties(Files.readAllLines(file, StandardCharsets.UTF_8), yaml)) {
+            String key = property.key().replaceFirst("^%[^.]+\\.", "");
+            if (!CONFIGURATION_NAMES.contains(key) || property.value() == null) continue;
+            for (String entry : property.value().split(",")) {
+                String location = entry.strip().replaceFirst("^optional:", "");
+                location = location.substring(location.lastIndexOf(':') + 1);
+                location = location.substring(location.lastIndexOf('/') + 1).toLowerCase();
+                if (location.isEmpty()) continue;
+                named.add(location);
+                if (location.contains(".")) named.add(location.substring(0, location.lastIndexOf('.')));
+            }
+        }
     }
 
     private static void parseProperties(Path root, Path file, SourceContext context,

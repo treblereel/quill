@@ -114,6 +114,12 @@ public final class PrefetchContext {
         return scope;
     }
 
+    private static boolean quoted(String prompt, int start, int end) {
+        if (start == 0 || end >= prompt.length()) return false;
+        char before = prompt.charAt(start - 1), after = prompt.charAt(end);
+        return before == after && (before == '`' || before == '"' || before == '\'');
+    }
+
     private static ObjectNode facts(
             ReadQueryContext db,
             Path root,
@@ -205,6 +211,9 @@ public final class PrefetchContext {
             // budget;
             // a key the prompt assigns a value to is a given, not a question.
             if (assignedInPrompt(prompt, keys.end())) continue;
+            // caseflows 2026-11: "of", "from", "timeout" and the project's own name answered as
+            // keys. A key of one segment is a common word; only a quoted one names a key.
+            if (!key.contains(".") && !quoted(prompt, keys.start(), keys.end())) continue;
             if (!configurationKeys.contains(key) || !emittedKeys.add(key)) continue;
             ObjectNode evidence =
                     (ObjectNode)

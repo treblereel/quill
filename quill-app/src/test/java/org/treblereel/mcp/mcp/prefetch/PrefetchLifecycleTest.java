@@ -437,4 +437,34 @@ class PrefetchLifecycleTest {
             assertEquals("stale", rebuilt.path("status").asText(), rebuilt.toString());
         }
     }
+
+    /**
+     * Real use (caseflows, 2026-11-22..26): prompts like "barrier и quorum timeout" or a project
+     * named caseflows got configuration packets for the keys "timeout" and "caseflows". A key of
+     * one segment is a common word; a prompt names it as a key only by quoting it.
+     */
+    @Test
+    void aOneSegmentKeyAnswersOnlyWhenThePromptQuotesIt() throws Exception {
+        var db = JavaEvidenceFixture.index(root, "package p; class Fixture {int value;}");
+        db.useHandle(
+                handle ->
+                        handle.execute(
+                                "INSERT INTO configuration_definitions(key, kind, file, line, module, source_set, evidence) VALUES "
+                                        + "('timeout', 'property', 'src/main/resources/application.properties', 1, '.', 'main', '{}'),"
+                                        + "('orders.timeout', 'property', 'src/main/resources/application.properties', 2, '.', 'main', '{}')"));
+        Files.createDirectories(root.resolve(".quill"));
+        Files.copy(root.resolve("index.db"), root.resolve(".quill/fixture.db"));
+        Files.writeString(root.resolve(".quill/refs.json"), "{\"@worktree\":\"fixture\"}");
+
+        // A session's first prompt still gets the project's shape; no configuration fact.
+        assertFalse(
+                hook("UserPromptSubmit", "word", "barrier and quorum timeout")
+                        .contains("find_configuration_references"));
+        assertTrue(
+                hook("UserPromptSubmit", "quoted", "where is `timeout` set?")
+                        .contains("find_configuration_references"));
+        assertTrue(
+                hook("UserPromptSubmit", "dotted", "where is orders.timeout set?")
+                        .contains("find_configuration_references"));
+    }
 }

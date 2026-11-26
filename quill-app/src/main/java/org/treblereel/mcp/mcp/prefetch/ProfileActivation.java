@@ -34,6 +34,10 @@ final class ProfileActivation {
         Set<String> active = names(given.group(1));
         String label = String.join(",", active);
         for (JsonNode fact : packet.path("facts")) {
+            markTrace(
+                    fact.path("injection_point").path("resolution_trace").path("candidates"),
+                    active,
+                    label);
             if (!(fact.path("ambiguous_candidates") instanceof ObjectNode points)) continue;
             for (JsonNode candidates : points) {
                 if (!(candidates instanceof ArrayNode lines)) continue;
@@ -55,6 +59,44 @@ final class ProfileActivation {
                 sorted.forEach(lines::add);
             }
         }
+    }
+
+    /**
+     * Apollo AQ-013: an injection point fact carries its candidates as objects with profiles and
+     * conditions, which the class fact's lines above never covered.
+     */
+    private static void markTrace(JsonNode trace, Set<String> active, String label) {
+        if (!(trace instanceof ArrayNode candidates)) return;
+        java.util.List<JsonNode> sorted = new java.util.ArrayList<>();
+        for (JsonNode candidate : candidates) {
+            if (candidate instanceof ObjectNode object)
+                object.put(
+                        "profile_status",
+                        (activeCandidate(object, active) ? "active" : "inactive")
+                                + " under "
+                                + label);
+            sorted.add(candidate);
+        }
+        sorted.sort(
+                java.util.Comparator.comparingInt(
+                        candidate ->
+                                candidate.path("profile_status").asText().startsWith("active ")
+                                        ? 0
+                                        : 1));
+        candidates.removeAll();
+        sorted.forEach(candidates::add);
+    }
+
+    private static boolean activeCandidate(JsonNode candidate, Set<String> active) {
+        Set<String> profiles = new LinkedHashSet<>();
+        candidate.path("profiles").forEach(name -> profiles.add(name.asText()));
+        if (!profiles.isEmpty() && profiles.stream().noneMatch(active::contains)) return false;
+        for (JsonNode condition : candidate.path("conditions")) {
+            Matcher missing = MISSING_PROFILE.matcher(condition.asText());
+            if (missing.find() && names(missing.group(1)).stream().anyMatch(active::contains))
+                return false;
+        }
+        return true;
     }
 
     private static int rank(JsonNode line) {

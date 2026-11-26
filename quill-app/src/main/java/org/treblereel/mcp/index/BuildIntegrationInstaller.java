@@ -8,8 +8,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import org.treblereel.mcp.QuillTopCommand;
 import org.treblereel.mcp.core.BuildSystem;
-import org.treblereel.mcp.core.KotlinGradleCapture;
 import org.treblereel.mcp.core.JavaGradleCapture;
+import org.treblereel.mcp.core.KotlinGradleCapture;
 import org.treblereel.mcp.diagnostics.QuillLog;
 
 /** Installs and removes the build-result notification owned by Quill. */
@@ -25,9 +25,21 @@ public final class BuildIntegrationInstaller {
 
     private BuildIntegrationInstaller() {}
 
-    public enum Result { INSTALLED, UPDATED, UNCHANGED, REMOVED, NOT_FOUND, FAILED }
+    public enum Result {
+        INSTALLED,
+        UPDATED,
+        UNCHANGED,
+        REMOVED,
+        NOT_FOUND,
+        FAILED
+    }
 
-    public enum State { INSTALLED, MISSING, OUTDATED, INVALID }
+    public enum State {
+        INSTALLED,
+        MISSING,
+        OUTDATED,
+        INVALID
+    }
 
     public record Inspection(State state, Path path, String detail) {}
 
@@ -45,15 +57,20 @@ public final class BuildIntegrationInstaller {
 
     public static Result uninstall(Path root) {
         try {
-            boolean removed = removeManagedBlock(root.resolve(".mvn/extensions.xml"),
-                    MAVEN_START, MAVEN_END, true);
+            boolean removed =
+                    removeManagedBlock(
+                            root.resolve(".mvn/extensions.xml"), MAVEN_START, MAVEN_END, true);
             Path settings = gradleSettings(root);
             if (settings != null) {
                 removed |= removeGradleManagedBlock(settings);
                 Path capture = root.resolve(".quill/kotlin-capture.gradle");
-                if (Files.isRegularFile(capture) && Files.readString(capture).equals(KotlinGradleCapture.script())) Files.delete(capture);
+                if (Files.isRegularFile(capture)
+                        && Files.readString(capture).equals(KotlinGradleCapture.script()))
+                    Files.delete(capture);
                 Path javaCapture = root.resolve(".quill/java-capture.gradle");
-                if (Files.isRegularFile(javaCapture) && Files.readString(javaCapture).equals(JavaGradleCapture.script())) Files.delete(javaCapture);
+                if (Files.isRegularFile(javaCapture)
+                        && Files.readString(javaCapture).equals(JavaGradleCapture.script()))
+                    Files.delete(javaCapture);
             }
             return removed ? Result.REMOVED : Result.NOT_FOUND;
         } catch (IOException e) {
@@ -69,8 +86,40 @@ public final class BuildIntegrationInstaller {
         };
     }
 
+    /**
+     * The nearest enclosing .mvn/extensions.xml that loads Quill's extension, when the project has
+     * no .mvn of its own: Maven takes the nearest directory with a .mvn as the build's base, so
+     * such a project's builds already load it. Real use (caseflows, 2026-11): a copy written into a
+     * standalone consumer under tests/consumers broke its builds against an isolated repository.
+     */
+    static Path enclosingExtension(Path root) {
+        Path project = root.toAbsolutePath().normalize();
+        if (Files.isDirectory(project.resolve(".mvn"))) return null;
+        for (Path parent = project.getParent(); parent != null; parent = parent.getParent()) {
+            if (!Files.isDirectory(parent.resolve(".mvn"))) continue;
+            Path file = parent.resolve(".mvn/extensions.xml");
+            try {
+                return Files.isRegularFile(file)
+                                && MavenExtensionUpdater.entry(Files.readString(file)) != null
+                        ? file
+                        : null;
+            } catch (IOException unreadable) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     private static Inspection inspectMaven(Path root) {
         Path file = root.resolve(".mvn/extensions.xml");
+        Path enclosing = Files.isRegularFile(file) ? null : enclosingExtension(root);
+        if (enclosing != null) {
+            Inspection outer = inspectMaven(enclosing.getParent().getParent());
+            return new Inspection(
+                    outer.state(),
+                    enclosing,
+                    outer.detail() + "; builds of this project load it from " + enclosing);
+        }
         if (!Files.isRegularFile(file)) {
             return new Inspection(State.MISSING, file, "Maven extension is not installed");
         }
@@ -79,94 +128,130 @@ public final class BuildIntegrationInstaller {
             boolean start = content.contains(MAVEN_START);
             boolean end = content.contains(MAVEN_END);
             if (start != end) {
-                return new Inspection(State.INVALID, file,
-                        "Quill-managed Maven extension block is incomplete");
+                return new Inspection(
+                        State.INVALID, file, "Quill-managed Maven extension block is incomplete");
             }
             MavenExtensionUpdater.Entry entry = MavenExtensionUpdater.entry(content);
             if (entry == null) {
-                return new Inspection(State.MISSING, file,
-                        "Maven extensions file does not configure Quill");
+                return new Inspection(
+                        State.MISSING, file, "Maven extensions file does not configure Quill");
             }
             if (!mavenExtensionVersion().equals(entry.version())) {
-                return new Inspection(State.OUTDATED, file,
+                return new Inspection(
+                        State.OUTDATED,
+                        file,
                         "Maven extension version differs from required version "
                                 + mavenExtensionVersion());
             }
-            return new Inspection(State.INSTALLED, file,
-                    start ? "Managed Maven extension is current"
+            return new Inspection(
+                    State.INSTALLED,
+                    file,
+                    start
+                            ? "Managed Maven extension is current"
                             : "User-managed Maven extension is current");
         } catch (IOException error) {
-            return new Inspection(State.INVALID, file,
-                    "Could not read Maven extension: " + error.getMessage());
+            return new Inspection(
+                    State.INVALID, file, "Could not read Maven extension: " + error.getMessage());
         }
     }
 
     private static Inspection inspectGradle(Path root) {
         Path file = gradleSettings(root);
         if (file == null || !Files.isRegularFile(file)) {
-            Path expected = root.resolve(Files.isRegularFile(root.resolve("build.gradle.kts"))
-                    ? "settings.gradle.kts" : "settings.gradle");
-            return new Inspection(State.MISSING, expected,
-                    "Gradle build integration is not installed");
+            Path expected =
+                    root.resolve(
+                            Files.isRegularFile(root.resolve("build.gradle.kts"))
+                                    ? "settings.gradle.kts"
+                                    : "settings.gradle");
+            return new Inspection(
+                    State.MISSING, expected, "Gradle build integration is not installed");
         }
         try {
             String content = Files.readString(file);
             boolean start = content.contains(GRADLE_START);
             boolean end = content.contains(GRADLE_END);
             if (start != end) {
-                return new Inspection(State.INVALID, file,
-                        "Quill-managed Gradle block is incomplete");
+                return new Inspection(
+                        State.INVALID, file, "Quill-managed Gradle block is incomplete");
             }
             if (!start) {
-                return new Inspection(State.MISSING, file,
-                        "Gradle settings do not configure Quill build events");
+                return new Inspection(
+                        State.MISSING, file, "Gradle settings do not configure Quill build events");
             }
-            if (!content.contains("quill.internal") || !content.contains("finishedAt")
+            if (!content.contains("quill.internal")
+                    || !content.contains("finishedAt")
                     || !content.contains("failureMessagesBase64")
                     || !content.contains("diagnosticsBase64")
                     || !(content.contains("\"version\":3")
                             || content.contains("\\\"version\\\":3"))) {
-                return new Inspection(State.OUTDATED, file,
-                        "Gradle build integration uses an older protocol");
+                return new Inspection(
+                        State.OUTDATED, file, "Gradle build integration uses an older protocol");
             }
             Path capture = root.resolve(".quill/kotlin-capture.gradle");
-            if (!content.contains("kotlin-capture.gradle") || !Files.isRegularFile(capture)
+            if (!content.contains("kotlin-capture.gradle")
+                    || !Files.isRegularFile(capture)
                     || !Files.readString(capture).equals(KotlinGradleCapture.script()))
-                return new Inspection(State.OUTDATED, file, "Kotlin compiler capture needs an update");
+                return new Inspection(
+                        State.OUTDATED, file, "Kotlin compiler capture needs an update");
             Path javaCapture = root.resolve(".quill/java-capture.gradle");
-            if (!content.contains("java-capture.gradle") || !Files.isRegularFile(javaCapture)
+            if (!content.contains("java-capture.gradle")
+                    || !Files.isRegularFile(javaCapture)
                     || !Files.readString(javaCapture).equals(JavaGradleCapture.script()))
-                return new Inspection(State.OUTDATED, file, "Java compiler capture needs an update");
-            return new Inspection(State.INSTALLED, file,
-                    "Managed Gradle build integration is current");
+                return new Inspection(
+                        State.OUTDATED, file, "Java compiler capture needs an update");
+            return new Inspection(
+                    State.INSTALLED, file, "Managed Gradle build integration is current");
         } catch (IOException error) {
-            return new Inspection(State.INVALID, file,
+            return new Inspection(
+                    State.INVALID,
+                    file,
                     "Could not read Gradle integration: " + error.getMessage());
         }
     }
 
     private static Result installMaven(Path root) throws IOException {
         Path file = root.resolve(".mvn/extensions.xml");
+        Path enclosing = enclosingExtension(root);
+        if (enclosing != null) {
+            QuillLog.info(
+                    "Builds of "
+                            + root
+                            + " already load Quill's Maven extension from "
+                            + enclosing
+                            + "; no copy is written");
+            return Result.UNCHANGED;
+        }
         String version = mavenExtensionVersion();
-        String block = MAVEN_START + "\n"
-                + "    <extension>\n"
-                + "        <groupId>org.treblereel.mcp</groupId>\n"
-                + "        <artifactId>quill-maven-extension</artifactId>\n"
-                + "        <version>" + xml(version) + "</version>\n"
-                + "    </extension>\n"
-                + MAVEN_END;
+        String block =
+                MAVEN_START
+                        + "\n"
+                        + "    <extension>\n"
+                        + "        <groupId>org.treblereel.mcp</groupId>\n"
+                        + "        <artifactId>quill-maven-extension</artifactId>\n"
+                        + "        <version>"
+                        + xml(version)
+                        + "</version>\n"
+                        + "    </extension>\n"
+                        + MAVEN_END;
         String content;
         if (Files.isRegularFile(file)) {
             content = Files.readString(file);
             MavenExtensionUpdater.Entry entry = MavenExtensionUpdater.entry(content);
-            String updated = entry == null ? replaceOrInsertXmlBlock(content, block)
-                    : entry.update(content, xml(version));
+            String updated =
+                    entry == null
+                            ? replaceOrInsertXmlBlock(content, block)
+                            : entry.update(content, xml(version));
             if (updated.equals(content)) return Result.UNCHANGED;
             atomicWrite(file, updated);
-            return entry != null || content.contains(MAVEN_START) ? Result.UPDATED : Result.INSTALLED;
+            return entry != null || content.contains(MAVEN_START)
+                    ? Result.UPDATED
+                    : Result.INSTALLED;
         }
-        content = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                + "<extensions>\n" + block + "\n</extensions>\n";
+        content =
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                        + "<extensions>\n"
+                        + block
+                        + "\n</extensions>\n";
         atomicWrite(file, content);
         return Result.INSTALLED;
     }
@@ -185,11 +270,14 @@ public final class BuildIntegrationInstaller {
         boolean kotlin = settings.getFileName().toString().endsWith(".kts");
         Path capture = root.resolve(".quill/kotlin-capture.gradle");
         String captureScript = KotlinGradleCapture.script();
-        boolean captureChanged = !Files.isRegularFile(capture) || !Files.readString(capture).equals(captureScript);
+        boolean captureChanged =
+                !Files.isRegularFile(capture) || !Files.readString(capture).equals(captureScript);
         if (captureChanged) atomicWrite(capture, captureScript);
         Path javaCapture = root.resolve(".quill/java-capture.gradle");
         String javaScript = JavaGradleCapture.script();
-        boolean javaChanged = !Files.isRegularFile(javaCapture) || !Files.readString(javaCapture).equals(javaScript);
+        boolean javaChanged =
+                !Files.isRegularFile(javaCapture)
+                        || !Files.readString(javaCapture).equals(javaScript);
         if (javaChanged) atomicWrite(javaCapture, javaScript);
         captureChanged |= javaChanged;
         String block = kotlin ? kotlinGradleBlock() : groovyGradleBlock();
@@ -202,7 +290,8 @@ public final class BuildIntegrationInstaller {
     }
 
     private static String groovyGradleBlock() {
-        return GRADLE_START + "\n"
+        return GRADLE_START
+                + "\n"
                 + "apply from: new File(settingsDir, '.quill/kotlin-capture.gradle')\n"
                 + "apply from: new File(settingsDir, '.quill/java-capture.gradle')\n"
                 + "def quillDiagnostics = java.util.Collections.synchronizedList([])\n"
@@ -248,11 +337,13 @@ public final class BuildIntegrationInstaller {
                 + "        def events = dir.listFiles()?.findAll { it.isFile() && it.name.endsWith('.json') }?.sort { a, b -> a.lastModified() <=> b.lastModified() }\n"
                 + "        events?.take(Math.max(0, events.size() - 16))?.each { it.delete() }\n"
                 + "    }\n"
-                + "}\n" + GRADLE_END;
+                + "}\n"
+                + GRADLE_END;
     }
 
     private static String kotlinGradleBlock() {
-        return GRADLE_START + "\n"
+        return GRADLE_START
+                + "\n"
                 + "apply(from = file(\".quill/kotlin-capture.gradle\"))\n"
                 + "apply(from = file(\".quill/java-capture.gradle\"))\n"
                 + "val quillDiagnostics = java.util.Collections.synchronizedList(mutableListOf<String>())\n"
@@ -298,7 +389,8 @@ public final class BuildIntegrationInstaller {
                 + "        }\n"
                 + "        dir.listFiles()?.filter { it.isFile && it.name.endsWith(\".json\") }?.sortedBy { it.lastModified() }?.dropLast(16)?.forEach { it.delete() }\n"
                 + "    }\n"
-                + "}\n" + GRADLE_END;
+                + "}\n"
+                + GRADLE_END;
     }
 
     private static Path gradleSettings(Path root) {
@@ -314,18 +406,19 @@ public final class BuildIntegrationInstaller {
             return replaceBlock(content, MAVEN_START, MAVEN_END, block);
         }
         int closing = content.lastIndexOf("</extensions>");
-        if (closing < 0) throw new IOException("invalid .mvn/extensions.xml: missing </extensions>");
+        if (closing < 0)
+            throw new IOException("invalid .mvn/extensions.xml: missing </extensions>");
         return content.substring(0, closing) + block + "\n" + content.substring(closing);
     }
 
-    private static String replaceOrPrepend(
-            String content, String start, String end, String block) throws IOException {
+    private static String replaceOrPrepend(String content, String start, String end, String block)
+            throws IOException {
         if (content.contains(start)) return replaceBlock(content, start, end, block);
         return block + "\n" + content;
     }
 
-    private static String replaceBlock(
-            String content, String start, String end, String block) throws IOException {
+    private static String replaceBlock(String content, String start, String end, String block)
+            throws IOException {
         int from = content.indexOf(start);
         int endStart = content.indexOf(end, from + start.length());
         if (from < 0 || endStart < 0) throw new IOException("unterminated Quill-managed block");
@@ -345,8 +438,11 @@ public final class BuildIntegrationInstaller {
         if (to < content.length() && content.charAt(to) == '\r') to++;
         if (to < content.length() && content.charAt(to) == '\n') to++;
         String updated = content.substring(0, from) + content.substring(to);
-        if (deleteEmptyMavenFile && updated.replaceAll("(?s)<\\?xml.*?\\?>", "")
-                .replace("<extensions>", "").replace("</extensions>", "").isBlank()) {
+        if (deleteEmptyMavenFile
+                && updated.replaceAll("(?s)<\\?xml.*?\\?>", "")
+                        .replace("<extensions>", "")
+                        .replace("</extensions>", "")
+                        .isBlank()) {
             Files.delete(file);
             Path parent = file.getParent();
             if (parent != null) {
@@ -362,12 +458,15 @@ public final class BuildIntegrationInstaller {
 
     private static boolean removeGradleManagedBlock(Path file) throws IOException {
         String content = Files.readString(file);
-        boolean created = content.startsWith(GRADLE_CREATED + "\n")
-                || content.startsWith(GRADLE_CREATED + "\r\n");
+        boolean created =
+                content.startsWith(GRADLE_CREATED + "\n")
+                        || content.startsWith(GRADLE_CREATED + "\r\n");
         boolean removed = removeManagedBlock(file, GRADLE_START, GRADLE_END, false);
         if (!removed) return false;
-        String updated = Files.readString(file).replace(GRADLE_CREATED + "\r\n", "")
-                .replace(GRADLE_CREATED + "\n", "");
+        String updated =
+                Files.readString(file)
+                        .replace(GRADLE_CREATED + "\r\n", "")
+                        .replace(GRADLE_CREATED + "\n", "");
         if (created && updated.isBlank()) {
             Files.delete(file);
         } else if (!updated.equals(Files.readString(file))) {
@@ -382,7 +481,10 @@ public final class BuildIntegrationInstaller {
         try {
             Files.writeString(temp, content, StandardCharsets.UTF_8);
             try {
-                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE,
+                Files.move(
+                        temp,
+                        file,
+                        StandardCopyOption.ATOMIC_MOVE,
                         StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException ignored) {
                 Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
@@ -393,7 +495,10 @@ public final class BuildIntegrationInstaller {
     }
 
     private static String xml(String value) {
-        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                .replace("\"", "&quot;").replace("'", "&apos;");
+        return value.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&apos;");
     }
 }

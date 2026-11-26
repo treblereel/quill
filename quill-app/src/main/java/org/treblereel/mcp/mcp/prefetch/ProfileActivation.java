@@ -4,26 +4,30 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.treblereel.mcp.core.SpringProfiles;
 
 /**
- * Marks ambiguous injection candidates active or inactive under the Spring profiles the prompt
- * sets. Apollo AQ-006 (Codex): with spring.profiles.active=github,auth given, Codex read
- * AuthConfiguration three times to learn which UserInfoHolder those profiles activate.
+ * Marks ambiguous injection candidates by whether their @Profile matches the Spring profiles the
+ * prompt sets. Only @Profile is evaluated, as Spring evaluates it: other conditions, a project's
+ * own included, stay stated on the candidate without a verdict. Apollo AQ-006 (Codex): with
+ * spring.profiles.active=github,auth given, Codex read AuthConfiguration three times to learn which
+ * UserInfoHolder those profiles activate.
  */
 final class ProfileActivation {
 
     private static final Pattern ACTIVE =
-            Pattern.compile("spring\\.profiles\\.active\\s*=\\s*([A-Za-z0-9_,\\-]+)");
+            Pattern.compile(
+                    "(?:spring\\.profiles\\.active|SPRING_PROFILES_ACTIVE)\\s*[=:]\\s*[\"']?([A-Za-z0-9_,\\-]+)");
     private static final Pattern PROFILES = Pattern.compile("profiles \\[([^\\]]*)\\]");
     private static final Pattern OTHER_MODULE = Pattern.compile("#\\S+ module \\S+");
-
-    private static final Pattern MISSING_PROFILE =
-            Pattern.compile("ConditionalOnMissingProfile\\(\\[([^\\]]*)\\]\\)");
 
     private ProfileActivation() {}
 
@@ -46,15 +50,13 @@ final class ProfileActivation {
                     String status =
                             OTHER_MODULE.matcher(line).find()
                                     ? "other module: in an application assembling both, not in this module's own context"
-                                    : (active(line, active) ? "active" : "inactive")
-                                            + " under "
-                                            + label;
+                                    : status(lineProfiles(line), active, label);
                     lines.set(i, TextNode.valueOf(line + " - " + status));
                 }
-                // Active candidates first: the budget halves lists from the end (Apollo AQ-018).
-                java.util.List<JsonNode> sorted = new java.util.ArrayList<>();
+                // Matching candidates first: the budget halves lists from the end (Apollo AQ-018).
+                List<JsonNode> sorted = new ArrayList<>();
                 lines.forEach(sorted::add);
-                sorted.sort(java.util.Comparator.comparingInt(ProfileActivation::rank));
+                sorted.sort(Comparator.comparingInt(line -> rank(line.asText())));
                 lines.removeAll();
                 sorted.forEach(lines::add);
             }
@@ -62,54 +64,43 @@ final class ProfileActivation {
     }
 
     /**
-     * Apollo AQ-013: an injection point fact carries its candidates as objects with profiles and
-     * conditions, which the class fact's lines above never covered.
+     * Apollo AQ-013: an injection point fact carries its candidates as objects with profiles, which
+     * the class fact's lines above never covered.
      */
     private static void markTrace(JsonNode trace, Set<String> active, String label) {
         if (!(trace instanceof ArrayNode candidates)) return;
-        java.util.List<JsonNode> sorted = new java.util.ArrayList<>();
+        List<JsonNode> sorted = new ArrayList<>();
         for (JsonNode candidate : candidates) {
-            if (candidate instanceof ObjectNode object)
-                object.put(
-                        "profile_status",
-                        (activeCandidate(object, active) ? "active" : "inactive")
-                                + " under "
-                                + label);
+            if (candidate instanceof ObjectNode object) {
+                List<String> profiles = new ArrayList<>();
+                object.path("profiles").forEach(value -> profiles.add(value.asText()));
+                object.put("profile_status", status(profiles, active, label));
+            }
             sorted.add(candidate);
         }
         sorted.sort(
-                java.util.Comparator.comparingInt(
-                        candidate ->
-                                candidate.path("profile_status").asText().startsWith("active ")
-                                        ? 0
-                                        : 1));
+                Comparator.comparingInt(
+                        candidate -> rank(candidate.path("profile_status").asText())));
         candidates.removeAll();
         sorted.forEach(candidates::add);
     }
 
-    private static boolean activeCandidate(JsonNode candidate, Set<String> active) {
-        Set<String> profiles = new LinkedHashSet<>();
-        candidate.path("profiles").forEach(name -> profiles.add(name.asText()));
-        if (!profiles.isEmpty() && profiles.stream().noneMatch(active::contains)) return false;
-        for (JsonNode condition : candidate.path("conditions")) {
-            Matcher missing = MISSING_PROFILE.matcher(condition.asText());
-            if (missing.find() && names(missing.group(1)).stream().anyMatch(active::contains))
-                return false;
-        }
-        return true;
+    private static String status(List<String> profiles, Set<String> active, String label) {
+        if (profiles.isEmpty()) return "no @Profile";
+        Boolean match = SpringProfiles.matches(profiles, active);
+        if (match == null) return "@Profile not evaluated";
+        return (match ? "@Profile matches " : "@Profile does not match ") + label;
     }
 
-    private static int rank(JsonNode line) {
-        String text = line.asText();
-        return text.contains(" - active under ") ? 0 : text.contains(" - inactive under ") ? 1 : 2;
-    }
-
-    private static boolean active(String line, Set<String> active) {
+    private static List<String> lineProfiles(String line) {
         Matcher profiles = PROFILES.matcher(line);
-        if (profiles.find() && names(profiles.group(1)).stream().noneMatch(active::contains))
-            return false;
-        Matcher missing = MISSING_PROFILE.matcher(line);
-        return !(missing.find() && names(missing.group(1)).stream().anyMatch(active::contains));
+        return profiles.find() ? List.copyOf(names(profiles.group(1))) : List.of();
+    }
+
+    private static int rank(String text) {
+        if (text.contains("@Profile matches ")) return 0;
+        if (text.contains("@Profile does not match ")) return 2;
+        return text.contains("other module:") ? 3 : 1;
     }
 
     private static Set<String> names(String list) {

@@ -404,7 +404,12 @@ public final class BeanRepository {
         boolean restricted = false;
         boolean included = false;
         for (String p : beanProfiles) {
-            if (p.startsWith("+")) {
+            if (p.matches(".*[&|()].*")) {
+                // A Spring @Profile expression, such as a @Bean method's class and own profiles.
+                if (!Boolean.TRUE.equals(
+                        org.treblereel.mcp.core.SpringProfiles.matches(
+                                List.of(p), java.util.Set.of(requestedProfile)))) return false;
+            } else if (p.startsWith("+")) {
                 if (!p.substring(1).equals(requestedProfile)) return false;
             } else if (p.startsWith("!")) {
                 if (p.substring(1).equals(requestedProfile)) return false;

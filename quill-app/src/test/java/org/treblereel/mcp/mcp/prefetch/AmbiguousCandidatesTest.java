@@ -87,11 +87,13 @@ class AmbiguousCandidatesTest {
         String marked = fact.path("ambiguous_candidates").toString();
         assertTrue(
                 marked.contains("AuthConfig#holder profiles [auth]")
-                        && marked.contains("active under github,auth"),
+                        && marked.contains("@Profile matches github,auth"),
                 marked);
-        assertTrue(marked.matches(".*LdapConfig#holder[^\"]*inactive under github,auth.*"), marked);
         assertTrue(
-                marked.matches(".*DefaultConfig#holder[^\"]*inactive under github,auth.*"), marked);
+                marked.matches(".*LdapConfig#holder[^\"]*@Profile does not match github,auth.*"),
+                marked);
+        // Its condition is the project's own annotation: stated, not evaluated.
+        assertTrue(marked.matches(".*DefaultConfig#holder[^\"]* - no @Profile.*"), marked);
         // The active candidate comes first, so halving a long list keeps it (Apollo AQ-018).
         assertTrue(
                 fact.path("ambiguous_candidates")
@@ -280,7 +282,8 @@ class AmbiguousCandidatesTest {
                 marked.matches(".*OtherServiceConfig#enc module configservice[^\"]*other module.*"),
                 marked);
         assertTrue(
-                marked.matches(".*AuthConfig#enc profiles \\[auth\\] - active under github,auth.*"),
+                marked.matches(
+                        ".*AuthConfig#enc profiles \\[auth\\] - @Profile matches github,auth.*"),
                 marked);
     }
 

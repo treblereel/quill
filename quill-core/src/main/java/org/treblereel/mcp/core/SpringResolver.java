@@ -165,7 +165,7 @@ public final class SpringResolver {
                                     != null;
                     List<String> producerBeanTypes = buildProducerBeanTypes(method, lookupIndex);
                     List<String> producerProfiles =
-                            mergeProfiles(
+                            SpringProfiles.combine(
                                     profiles,
                                     extractProfiles(methodLevelAnnotations(method), lookupIndex));
 
@@ -880,13 +880,6 @@ public final class SpringResolver {
             profiles.add(p);
         }
         return profiles;
-    }
-
-    private static List<String> mergeProfiles(
-            List<String> classProfiles, List<String> methodProfiles) {
-        Set<String> merged = new LinkedHashSet<>(classProfiles);
-        merged.addAll(methodProfiles);
-        return new ArrayList<>(merged);
     }
 
     private static List<String> extractClassBeanNames(ClassInfo ci, IndexView index) {

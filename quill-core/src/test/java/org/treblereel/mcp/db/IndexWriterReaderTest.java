@@ -2030,6 +2030,14 @@ class IndexWriterReaderTest {
                         List.of("@demo.Flavor(value=red)"), "Flavor(value=blue)"));
     }
 
+    /** A Spring @Bean method's class and method @Profile values are indexed as one expression. */
+    @Test
+    void profileFilterEvaluatesSpringProfileExpressions() {
+        assertTrue(BeanRepository.matchesProfile(List.of("auth & !ldap"), "auth"));
+        assertFalse(BeanRepository.matchesProfile(List.of("auth & ldap"), "auth"));
+        assertTrue(BeanRepository.matchesProfile(List.of("(ldap | auth)"), "auth"));
+    }
+
     @Test
     void profileFilterRejectsNegation() {
         assertFalse(BeanRepository.matchesProfile(List.of("!dev"), "dev"));

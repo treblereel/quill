@@ -393,6 +393,40 @@ class InheritedInjectionAndSyntheticBeansTest {
         }
     }
 
+    /** Spring registers a @Bean method only when its class's @Profile and its own both match. */
+    @Test
+    void aBeanMethodsProfilesCombineWithItsClassesProfiles() throws Exception {
+        Map<String, String> sources = new java.util.LinkedHashMap<>();
+        sources.put(
+                "org/springframework/context/annotation/Profile.java",
+                "package org.springframework.context.annotation; @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) public @interface Profile { String[] value(); }");
+        sources.put(
+                "org/springframework/context/annotation/Bean.java",
+                "package org.springframework.context.annotation; @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) public @interface Bean {}");
+        sources.put(
+                "org/springframework/context/annotation/Configuration.java",
+                "package org.springframework.context.annotation; @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME) public @interface Configuration {}");
+        sources.put(
+                "app/AuthConfig.java",
+                """
+                package app;
+                import org.springframework.context.annotation.*;
+                @Configuration
+                @Profile("auth")
+                public class AuthConfig {
+                    @Bean @Profile("!ldap") Runnable holder() { return null; }
+                }
+                """);
+
+        var result = SpringResolver.resolve(index(sources));
+        var holder =
+                result.beans().stream()
+                        .filter(bean -> "holder".equals(bean.memberName()))
+                        .findFirst()
+                        .orElseThrow();
+        assertEquals(List.of("auth & !ldap"), holder.profiles());
+    }
+
     private static List<String> membersOf(BeanResolver.ResolutionResult result, String className) {
         int beanId = beanId(result, className);
         return result.injectionPoints().stream()

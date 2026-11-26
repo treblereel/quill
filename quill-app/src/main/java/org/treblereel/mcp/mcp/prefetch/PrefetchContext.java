@@ -807,7 +807,12 @@ public final class PrefetchContext {
     }
 
     private static void removeCompanions(ObjectNode object, String field) {
-        object.remove(List.of(field + "_truncated", field + "_basis", field + "_scope"));
+        object.remove(
+                List.of(
+                        field + "_truncated",
+                        field + "_basis",
+                        field + "_scope",
+                        field + "_common"));
         // The selection rule explains the candidates; without them it says nothing.
         if (field.equals("ambiguous_candidates")) object.remove("spring_candidate_selection");
     }

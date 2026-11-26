@@ -286,17 +286,21 @@ final class ClassPrefetchRelations {
         List<InjectingPoint> consumers =
                 new ArrayList<>(db.beans.findInjectionPointsOf(cls.id(), cls.className()));
         consumers.sort(java.util.Comparator.comparing(row -> row.usedIn() != null));
+        String common = commonPoint(consumers, cls.className());
         lines(
                 fact,
                 "injected_into",
                 consumers,
                 row ->
-                        injectedInto(row, cls.className())
+                        (common == null
+                                        ? injectedInto(row, cls.className())
+                                        : owner(row) + usedIn(row))
                                 + lazyMark(
                                         lazyPoints(db, String.valueOf(row.owner())),
                                         row.kind(),
                                         row.fieldName(),
                                         row.targetType()));
+        if (common != null) fact.put("injected_into_common", common);
         lines(
                 fact,
                 "decorators",
@@ -1081,19 +1085,37 @@ final class ClassPrefetchRelations {
      * class and listing every using method kept 3 to 6 of 15 to 26 consumers.
      */
     private static String injectedInto(InjectingPoint row, String className) {
-        String owner = row.owner() + (row.ownerMember() == null ? "" : "#" + row.ownerMember());
+        boolean decorator = "DECORATOR".equals(row.ownerKind());
+        return owner(row)
+                + point(row, className)
+                + usedIn(row)
+                + (decorator
+                        ? " in a decorator: a delegate point resolves to the decorated bean"
+                        : "");
+    }
+
+    /**
+     * The point every listed consumer shares, stated once instead of on each line, or null. Apollo
+     * 2026-11-24: 219 of 390 lines ended in the same "#<init> (CONSTRUCTOR_PARAM) [RESOLVED] owner
+     * singleton".
+     */
+    private static String commonPoint(List<InjectingPoint> consumers, String className) {
+        List<InjectingPoint> shown = consumers.subList(0, Math.min(LIMIT, consumers.size()));
+        if (shown.size() < 2 || shown.stream().anyMatch(row -> "DECORATOR".equals(row.ownerKind())))
+            return null;
+        String first = point(shown.getFirst(), className);
+        return shown.stream().allMatch(row -> point(row, className).equals(first)) ? first : null;
+    }
+
+    private static String owner(InjectingPoint row) {
+        return row.owner() + (row.ownerMember() == null ? "" : "#" + row.ownerMember());
+    }
+
+    /** The member, its kind, a type other than the class, qualifiers, resolution, owner scope. */
+    private static String point(InjectingPoint row, String className) {
         boolean decorator = "DECORATOR".equals(row.ownerKind());
         Object scope = row.ownerScope();
-        java.util.TreeSet<String> methods = new java.util.TreeSet<>();
-        if (row.usedIn() != null) {
-            for (String method : String.valueOf(row.usedIn()).split(",")) {
-                // A lambda body belongs to the method that declares it.
-                java.util.regex.Matcher lambda = LAMBDA.matcher(method);
-                methods.add(lambda.matches() ? lambda.group(1) : method);
-            }
-        }
-        return owner
-                + "#"
+        return "#"
                 + row.fieldName()
                 + " ("
                 + row.kind()
@@ -1107,20 +1129,29 @@ final class ClassPrefetchRelations {
                 + "]"
                 + (!decorator && scope != null
                         ? " owner " + BeanTerms.scope((Object) row.ownerFramework(), scope)
-                        : "")
-                + (methods.isEmpty()
-                        ? ""
-                        : ", uses it in "
-                                + String.join(
-                                        ", ",
-                                        new ArrayList<>(methods)
-                                                .subList(0, Math.min(USED_IN, methods.size())))
-                                + (methods.size() > USED_IN
-                                        ? " (+" + (methods.size() - USED_IN) + " more)"
-                                        : ""))
-                + (decorator
-                        ? " in a decorator: a delegate point resolves to the decorated bean"
                         : "");
+    }
+
+    /** At most three using methods; the rest are counted. */
+    private static String usedIn(InjectingPoint row) {
+        java.util.TreeSet<String> methods = new java.util.TreeSet<>();
+        if (row.usedIn() != null) {
+            for (String method : String.valueOf(row.usedIn()).split(",")) {
+                // A lambda body belongs to the method that declares it.
+                java.util.regex.Matcher lambda = LAMBDA.matcher(method);
+                methods.add(lambda.matches() ? lambda.group(1) : method);
+            }
+        }
+        return methods.isEmpty()
+                ? ""
+                : ", uses it in "
+                        + String.join(
+                                ", ",
+                                new ArrayList<>(methods)
+                                        .subList(0, Math.min(USED_IN, methods.size())))
+                        + (methods.size() > USED_IN
+                                ? " (+" + (methods.size() - USED_IN) + " more)"
+                                : "");
     }
 
     private static final java.util.regex.Pattern LAMBDA =

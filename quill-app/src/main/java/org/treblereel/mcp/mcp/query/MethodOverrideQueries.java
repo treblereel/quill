@@ -222,7 +222,7 @@ public final class MethodOverrideQueries {
             }
         }
         appendPage(root, page.size(), matches.size(), limit, offset);
-        appendMeta(root, reader, naiveTokens);
+        appendMeta(root, reader, naiveTokens, base.sourceFile(), base.module());
         return root;
     }
 

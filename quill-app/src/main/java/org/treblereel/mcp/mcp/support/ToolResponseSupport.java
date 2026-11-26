@@ -23,12 +23,38 @@ public final class ToolResponseSupport {
         appendMeta(root, reader, naiveTokens, null, null);
     }
 
+    /** For an answer about several classes: confident only when no change bears on any. */
+    public static void appendMetaForTargets(
+            ObjectNode root, ReadQueryContext reader, int naiveTokens, List<String> sources) {
+        if (sources.size() == 1) {
+            appendMeta(root, reader, naiveTokens, sources.getFirst(), null);
+            return;
+        }
+        appendMeta(root, reader, naiveTokens, null, null, sources);
+    }
+
     public static void appendMeta(
             ObjectNode root,
             ReadQueryContext reader,
             int naiveTokens,
             String targetSource,
             String targetModule) {
+        appendMeta(
+                root,
+                reader,
+                naiveTokens,
+                targetSource,
+                targetModule,
+                targetSource == null ? List.of() : List.of(targetSource));
+    }
+
+    private static void appendMeta(
+            ObjectNode root,
+            ReadQueryContext reader,
+            int naiveTokens,
+            String targetSource,
+            String targetModule,
+            List<String> targetSources) {
         MetaEnvelope meta = org.treblereel.mcp.index.BuildStatusInspector.freshness(reader, 0, 0);
         ObjectNode metaNode = root.putObject("_meta");
         metaNode.put("index_id", meta.indexId());
@@ -70,8 +96,74 @@ public final class ToolResponseSupport {
         metaNode.set("stale_reasons", JSON.valueToTree(meta.staleReasons()));
         metaNode.put("stale_warning", meta.staleWarning());
         String projectRoot = reader.index.getMetadata().get("project_root");
+        if (unrelatedChanges(reader, root, metaNode, meta, projectRoot, targetSources)) {
+            appendRecovery(reader, metaNode);
+            return;
+        }
         appendStaleScope(reader, metaNode, meta, projectRoot, targetSource, targetModule);
         appendRecovery(reader, metaNode);
+    }
+
+    /**
+     * Real use (caseflows, 2026-11): an active project's index lags some commit almost always, so
+     * every answer said stale_scope "repository" and low confidence, whatever the commits changed.
+     * When no change since the index bears on the target class, the answer keeps its confidence and
+     * states only how many files changed.
+     */
+    private static boolean unrelatedChanges(
+            ReadQueryContext reader,
+            ObjectNode answer,
+            ObjectNode metaNode,
+            MetaEnvelope meta,
+            String projectRoot,
+            List<String> targetSources) {
+        if (projectRoot == null || targetSources.isEmpty()) return false;
+        try {
+            Path root = Path.of(projectRoot);
+            List<String> worktree =
+                    reader.snapshot() == null
+                            ? WorktreeSnapshotCache.shared().get(root).structuralChanges().stream()
+                                    .map(WorktreeInspector.Change::projectPath)
+                                    .map(ToolResponseSupport::normalize)
+                                    .toList()
+                            : reader.snapshot().structuralPaths();
+            java.util.Set<String> changed = new java.util.TreeSet<>();
+            if (!StaleRelevance.changedSinceIndex(
+                    root, reader.index.getMetadata(), meta, worktree, changed)) return false;
+            java.util.Set<String> names = new java.util.LinkedHashSet<>();
+            java.util.Set<String> sources = new java.util.LinkedHashSet<>();
+            for (String targetSource : targetSources) {
+                if (targetSource == null || targetSource.isBlank()) return false;
+                String source = normalize(targetSource);
+                String name = source.substring(source.lastIndexOf('/') + 1);
+                if (name.contains(".")) name = name.substring(0, name.lastIndexOf('.'));
+                sources.add(source);
+                names.add(name);
+            }
+            if (!StaleRelevance.unrelated(root, meta, changed, names, sources, answer.toString()))
+                return false;
+            for (String field :
+                    List.of(
+                            "current_commit",
+                            "commit_stale",
+                            "worktree_dirty",
+                            "worktree_changed_files",
+                            "structural_changed_files",
+                            "structure_stale",
+                            "stale_reasons",
+                            "freshness_basis",
+                            "input_observed_at")) metaNode.remove(field);
+            metaNode.put("stale_warning", false);
+            metaNode.put("stale_scope", "unrelated_changes");
+            metaNode.put("answer_confidence", "high");
+            metaNode.putObject("changes_since_index")
+                    .put("files", changed.size())
+                    .put("relation", "none is or names the target");
+            return true;
+        } catch (RuntimeException unavailable) {
+            org.treblereel.mcp.diagnostics.QuillLog.swallowed(unavailable);
+            return false;
+        }
     }
 
     private static boolean fresh(MetaEnvelope meta) {

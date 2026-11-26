@@ -329,7 +329,7 @@ public final class SymbolUsageQueries {
         javaLocations.writeDefaults(root);
         appendPage(root, page.size(), total, limit, offset);
         QueryMetrics.measure("coverage", () -> UsageCoverage.append(root, reader, cls.id()));
-        appendMeta(root, reader, naiveTokens);
+        appendMeta(root, reader, naiveTokens, cls.sourceFile(), cls.module());
         return root;
     }
 
@@ -450,7 +450,7 @@ public final class SymbolUsageQueries {
         limitations(root);
         appendPage(root, page.size(), usages.size(), limit, offset);
         QueryMetrics.measure("coverage", () -> UsageCoverage.append(root, reader, cls.id()));
-        appendMeta(root, reader, cls.sourceTokens());
+        appendMeta(root, reader, cls.sourceTokens(), cls.sourceFile(), cls.module());
         return root;
     }
 
@@ -528,7 +528,7 @@ public final class SymbolUsageQueries {
         javaLocations.writeDefaults(root);
         appendPage(root, usages.size(), total, limit, offset);
         QueryMetrics.measure("coverage", () -> UsageCoverage.append(root, reader, cls.id()));
-        appendMeta(root, reader, naiveTokens);
+        appendMeta(root, reader, naiveTokens, cls.sourceFile(), cls.module());
         return root;
     }
 

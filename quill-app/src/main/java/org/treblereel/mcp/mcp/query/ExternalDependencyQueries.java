@@ -56,7 +56,7 @@ public final class ExternalDependencyQueries {
                 }
             }
             root.put("total_external_types", deps.size());
-            appendMeta(root, reader, cls.sourceTokens());
+            appendMeta(root, reader, cls.sourceTokens(), cls.sourceFile(), cls.module());
         } else if (library != null) {
             root.put("library_filter", library);
             var classes = reader.usages.findClassesUsingType(library + ".%");

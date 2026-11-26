@@ -294,7 +294,7 @@ public final class GitToolQueries {
                 statsOpt.map(GitFileStats::commitCount).orElse(commits.size()),
                 limit,
                 offset);
-        appendMeta(root, reader, cls.sourceTokens());
+        appendMeta(root, reader, cls.sourceTokens(), cls.sourceFile(), cls.module());
         return root;
     }
 

@@ -1,6 +1,5 @@
 package org.treblereel.mcp.mcp.change;
 
-import static org.treblereel.mcp.mcp.support.ToolResponseSupport.appendMeta;
 import static org.treblereel.mcp.mcp.support.ToolResponseSupport.errorNode;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -19,6 +18,7 @@ import org.treblereel.mcp.mcp.query.StructureToolQueries;
 import org.treblereel.mcp.mcp.query.SymbolToolQueries;
 import org.treblereel.mcp.mcp.query.UsageToolQueries;
 import org.treblereel.mcp.mcp.support.ClassTargetResolver;
+import org.treblereel.mcp.mcp.support.ToolResponseSupport;
 import org.treblereel.mcp.model.ClassRecord;
 
 /** Composes the most useful evidence for understanding or changing a small set of classes. */
@@ -180,6 +180,7 @@ public final class ContextQueries {
         ArrayNode unresolved = root.putArray("unresolved_targets");
         List<String> resolvedNames = new ArrayList<>();
         int naiveTokens = 0;
+        List<String> targetSources = new ArrayList<>();
 
         for (String target : targets) {
             int separator = target == null ? -1 : target.indexOf('#');
@@ -192,6 +193,7 @@ public final class ContextQueries {
                 continue;
             }
             ClassRecord cls = lookup.cls();
+            if (cls.sourceFile() != null) targetSources.add(cls.sourceFile());
             if (separator >= 0) {
                 if (view.equals("impact")) {
                     try {
@@ -372,7 +374,7 @@ public final class ContextQueries {
         if (root.has("impacted_tests")
                 && !root.path("impacted_tests").path("answer_complete").asBoolean())
             root.put("answer_complete", false);
-        appendMeta(root, reader, naiveTokens);
+        ToolResponseSupport.appendMetaForTargets(root, reader, naiveTokens, targetSources);
         return root;
     }
 

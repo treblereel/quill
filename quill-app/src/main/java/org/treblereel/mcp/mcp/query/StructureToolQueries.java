@@ -612,7 +612,7 @@ public final class StructureToolQueries {
         }
         if (!includeNodes) {
             root.put("nodes_included", false);
-            appendMeta(root, reader, cls.sourceTokens());
+            appendMeta(root, reader, cls.sourceTokens(), cls.sourceFile(), cls.module());
             return root;
         }
         if (depth == 1) {
@@ -1270,7 +1270,7 @@ public final class StructureToolQueries {
         }
         shareResolutionContext(root, result);
         InterceptionEvidence.append(root, reader, cls, bean.get());
-        appendMeta(root, reader, cls.sourceTokens());
+        appendMeta(root, reader, cls.sourceTokens(), cls.sourceFile(), cls.module());
         return root;
     }
 

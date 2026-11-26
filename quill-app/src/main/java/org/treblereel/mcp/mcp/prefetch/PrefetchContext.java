@@ -69,7 +69,9 @@ public final class PrefetchContext {
             // caseflows 2026-11: an active project's index always lags some commit, so half its
             // packets were stale and, by the instructions, to be re-read. Changes that cannot
             // bear on these facts leave them as indexed.
-            if (known && StaleRelevance.unrelated(root, freshness, changed, result.path("facts")))
+            if (known
+                    && org.treblereel.mcp.mcp.support.StaleRelevance.unrelated(
+                            root, freshness, changed, result.path("facts")))
                 result.putObject("changes_since_index")
                         .put("files", changed.size())
                         .put("relation", "none names a target or is named in these facts");
@@ -80,26 +82,19 @@ public final class PrefetchContext {
         return result;
     }
 
-    /**
-     * The structural files changed after the index was taken, in the worktree and in the commits
-     * since; false when the commits cannot be compared.
-     */
     private static boolean changedSinceIndex(
             Path root,
             Map<String, String> metadata,
             org.treblereel.mcp.model.MetaEnvelope freshness,
             java.util.Set<String> changed) {
-        var worktree = WorktreeSnapshotCache.shared().get(root);
-        worktree.structuralChanges().forEach(change -> changed.add(change.projectPath()));
-        if (!freshness.commitStale()) return true;
-        var committed =
-                org.treblereel.mcp.core.GitAnalyzer.changedPaths(
-                        root, metadata.get("last_commit"), freshness.currentCommit(), 500);
-        if (committed == null) return false;
-        committed.stream()
-                .filter(org.treblereel.mcp.core.WorktreeInspector::isStructuralPath)
-                .forEach(changed::add);
-        return committed.size() < 500;
+        return org.treblereel.mcp.mcp.support.StaleRelevance.changedSinceIndex(
+                root,
+                metadata,
+                freshness,
+                WorktreeSnapshotCache.shared().get(root).structuralChanges().stream()
+                        .map(org.treblereel.mcp.core.WorktreeInspector.Change::projectPath)
+                        .toList(),
+                changed);
     }
 
     /**

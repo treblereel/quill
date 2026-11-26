@@ -136,7 +136,7 @@ public final class SymbolToolQueries {
 
         if (!includeMembers) {
             root.put("members_included", false);
-            appendMeta(root, reader, cls.sourceTokens());
+            appendMeta(root, reader, cls.sourceTokens(), cls.sourceFile(), cls.module());
             return root;
         }
         List<ClassMemberRecord> members =
@@ -185,7 +185,7 @@ public final class SymbolToolQueries {
             if (!details.isEmpty()) node.set("parameter_annotations", details);
         }
         appendPage(root, page.size(), members.size(), memberLimit, memberOffset);
-        appendMeta(root, reader, cls.sourceTokens());
+        appendMeta(root, reader, cls.sourceTokens(), cls.sourceFile(), cls.module());
         return root;
     }
 

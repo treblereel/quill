@@ -40,6 +40,8 @@ public final class WorkspacePrefetch {
         ArrayNode facts = result.putArray("facts");
         ArrayNode ambiguities = result.putArray("ambiguities");
         ArrayNode unavailable = result.putArray("unavailable");
+        // casehub 2026-11: a failed Maven log named in the prompt says what failed.
+        BuildLogFact.facts(root, prompt).forEach(facts::add);
         Set<String> names = classNames(prompt);
         result.put("status", "ready").put("index_id", "");
         if (names.isEmpty()) return result;

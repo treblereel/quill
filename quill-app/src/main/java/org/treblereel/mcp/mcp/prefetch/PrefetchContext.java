@@ -60,6 +60,12 @@ public final class PrefetchContext {
         WorktreeSnapshotCache.shared().invalidate(root);
         var freshness = org.treblereel.mcp.index.BuildStatusInspector.freshness(db, 0, 0);
         ObjectNode result = facts(db, root, prompt, previousEndpoint, deliveredCurrentIndex);
+        // casehub 2026-11: a failed Maven log named in the prompt says what failed.
+        List<ObjectNode> logs = BuildLogFact.facts(root, prompt);
+        for (int i = logs.size() - 1; i >= 0; i--) result.withArray("facts").insert(0, logs.get(i));
+        if (!logs.isEmpty() && !result.has("index_id"))
+            result.put("index_id", db.index.getMetadata().getOrDefault("index_id", "unknown"));
+        if (!logs.isEmpty() && !result.has("status")) result.put("status", "ready");
         // Real use (2026-11-21): a stale index sent only {"status":"index_stale"}, and an active
         // project's index lags its commits most of the time. Each target's own source is still
         // checked by hash; its relations may miss what the changed files did.

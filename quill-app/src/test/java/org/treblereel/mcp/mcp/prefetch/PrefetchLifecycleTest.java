@@ -467,4 +467,22 @@ class PrefetchLifecycleTest {
                 hook("UserPromptSubmit", "dotted", "where is orders.timeout set?")
                         .contains("find_configuration_references"));
     }
+
+    /** casehub (2026-11): a prompt that is a failed Maven log gets what failed, through the hook. */
+    @Test
+    void aPromptNamingAFailedMavenLogGetsItsFailure() throws Exception {
+        JavaEvidenceFixture.index(root, "package p; class Fixture {int value;}");
+        Files.createDirectories(root.resolve(".quill"));
+        Files.copy(root.resolve("index.db"), root.resolve(".quill/fixture.db"));
+        Files.writeString(root.resolve(".quill/refs.json"), "{\"@worktree\":\"fixture\"}");
+        Path log = Files.createDirectories(root.resolve("build-reports")).resolve("21-maven-core.log");
+        Files.writeString(
+                log,
+                "[INFO] Scanning for projects...\n[INFO] BUILD FAILURE\n"
+                        + "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.2:test (default-test) on project core: There are test failures.\n");
+
+        String output = hook("UserPromptSubmit", "log", "[21/46] maven-core   FAILED: " + log);
+
+        assertTrue(output.contains("build_log") && output.contains("test_failure"), output);
+    }
 }

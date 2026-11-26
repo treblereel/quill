@@ -222,6 +222,7 @@ public final class ChangeSessionQueries {
                 dropRestatedRecommendation(receipt, primary);
         }
         AffectedTestRows.compactIn(result);
+        ChangeSessionCompaction.apply(result);
         if (verify.has("_meta"))
             result.set("_meta", compactMeta(verify.get("_meta"), includeVerification));
         var omitted = result.putArray("omitted_sections");

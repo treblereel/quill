@@ -523,9 +523,11 @@ class McpToolCatalogTest {
         var claude = McpToolCatalog.create(quill, workers, responses,
                 Duration.ofSeconds(1), McpToolProfile.parse("claude"));
         var names = claude.stream().map(spec -> spec.tool().name()).sorted().toList();
-        assertEquals(List.of("execute_tool", "find_configuration_references", "get_call_hierarchy",
-                "get_context", "get_symbol_details", "list_injection_points", "search_classes",
-                "search_tools"), names);
+        // caseflows and casehub (2026-11): the instructions ask for change_session before an edit,
+        // and nearly every Claude session first searched the catalog for it.
+        assertEquals(List.of("change_session", "execute_tool", "find_configuration_references",
+                "get_call_hierarchy", "get_context", "get_symbol_details", "list_injection_points",
+                "search_classes", "search_tools"), names);
         var execute = claude.stream().filter(spec -> spec.tool().name().equals("execute_tool"))
                 .findFirst().orElseThrow();
         var routed = execute.callHandler().apply(null, new McpSchema.CallToolRequest(

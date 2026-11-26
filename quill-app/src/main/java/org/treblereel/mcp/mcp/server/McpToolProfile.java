@@ -52,9 +52,11 @@ public final class McpToolProfile {
             "get_type_hierarchy", "find_cycles", "search_external_symbols"));
     // Claude loads every listed schema into each request. In 186 cryostat sessions it called
     // get_overview in 2, get_dependencies in 6 and list_beans in 10; execute_tool still reaches them.
+    // change_session: the instructions ask for it before an edit, and in caseflows and casehub
+    // (2026-11) nearly every Claude session first searched the catalog for it.
     private static final Set<String> CLAUDE = Set.of(
             "get_symbol_details", "search_classes", "list_injection_points", "get_context",
-            "get_call_hierarchy", "find_configuration_references");
+            "get_call_hierarchy", "find_configuration_references", "change_session");
     private static final Set<String> NAMES = Set.of("full", "router", "compact", "codex", "claude", "core", "code", "di", "git");
 
     private final boolean full;

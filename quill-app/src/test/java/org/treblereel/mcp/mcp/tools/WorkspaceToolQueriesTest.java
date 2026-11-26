@@ -76,11 +76,16 @@ class WorkspaceToolQueriesTest {
         assertTrue(project.path("indexed").asBoolean());
         assertEquals(1, project.path("indexed_classes").asInt());
         assertEquals("unknown", project.path("framework").asText());
-        assertTrue(project.has("index_freshness"));
-        assertEquals(
-                "engine",
-                project.path("details_request").path("arguments").path("project").asText());
+        assertTrue(project.path("freshness").isTextual(), project.toString());
         assertFalse(project.has("architecture_hubs"));
+        // casehub (Codex, 2026-11): the compact overview was asked ten times in one session, 9-40K
+        // each, to find a project again. A row says what the project is; the request for its
+        // details and the way to find which project holds a class are stated once.
+        assertFalse(project.has("details_request"), project.toString());
+        assertFalse(project.has("relative_path"), "Same as the name");
+        assertTrue(project.toString().length() < 200, project.toString());
+        assertEquals("<name>", first.at("/details_request/arguments/project").asText());
+        assertEquals("resolve_workspace_entity", first.at("/find_project_of/tool").asText());
         JsonNode last = compact(1, 1);
         assertEquals("platform", last.path("projects").get(0).path("name").asText());
         assertFalse(last.path("has_more").asBoolean());
@@ -101,14 +106,16 @@ class WorkspaceToolQueriesTest {
         JsonNode unbuilt = result.path("projects").get(2);
         assertEquals("unbuilt", unbuilt.path("name").asText());
         assertEquals("build_required", unbuilt.path("status").asText());
-        assertFalse(unbuilt.path("indexed").asBoolean());
         assertFalse(unbuilt.has("indexed_classes"));
         assertFalse(unbuilt.has("framework"));
         assertFalse(unbuilt.has("verification_plan"));
         assertFalse(unbuilt.has("diagnostics"));
-        assertEquals("get_overview", unbuilt.path("details_request").path("tool").asText());
-        assertEquals("full", unbuilt.at("/details_request/arguments/view").asText());
+        assertEquals("get_overview", result.path("details_request").path("tool").asText());
+        assertEquals("full", result.at("/details_request/arguments/view").asText());
         assertEquals("classes_missing", unbuilt.path("reason").asText());
+        // What a status asks of the user is said once for all projects with it.
+        assertFalse(unbuilt.has("recommended_action"), unbuilt.toString());
+        assertTrue(result.at("/status_actions/build_required").isTextual(), result.toString());
         assertFalse(Files.exists(root.resolve("target")));
     }
 

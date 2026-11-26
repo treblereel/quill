@@ -63,13 +63,23 @@ final class WorkspaceCatalogQueries {
         root.put(
                 "scope",
                 "Workspace inventory; counts and freshness are from indexes on this page, not a complete architecture or endpoint analysis.");
+        // casehub (Codex, 2026-11): this view was asked ten times in one session, 9-40K each, to
+        // find a project again. A row says what the project is; the request for its details, what
+        // each status asks and how to find which project holds a class are stated once.
+        ObjectNode details = root.putObject("details_request");
+        details.put("tool", "get_overview");
+        details.putObject("arguments").put("project", "<name>").put("view", "full");
+        ObjectNode lookup = root.putObject("find_project_of");
+        lookup.put("tool", "resolve_workspace_entity");
+        lookup.putObject("arguments").put("target", "<class, path, GA or project name>");
+        ObjectNode statusActions = JSON.createObjectNode();
         ArrayNode projects = root.putArray("projects");
         // Resolve only this page; do not construct full overview/hub/DI responses.
         for (ProjectScope.Project project : snapshot.projects().subList(from, to)) {
             ObjectNode node = projects.addObject();
             node.put("name", project.name());
-            node.put(
-                    "relative_path", normalize(scope.root().relativize(project.root()).toString()));
+            String relative = normalize(scope.root().relativize(project.root()).toString());
+            if (!relative.equals(project.name())) node.put("relative_path", relative);
             ProjectRegistry.Resolution resolution = registry.resolve(project.name());
             ProjectRegistry.ProjectIssue issue =
                     resolution.issues().stream()
@@ -77,16 +87,23 @@ final class WorkspaceCatalogQueries {
                             .findFirst()
                             .orElse(null);
             node.put("indexed", !resolution.projects().isEmpty());
-            node.put(
-                    "status",
+            String status =
                     issue != null
                             ? issue.code()
-                            : resolution.projects().isEmpty() ? "unavailable" : "ready");
+                            : resolution.projects().isEmpty() ? "unavailable" : "ready";
+            node.put("status", status);
             if (issue != null) {
-                node.setAll(ProjectAvailabilityResponses.summary(issue));
+                ObjectNode summary = ProjectAvailabilityResponses.summary(issue);
+                if (summary.hasNonNull("reason")) node.set("reason", summary.get("reason"));
+                String action =
+                        summary.path("recommended_action").asText(summary.path("action").asText(""));
+                if (!action.isEmpty() && !statusActions.has(status)) statusActions.put(status, action);
             }
             try {
-                appendFreshness(node, resolution);
+                ObjectNode freshness = JSON.createObjectNode();
+                appendFreshness(freshness, resolution);
+                String state = freshness.path("index_freshness").path("status").asText();
+                if (!state.isEmpty() && !state.equals("unavailable")) node.put("freshness", state);
                 if (!resolution.projects().isEmpty()) {
                     try (ReadQueryContext db =
                             ReadQueryContext.open(resolution.projects().getFirst().jdbi())) {
@@ -100,10 +117,8 @@ final class WorkspaceCatalogQueries {
                 node.put("status", "query_failed");
                 node.put("message", ProjectRegistry.safeMessage(failure));
             }
-            ObjectNode next = node.putObject("details_request");
-            next.put("tool", "get_overview");
-            next.putObject("arguments").put("project", project.name()).put("view", "full");
         }
+        if (!statusActions.isEmpty()) root.set("status_actions", statusActions);
         ToolResponseSupport.appendPage(root, to - from, total, limit, offset);
         if (to < total) {
             ObjectNode next = root.putObject("next_page_request");

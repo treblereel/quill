@@ -63,35 +63,56 @@ public final class PrefetchContext {
         // Real use (2026-11-21): a stale index sent only {"status":"index_stale"}, and an active
         // project's index lags its commits most of the time. Each target's own source is still
         // checked by hash; its relations may miss what the changed files did.
-        if (freshness.structureStale() && "ready".equals(result.path("status").asText()))
-            result.put("status", "stale")
-                    .set("stale_scope", staleScope(root, db.index.getMetadata(), freshness));
+        if (freshness.structureStale() && "ready".equals(result.path("status").asText())) {
+            java.util.TreeSet<String> changed = new java.util.TreeSet<>();
+            boolean known = changedSinceIndex(root, db.index.getMetadata(), freshness, changed);
+            // caseflows 2026-11: an active project's index always lags some commit, so half its
+            // packets were stale and, by the instructions, to be re-read. Changes that cannot
+            // bear on these facts leave them as indexed.
+            if (known && StaleRelevance.unrelated(root, freshness, changed, result.path("facts")))
+                result.putObject("changes_since_index")
+                        .put("files", changed.size())
+                        .put("relation", "none names a target or is named in these facts");
+            else
+                result.put("status", "stale")
+                        .set("stale_scope", staleScope(freshness, changed, known));
+        }
         return result;
+    }
+
+    /**
+     * The structural files changed after the index was taken, in the worktree and in the commits
+     * since; false when the commits cannot be compared.
+     */
+    private static boolean changedSinceIndex(
+            Path root,
+            Map<String, String> metadata,
+            org.treblereel.mcp.model.MetaEnvelope freshness,
+            java.util.Set<String> changed) {
+        var worktree = WorktreeSnapshotCache.shared().get(root);
+        worktree.structuralChanges().forEach(change -> changed.add(change.projectPath()));
+        if (!freshness.commitStale()) return true;
+        var committed =
+                org.treblereel.mcp.core.GitAnalyzer.changedPaths(
+                        root, metadata.get("last_commit"), freshness.currentCommit(), 500);
+        if (committed == null) return false;
+        committed.stream()
+                .filter(org.treblereel.mcp.core.WorktreeInspector::isStructuralPath)
+                .forEach(changed::add);
+        return committed.size() < 500;
     }
 
     /**
      * The changes a stale index does not reflect: its reasons and the structural files involved.
      */
     static ObjectNode staleScope(
-            Path root,
-            Map<String, String> metadata,
-            org.treblereel.mcp.model.MetaEnvelope freshness) {
+            org.treblereel.mcp.model.MetaEnvelope freshness,
+            java.util.SortedSet<String> changed,
+            boolean known) {
         ObjectNode scope = JSON.createObjectNode();
         var reasons = scope.putArray("reasons");
         freshness.staleReasons().forEach(reasons::add);
-        java.util.TreeSet<String> changed = new java.util.TreeSet<>();
-        var worktree = WorktreeSnapshotCache.shared().get(root);
-        worktree.structuralChanges().forEach(change -> changed.add(change.projectPath()));
-        if (freshness.commitStale()) {
-            var committed =
-                    org.treblereel.mcp.core.GitAnalyzer.changedPaths(
-                            root, metadata.get("last_commit"), freshness.currentCommit(), 500);
-            if (committed == null) scope.put("committed_changes", "unknown");
-            else
-                committed.stream()
-                        .filter(org.treblereel.mcp.core.WorktreeInspector::isStructuralPath)
-                        .forEach(changed::add);
-        }
+        if (!known) scope.put("committed_changes", "unknown");
         var files = scope.putArray("changed_files");
         changed.stream().limit(10).forEach(files::add);
         if (changed.size() > 10) scope.put("changed_files_total", changed.size());

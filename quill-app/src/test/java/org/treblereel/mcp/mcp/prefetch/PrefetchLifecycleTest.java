@@ -380,4 +380,61 @@ class PrefetchLifecycleTest {
         assertTrue(restarted.contains("\\\"kind\\\":\\\"project\\\""), restarted);
         assertEquals("", hook("UserPromptSubmit", "route", "Continue"));
     }
+
+    /**
+     * Real use (caseflows, 2026-11-22..26): 26 of 53 packets were "stale", since an active
+     * project's index always lags some commit, and the instructions tell the agent to re-read what
+     * a stale packet says. A change that neither names a packet's target nor is named in its facts
+     * leaves them as indexed: the packet stays ready and says what it compared. A build file can
+     * change any of them.
+     */
+    @Test
+    void changesThatDoNotTouchThePacketsFactsLeaveItReady() throws Exception {
+        var db = JavaEvidenceFixture.index(root, "package p; class Fixture {int value;}");
+        var mapper = new ObjectMapper();
+        try (var git = org.eclipse.jgit.api.Git.init().setDirectory(root.toFile()).call()) {
+            git.add().addFilepattern("src").call();
+            var indexed = git.commit().setMessage("indexed").setSign(false).call();
+            db.useHandle(
+                    handle -> {
+                        handle.execute(
+                                "DELETE FROM metadata WHERE key IN ('last_commit', 'project_root')");
+                        handle.execute(
+                                "INSERT INTO metadata(key, value) VALUES ('last_commit', ?), ('project_root', ?)",
+                                indexed.getName(),
+                                root.toString());
+                    });
+            Files.writeString(
+                    root.resolve("src/main/java/p/Unrelated.java"),
+                    "package p; class Unrelated {}");
+            git.add().addFilepattern("src").call();
+            git.commit().setMessage("after indexing").setSign(false).call();
+            Files.createDirectories(root.resolve(".quill"));
+            Files.copy(root.resolve("index.db"), root.resolve(".quill/fixture.db"));
+            Files.writeString(root.resolve(".quill/refs.json"), "{\"@worktree\":\"fixture\"}");
+
+            var data =
+                    mapper.readTree(
+                            mapper.readTree(hook("UserPromptSubmit", "ready", "Explain Fixture"))
+                                    .path("hookSpecificOutput")
+                                    .path("additionalContext")
+                                    .asText());
+            assertEquals("ready", data.path("status").asText(), data.toString());
+            assertFalse(data.has("stale_scope"), data.toString());
+            assertEquals(
+                    1, data.path("changes_since_index").path("files").asInt(), data.toString());
+            assertFalse(data.path("instructions").asText().contains("changed"), data.toString());
+
+            Files.writeString(root.resolve("pom.xml"), "<project/>");
+            git.add().addFilepattern("pom.xml").call();
+            git.commit().setMessage("build file").setSign(false).call();
+            var rebuilt =
+                    mapper.readTree(
+                            mapper.readTree(hook("UserPromptSubmit", "build", "Explain Fixture"))
+                                    .path("hookSpecificOutput")
+                                    .path("additionalContext")
+                                    .asText());
+            assertEquals("stale", rebuilt.path("status").asText(), rebuilt.toString());
+        }
+    }
 }

@@ -1958,6 +1958,7 @@ public final class QuillTools {
                             .toList();
             ProjectAvailabilityResponses.append(root, "project_warnings", warnings);
             ProjectAvailabilityResponses.append(root, unavailable);
+            ProjectAvailabilityResponses.compactUnrelatedWarnings(root);
         }
         return root;
     }

@@ -85,6 +85,44 @@ public final class ProjectAvailabilityResponses {
         }
     }
 
+    /**
+     * A workspace answer about some projects: the warnings of the projects it has results for stay
+     * whole; of the others only "name: reason" stays, which says the answer may have missed
+     * something there. casehub workspace (2026-11-26): search_classes answered 44.6K characters,
+     * 13.8K of them 26 full warnings about projects where nothing matched. With no results at all
+     * the warnings may explain that and stay whole.
+     */
+    public static void compactUnrelatedWarnings(ObjectNode root) {
+        if (!(root.path("projects") instanceof ArrayNode results) || results.isEmpty()) return;
+        Set<String> answered = new java.util.HashSet<>();
+        results.forEach(result -> answered.add(result.path("project").asText()));
+        if (root.path("project_warnings") instanceof ArrayNode warnings) {
+            ArrayNode others = JSON.createArrayNode();
+            for (int i = warnings.size() - 1; i >= 0; i--) {
+                JsonNode warning = warnings.get(i);
+                if (answered.contains(warning.path("project").asText())) continue;
+                others.insert(0, line(warning));
+                warnings.remove(i);
+            }
+            if (warnings.isEmpty()) root.remove("project_warnings");
+            if (!others.isEmpty()) root.set("projects_with_warnings_and_no_results", others);
+            root.remove("project_warnings_common");
+        }
+        if (root.path("unavailable_projects") instanceof ArrayNode unavailable) {
+            ArrayNode lines = JSON.createArrayNode();
+            unavailable.forEach(issue -> lines.add(line(issue)));
+            root.set("unavailable_projects", lines);
+            root.remove("unavailable_projects_common");
+        }
+    }
+
+    private static String line(JsonNode issue) {
+        if (issue.isTextual()) return issue.asText();
+        String reason =
+                issue.path("reason").asText(issue.path("status").asText(issue.path("error").asText("")));
+        return issue.path("project").asText() + (reason.isEmpty() ? "" : ": " + reason);
+    }
+
     public static void annotateScopedBuildWarnings(ObjectNode root) {
         JsonNode build =
                 root.has("build") ? root.path("build") : root.path("verification").path("build");

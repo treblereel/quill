@@ -688,6 +688,52 @@ class ProjectPreparationTest {
     }
 
     /**
+     * caseflows (2026-11-27): while a build result refreshed the index, the leader prepared again
+     * every 100 ms (265 preparations in a minute, 450 in the worst one of the day), although
+     * nothing could change until the refresh ended. It prepares again when the refresh ends.
+     */
+    @Test
+    void aLeaderDoesNotPrepareAgainWhileItsRefreshRuns() throws Exception {
+        fixture();
+        var scope = new SingleProjectScope();
+        scope.register(root);
+        var jobs = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        try (var leader = new ProjectRegistry(scope, new BuildEventConsumer(jobs::add))) {
+            leader.prewarm();
+            available(leader);
+            var events = Files.createDirectories(root.resolve(".quill/build-events"));
+            Files.writeString(
+                    events.resolve("event.json"),
+                    "{\"version\":3,\"buildTool\":\"maven\",\"successful\":true,\"finishedAt\":"
+                            + System.currentTimeMillis()
+                            + ",\"captureScope\":\"exception_chain\",\"failureMessagesBase64\":[],\"diagnosticsBase64\":[]}");
+            Runnable refresh = jobs.poll(60, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull(refresh, "the leader took the build result");
+            await(
+                    () ->
+                            leader.resolve().issues().stream()
+                                            .anyMatch(i -> i.code().equals("refresh_pending"))
+                                    ? Boolean.TRUE
+                                    : null);
+
+            long before = leader.preparations(root);
+            Thread.sleep(2_000);
+            long during = leader.preparations(root) - before;
+            // Ticks every 100 ms and retries every second prepared 10-20 times in these 2 s; what
+            // remains follows real input changes.
+            assertTrue(during <= 3, during + " preparations while the refresh ran");
+
+            refresh.run();
+            await(
+                    () ->
+                            leader.resolve().issues().stream()
+                                            .noneMatch(i -> i.code().equals("refresh_pending"))
+                                    ? Boolean.TRUE
+                                    : null);
+        }
+    }
+
+    /**
      * caseflows and casehub (2026-11-21..26): of nine tool calls in a week three waited 25-29 s for
      * a refresh, one ended in INDEX_REFRESH_TIMEOUT, and the agents stopped calling Quill. A leader
      * that has a generation waits briefly for its refresh, then answers from that generation,

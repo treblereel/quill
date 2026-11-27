@@ -749,13 +749,27 @@ final class ProjectPreparation implements AutoCloseable {
             synchronized (this) {
                 // A follower does not poll a refresh it does not run; the leader's announcement
                 // wakes it.
+                // A refresh runs elsewhere: prepare when it ends, neither on every tick nor on
+                // every retry (caseflows, 2026-11-27: 265 preparations in a minute of one refresh,
+                // then one a second).
+                boolean refreshing =
+                        ready != null
+                                && ready.issues().stream()
+                                        .anyMatch(i -> i.code().equals("refresh_pending"))
+                                && registry.refreshRunning(project.root());
                 if (preparing == null
                         && (ready == null
                                 || preparedRevision != revision.get()
-                                || leading
-                                        && ready.issues().stream()
-                                                .anyMatch(i -> i.code().equals("refresh_pending"))
-                                || ready.projects().isEmpty() && System.nanoTime() >= retryAt)) {
+                                || !refreshing
+                                        && (leading
+                                                        && ready.issues().stream()
+                                                                .anyMatch(
+                                                                        i ->
+                                                                                i.code()
+                                                                                        .equals(
+                                                                                                "refresh_pending"))
+                                                || ready.projects().isEmpty()
+                                                        && System.nanoTime() >= retryAt))) {
                     // With a generation to serve, outputs a running build is still writing are
                     // checked once it ends.
                     buildRunning = lastPrepared != null && RunningBuilds.running(project.root());

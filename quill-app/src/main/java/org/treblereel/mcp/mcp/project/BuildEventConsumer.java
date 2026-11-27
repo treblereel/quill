@@ -54,6 +54,12 @@ public final class BuildEventConsumer {
     }
 
     String stage(Path root) { return stages.getOrDefault(root.toAbsolutePath().normalize(), "queued"); }
+
+    /** A build result of {@code root} is being processed: preparing again cannot change it. */
+    boolean refreshing(Path root) {
+        CompletableFuture<String> current = refreshes.get(root.toAbsolutePath().normalize());
+        return current != null && !current.isDone();
+    }
     Long elapsedMs(Path root) {
         Long time = started.get(root.toAbsolutePath().normalize());
         return time == null ? null : java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - time);

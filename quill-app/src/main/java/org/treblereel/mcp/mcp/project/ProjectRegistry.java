@@ -343,6 +343,17 @@ public class ProjectRegistry implements AutoCloseable {
         this(scope, new BuildEventConsumer());
     }
 
+    /**
+     * The index of {@code root} is being refreshed in the background, from a build result or by an
+     * outdated-schema rebuild; until that ends a preparation would report the same pending refresh.
+     */
+    boolean refreshRunning(Path root) {
+        Path normalized = root.toAbsolutePath().normalize();
+        if (buildEvents.refreshing(normalized)) return true;
+        SchemaRepair repair = schemaRepairs.get(normalized);
+        return repair != null && !repair.result().isDone();
+    }
+
     public ProjectRegistry(ProjectScope scope, BuildEventConsumer buildEvents) {
         this(scope, buildEvents, KotlinDirectoryWatcher.DEFAULT);
     }

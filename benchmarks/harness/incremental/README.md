@@ -300,3 +300,19 @@ exit under 0.2 s together. The quick_check and the three input reads (worktree, 
 JVM sources) now run side by side (4968fde0): publication_validation 3.0-3.4 s -> **1.4 s**;
 `--timings` total 9.3-9.8 s over three runs (wall 10.5-15 s under a load average of about 6).
 What remains after the stages is about 2 s of metadata and 1.5 s of database write.
+
+## Metadata and database write (2026-11-26)
+
+Same clone, native, `--timings` total of an unchanged update (second run of each binary, load
+average 4-19, so read the trend rather than single numbers):
+
+| change | what moved | total |
+|---|---|---|
+| 4968fde0 publication checks side by side | publication_validation 3.0-3.4 -> 1.4 s | 9.3-9.8 s |
+| ba6c9c1c foreign keys checked only where a delta can break them | transaction overhead 0.93 -> 0.22 s | 7.7-8.4 s |
+| stale test outputs read beside the run | index_metadata 1.55-1.7 -> 0.8-0.9 s | 7.3-7.8 s |
+
+Every index equal to the previous binary's; the scenario set with ba6c9c1c (no change 13.1 s,
+commit only 12.6 s, one class 23.5-24.8 s wall) all equal to a fresh index. Wrapping the CLI
+update in one ContentHashes preparation, as the server does, measured no difference and was not
+kept.

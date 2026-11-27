@@ -265,3 +265,26 @@ index_metadata about 1.4 s and the publication checks about 2.5 s (worktree 0.5 
 state 0.7 s, JVM source hashes 0.9 s, quick_check 0.4 s), which repeat the run's input reads to
 catch a build that ran during the preparation. On a class change file_inventory (8.6-8.9 s),
 application_scan (4.2-6.3 s) and the dependency cache read (3.5-5.7 s) lead.
+
+## FileInventory lookups (2026-11-26)
+
+FileInventory matched each class without a recorded source against all 12.6k project paths and
+found a path's module by testing all 637 module directories, even when the bytecode had already
+given it; natively that was 3.7 of the 4.0 s of file_inventory on an unchanged update (the JVM
+spent 1.3 s). Now sources are looked up by file name and modules by walking up the path. Same
+clone, native e0a5d7a3, load average about 6, every scenario equal to a fresh index (and the
+first index of the new binary equal to the old binary's):
+
+| scenario | wall before / after | file_inventory before / after |
+|---|---|---|
+| no_change | 15.8-17.2 / 16.1 s | 3.9 / **0.6** s |
+| commit_only | 15.8 / **14.3** s | 3.9 / **0.6** s |
+| class_added | 29.6 / **26.0** s | 8.6 / **4.5** s |
+| class_body | 29.5 / **27.8** s | 8.7 / **5.4** s |
+| class_removed | 28.3 / **24.9** s | 8.9 / **3.4** s |
+
+On no_change the recorded stages now sum to 8.1 s of a 16 s wall: the rest is index_metadata,
+the database write, the publication checks and the end of the process, which stage_timings_ms
+(taken when the metadata is written) does not show. On a class change application_scan
+(4.1-5.1 s), the dependency cache read (3.5-4.0 s) and the rest of file_inventory
+(ConfigurationScanner and context refinement) lead.

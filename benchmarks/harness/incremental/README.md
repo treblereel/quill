@@ -288,3 +288,15 @@ the database write, the publication checks and the end of the process, which sta
 (taken when the metadata is written) does not show. On a class change application_scan
 (4.1-5.1 s), the dependency cache read (3.5-4.0 s) and the rest of file_inventory
 (ConfigurationScanner and context refinement) lead.
+
+## After the recorded stages (2026-11-26)
+
+stage_timings_ms is written with the metadata, so it misses what follows. Timestamps through a
+native no_change run on the caseflows clone (13.3 s wall, before this change):
+command start to the index lock 0.6 s, stages 4.7 s, Generation (state fingerprint) 0.6 s, run
+metadata 0.6 s, stale test outputs and the rest of the metadata 0.8 s, database write 1.5 s,
+quick_check 0.5 s, the repeated input reads before publication 2.9 s, refs, content-hash save and
+exit under 0.2 s together. The quick_check and the three input reads (worktree, compiled state,
+JVM sources) now run side by side (4968fde0): publication_validation 3.0-3.4 s -> **1.4 s**;
+`--timings` total 9.3-9.8 s over three runs (wall 10.5-15 s under a load average of about 6).
+What remains after the stages is about 2 s of metadata and 1.5 s of database write.

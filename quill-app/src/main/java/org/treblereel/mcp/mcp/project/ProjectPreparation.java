@@ -801,6 +801,8 @@ final class ProjectPreparation implements AutoCloseable {
                                     // Each tree is walked once per preparation.
                                     org.treblereel.mcp.core.ContentHashes.withinPreparation(
                                             () -> prepare(version, worktreeVersion, inputsChanged));
+                                    if (trace.enabled())
+                                        trace.event("preparation_outcome", outcome(version));
                                     completion.complete(null);
                                 } catch (Throwable failure) {
                                     trace.event(
@@ -869,6 +871,30 @@ final class ProjectPreparation implements AutoCloseable {
                                     signalWaiters();
                                 }
                             });
+        }
+
+        /**
+         * What a preparation ended with: whether it serves a generation, which one, and the
+         * readiness issues it reports, so a stale index can be told from a missing build.
+         */
+        private synchronized Map<String, Object> outcome(long version) {
+            var fields = new LinkedHashMap<String, Object>();
+            boolean superseded = revision.get() != version;
+            boolean published = !superseded && ready != null && !ready.projects().isEmpty();
+            fields.put("published", published);
+            fields.put("superseded", superseded);
+            if (lastPrepared != null)
+                fields.put("generation", lastPrepared.observations().freshness().indexId());
+            fields.put(
+                    "issues",
+                    ready == null
+                            ? List.of()
+                            : ready.issues().stream()
+                                    .map(ProjectRegistry.ProjectIssue::code)
+                                    .distinct()
+                                    .sorted()
+                                    .toList());
+            return fields;
         }
 
         void prepare(long version, long worktreeVersion, boolean inputsChanged) {

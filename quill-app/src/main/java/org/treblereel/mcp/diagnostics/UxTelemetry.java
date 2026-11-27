@@ -59,6 +59,12 @@ public final class UxTelemetry {
      */
     public static void record(String tool, String routedTool, long durationMillis,
             McpSchema.CallToolResult result, String client, String model) {
+        record(tool, routedTool, durationMillis, result, client, model, 0);
+    }
+
+    /** @param waitMillis how long the call waited for project readiness before it ran */
+    public static void record(String tool, String routedTool, long durationMillis,
+            McpSchema.CallToolResult result, String client, String model, long waitMillis) {
         Path destination = logFile;
         if (destination == null) return;
 
@@ -73,6 +79,10 @@ public final class UxTelemetry {
         if (client != null) event.put("client", client);
         if (model != null) event.put("model", model);
         event.put("duration_ms", Math.max(0, durationMillis));
+        // Readiness: how long the call waited before it ran, and what it reported.
+        long waited = Math.max(0, Math.min(waitMillis, durationMillis));
+        event.put("wait_ms", waited);
+        event.put("run_ms", Math.max(0, durationMillis - waited));
         event.put("response_bytes", responseBytes(result));
         event.put("status", Boolean.TRUE.equals(result.isError()) ? "error" : "ok");
         copyText(payload, event, "error_code");
@@ -80,6 +90,25 @@ public final class UxTelemetry {
         copyTrue(payload, event, "truncated");
         copyTrue(payload, event, "has_more");
         copyTrue(payload.path("_meta"), event, "stale_warning");
+        var readiness = new java.util.TreeSet<String>();
+        readiness(payload, readiness);
+        if (!readiness.isEmpty()) event.set("readiness", JSON.valueToTree(readiness));
+        JsonNode meta = firstMeta(payload);
+        if (meta != null) {
+            copyText(meta, event, "freshness_basis");
+            copyTrue(meta, event, "commit_stale");
+            copyTrue(meta, event, "structure_stale");
+            if (meta.path("stale_reasons").isArray() && !meta.path("stale_reasons").isEmpty())
+                event.set("stale_reasons", meta.path("stale_reasons").deepCopy());
+            try {
+                if (meta.path("indexed_at").isTextual())
+                    event.put("index_age_s", java.time.Duration.between(
+                            Instant.parse(meta.path("indexed_at").asText()), Instant.now())
+                            .toSeconds());
+            } catch (RuntimeException unparsable) {
+                QuillLog.swallowed(unparsable);
+            }
+        }
 
         synchronized (WRITE_LOCK) {
             try {
@@ -92,6 +121,35 @@ public final class UxTelemetry {
                 // UX telemetry is best effort and must never disturb the MCP client.
             }
         }
+    }
+
+    /** Readiness states an answer reports, at any depth: for one project or for several. */
+    private static final java.util.Set<String> READINESS = java.util.Set.of(
+            "build_required", "refresh_pending", "index_unavailable", "index_refresh_failed",
+            "unsupported_project", "action_required");
+
+    private static void readiness(JsonNode node, java.util.Set<String> found) {
+        if (node == null || !node.isContainerNode()) return;
+        for (String field : List.of("status", "code")) {
+            String value = node.path(field).asText("");
+            if (READINESS.contains(value)) found.add(value);
+        }
+        String error = node.path("error_code").asText("");
+        if (error.equals("INDEX_REFRESH_TIMEOUT") || error.equals("REFRESH_PENDING"))
+            found.add(error.toLowerCase(java.util.Locale.ROOT));
+        for (JsonNode child : node) readiness(child, found);
+    }
+
+    /** The answer's freshness envelope: its own, or the first project's in a workspace answer. */
+    private static JsonNode firstMeta(JsonNode node) {
+        if (node == null || !node.isContainerNode()) return null;
+        if (node.path("_meta").isObject() && node.path("_meta").has("indexed_at"))
+            return node.path("_meta");
+        for (JsonNode child : node) {
+            JsonNode found = firstMeta(child);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     private static JsonNode payload(McpSchema.CallToolResult result) {

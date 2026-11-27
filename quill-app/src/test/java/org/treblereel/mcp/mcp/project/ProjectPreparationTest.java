@@ -751,12 +751,22 @@ class ProjectPreparationTest {
                                                 .equals("index_preparation")) lines.add(event);
                                     }
                                     return lines.stream()
-                                                    .anyMatch(
-                                                            e ->
-                                                                    e.path("event")
-                                                                            .asText()
-                                                                            .equals(
-                                                                                    "query_completed"))
+                                                            .anyMatch(
+                                                                    e ->
+                                                                            e.path("event")
+                                                                                    .asText()
+                                                                                    .equals(
+                                                                                            "query_completed"))
+                                                    && lines.stream()
+                                                            .anyMatch(
+                                                                    e ->
+                                                                            e.path("event")
+                                                                                            .asText()
+                                                                                            .equals(
+                                                                                                    "preparation_outcome")
+                                                                                    && !e.path(
+                                                                                                    "superseded")
+                                                                                            .asBoolean())
                                             ? lines
                                             : null;
                                 } catch (Exception notYet) {
@@ -776,6 +786,18 @@ class ProjectPreparationTest {
                             .findFirst()
                             .orElseThrow();
             assertTrue(completed.path("elapsed_ms").isNumber(), completed.toString());
+            // What the preparation ended with, so a stale index can be told from a missing build.
+            var outcome =
+                    events.stream()
+                            .filter(e -> e.path("event").asText().equals("preparation_outcome"))
+                            .filter(e -> !e.path("superseded").asBoolean())
+                            .findFirst()
+                            .orElseThrow();
+            assertFalse(outcome.path("published").asBoolean(), outcome.toString());
+            assertEquals(
+                    "[\"unsupported_project\"]",
+                    outcome.path("issues").toString(),
+                    outcome.toString());
         } finally {
             org.treblereel.mcp.diagnostics.DebugTrace.configure(false, root);
         }

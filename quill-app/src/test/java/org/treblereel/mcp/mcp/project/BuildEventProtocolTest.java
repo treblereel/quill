@@ -148,4 +148,36 @@ class BuildEventProtocolTest {
         assertTrue(state.path("failureMessages").get(0).asText().contains("Broken.java"));
         assertTrue(state.path("diagnostics").get(0).asText().contains("Broken.java"));
     }
+
+    /**
+     * caseflows (2026-11-27): the index stayed behind for 90 minutes and only file times showed
+     * that no build result had arrived. With the debug capture on, each consumed build result
+     * records what became of it.
+     */
+    @Test
+    void aConsumedBuildResultIsRecordedInTheDebugLog() throws Exception {
+        Path events = Files.createDirectories(tempDir.resolve(".quill/build-events"));
+        Files.writeString(events.resolve("event.json"),
+                "{\"version\":3,\"buildTool\":\"maven\",\"successful\":false,"
+                        + "\"finishedAt\":" + System.currentTimeMillis()
+                        + ",\"captureScope\":\"exception_chain\","
+                        + "\"failureMessagesBase64\":[],\"diagnosticsBase64\":[]}");
+        org.treblereel.mcp.diagnostics.DebugTrace.configure(true, tempDir);
+        try {
+            assertNull(new BuildEventConsumer().consume(tempDir));
+            var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            JsonNode outcome = null;
+            for (String line : Files.readAllLines(
+                    org.treblereel.mcp.diagnostics.DebugTrace.logFile())) {
+                JsonNode event = mapper.readTree(line);
+                if (event.path("operation").asText().equals("index_refresh")
+                        && event.path("event").asText().equals("refresh_outcome")) outcome = event;
+            }
+            assertNotNull(outcome);
+            assertEquals("build_failed", outcome.path("outcome").asText(), outcome.toString());
+            assertEquals(1, outcome.path("build_events").asInt());
+        } finally {
+            org.treblereel.mcp.diagnostics.DebugTrace.configure(false, tempDir);
+        }
+    }
 }

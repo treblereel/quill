@@ -203,6 +203,7 @@ public final class McpToolCatalog {
                         (exchange, request) -> {
                             long started = System.nanoTime();
                             var waiting = new java.util.concurrent.atomic.AtomicBoolean();
+                            var waited = new java.util.concurrent.atomic.AtomicLong();
                             return Mono.deferContextual(
                                             context ->
                                                     invokePrepared(
@@ -214,7 +215,8 @@ public final class McpToolCatalog {
                                                             waiting,
                                                             context.getOrDefault(
                                                                     SessionCapture.RPC_ID, null),
-                                                            started))
+                                                            started,
+                                                            waited))
                                     .timeout(
                                             requestTimeout.minus(
                                                     requestTimeout
@@ -280,7 +282,8 @@ public final class McpToolCatalog {
                                                                                                         ModernMcpServer
                                                                                                                 .CLIENT,
                                                                                                         null),
-                                                                        modelOf(request.meta()));
+                                                                        modelOf(request.meta()),
+                                                                        waited.get() / 1_000_000L);
                                                                 return result;
                                                             }))
                                     .publishOn(responseScheduler);
@@ -340,7 +343,8 @@ public final class McpToolCatalog {
             Scheduler scheduler,
             java.util.concurrent.atomic.AtomicBoolean waiting,
             Object rpcId,
-            long since) {
+            long since,
+            java.util.concurrent.atomic.AtomicLong waited) {
         return Mono.defer(
                 () -> {
                     Map<?, ?> query = arguments == null ? Map.of() : arguments;
@@ -356,11 +360,13 @@ public final class McpToolCatalog {
                     Mono<Void> ready =
                             !waiting.get()
                                     ? Mono.empty()
-                                    : Mono.fromFuture(
-                                            tools instanceof QuillTools quill
-                                                    ? quill.awaitPrepared(selector)
-                                                    : ((RouterTools) tools)
-                                                            .awaitPrepared(selector));
+                                    : timed(
+                                            Mono.fromFuture(
+                                                    tools instanceof QuillTools quill
+                                                            ? quill.awaitPrepared(selector)
+                                                            : ((RouterTools) tools)
+                                                                    .awaitPrepared(selector)),
+                                            waited);
                     return ready.then(
                                     Mono.fromCallable(
                                                     () -> {
@@ -394,17 +400,28 @@ public final class McpToolCatalog {
                                                                             rpcId))
                                                     .subscribeOn(scheduler);
                                         waiting.set(true);
-                                        return Mono.fromFuture(next)
+                                        return timed(Mono.fromFuture(next), waited)
                                                 .then(
                                                         invokePrepared(
                                                                 tools, method, arguments, profile,
-                                                                scheduler, waiting, rpcId, since));
+                                                                scheduler, waiting, rpcId, since,
+                                                                waited));
                                     });
                 });
     }
 
     private static boolean waitingSupported(Object tools) {
         return tools instanceof QuillTools || tools instanceof RouterTools;
+    }
+
+    /** Adds the time {@code wait} takes, from subscription to its end, to {@code waited}. */
+    private static Mono<Void> timed(
+            Mono<Void> wait, java.util.concurrent.atomic.AtomicLong waited) {
+        return Mono.defer(
+                () -> {
+                    long started = System.nanoTime();
+                    return wait.doFinally(ignored -> waited.addAndGet(System.nanoTime() - started));
+                });
     }
 
     /**

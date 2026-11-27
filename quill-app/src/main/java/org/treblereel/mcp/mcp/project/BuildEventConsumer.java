@@ -97,6 +97,18 @@ public final class BuildEventConsumer {
     }
 
     public String consume(Path root) {
+        // With the debug capture on: what became of each build result (caseflows, 2026-11-27: a
+        // 90-minute stale index could only be explained from file times).
+        try (var trace = org.treblereel.mcp.diagnostics.DebugTrace.start("index_refresh")) {
+            var outcome = new java.util.LinkedHashMap<String, Object>();
+            String error = consume(root, outcome);
+            if (error != null) outcome.put("outcome", "error");
+            if (outcome.containsKey("outcome")) trace.event("refresh_outcome", outcome);
+            return error;
+        }
+    }
+
+    private String consume(Path root, java.util.Map<String, Object> outcome) {
         Path normalized = root.toAbsolutePath().normalize();
         Object lock = projectLocks.computeIfAbsent(normalized, ignored -> new Object());
         synchronized (lock) {
@@ -121,11 +133,14 @@ public final class BuildEventConsumer {
                     else rejected.add(file);
                 }
                 delete(rejected);
+                outcome.put("build_events", events.size());
+                if (!rejected.isEmpty()) outcome.put("rejected_events", rejected.size());
                 if (!rejected.isEmpty()) {
                     QuillLog.info("Ignored " + rejected.size()
                             + " invalid build event(s).");
                 }
                 if (events.isEmpty()) {
+                    outcome.put("outcome", "invalid");
                     removeIfEmpty(directory);
                     return null;
                 }
@@ -134,13 +149,17 @@ public final class BuildEventConsumer {
                         .max(Comparator.comparingLong(BuildEvent::finishedAt))
                         .orElseThrow();
                 persistBuildState(normalized, latest);
+                outcome.put("build_age_ms",
+                        Math.max(0, System.currentTimeMillis() - latest.finishedAt()));
                 if (!latest.successful()) {
+                    outcome.put("outcome", "build_failed");
                     delete(events.stream().map(BuildEvent::file).toList());
                     removeIfEmpty(directory);
                     return null;
                 }
                 Optional<String> newerInput = newerIndexInput(normalized, latest.finishedAt());
                 if (newerInput.isPresent()) {
+                    outcome.put("outcome", "ignored_newer_input");
                     persistBuildState(normalized, latest, newerInput.get());
                     delete(events.stream().map(BuildEvent::file).toList());
                     removeIfEmpty(directory);
@@ -151,7 +170,16 @@ public final class BuildEventConsumer {
                 }
 
                 stages.computeIfPresent(normalized, (path, previous) -> "refreshing_index");
+                long refreshStarted = System.nanoTime();
                 ProjectUpdater.updateAfterSuccessfulBuild(normalized);
+                outcome.put("outcome", "refreshed");
+                outcome.put("refresh_ms", java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                        System.nanoTime() - refreshStarted));
+                Path published =
+                        org.treblereel.mcp.index.ProjectIndexStore.findBestAvailableDb(normalized);
+                if (published != null)
+                    outcome.put("generation",
+                            published.getFileName().toString().replaceFirst("\\.db$", ""));
                 delete(events.stream().map(BuildEvent::file).toList());
                 removeIfEmpty(directory);
                 return null;

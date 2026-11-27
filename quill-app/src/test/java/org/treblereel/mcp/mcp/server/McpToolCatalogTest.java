@@ -394,6 +394,43 @@ class McpToolCatalogTest {
         assertFalse(log.contains("target not found"));
     }
 
+    /**
+     * Agents on caseflows stopped calling Quill after answers that asked for a build or a refresh
+     * (2026-11-17..27), and the telemetry recorded only ok/error. Each call now records, without
+     * content, how long it waited for readiness, which readiness it reported, whether the answer
+     * came from the previous generation and how old the index was.
+     */
+    @Test
+    void uxTelemetryRecordsReadinessWaitAndIndexAgeWithoutContent() throws Exception {
+        UxTelemetry.configure(true, tempDir, "claude");
+        var meta = new java.util.LinkedHashMap<String, Object>();
+        meta.put("freshness_basis", "previous_prepared_generation");
+        meta.put("commit_stale", true);
+        meta.put("indexed_at", java.time.Instant.now().minusSeconds(120).toString());
+        meta.put("stale_reasons", List.of("previous_generation", "refresh_pending"));
+        var content = new java.util.LinkedHashMap<String, Object>();
+        content.put("classes", List.of(Map.of("class", "acme.SecretName")));
+        content.put("build", Map.of("status", "refresh_pending"));
+        content.put("projects", List.of(Map.of("status", "build_required")));
+        content.put("_meta", meta);
+        var result = McpSchema.CallToolResult.builder().structuredContent(content).build();
+
+        UxTelemetry.record("search_classes", null, 4200, result, "claude-code/2", null, 3100);
+
+        String log = Files.readString(UxTelemetry.logFile());
+        JsonNode event = new com.fasterxml.jackson.databind.ObjectMapper().readTree(log.strip());
+        assertEquals(3100, event.path("wait_ms").asLong(), event.toString());
+        assertEquals(1100, event.path("run_ms").asLong());
+        assertEquals("[\"build_required\",\"refresh_pending\"]", event.path("readiness").toString());
+        assertEquals("previous_prepared_generation", event.path("freshness_basis").asText());
+        assertTrue(event.path("commit_stale").asBoolean());
+        assertTrue(event.path("index_age_s").asLong() >= 119, event.toString());
+        assertEquals(
+                "[\"previous_generation\",\"refresh_pending\"]",
+                event.path("stale_reasons").toString());
+        assertFalse(log.contains("SecretName"));
+    }
+
     @Test
     void specializedOutputSchemasAdvertiseTheirCompleteTopLevelContracts() {
         Set<String> errorEnvelope = Set.of(

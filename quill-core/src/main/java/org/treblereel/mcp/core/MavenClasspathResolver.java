@@ -47,7 +47,8 @@ final class MavenClasspathResolver {
                 return failure("Maven effective POM generation", effective);
             }
 
-            List<EffectiveProject> projects = readEffectiveProjects(effectivePom, projectRoot);
+            EffectivePom pom = readEffectiveProjects(effectivePom, projectRoot);
+            List<EffectiveProject> projects = pom.projects();
             if (projects.isEmpty()) {
                 return DependencyIndexer.ClasspathGenerationResult.failure(
                         "Maven effective POM did not contain reactor projects");
@@ -62,7 +63,10 @@ final class MavenClasspathResolver {
                                     + ":"
                                     + project.version(),
                             project.moduleDirectory());
-            MavenKotlinSettings.capture(effectivePom, projectRoot, kotlinModules);
+            // Reading Kotlin settings builds the whole effective POM in memory: 374 MB of XML and
+            // about 1.5 GB of heap for caseflows, which has no Kotlin module.
+            if (pom.kotlinPlugin())
+                MavenKotlinSettings.capture(effectivePom, projectRoot, kotlinModules);
             Set<ArtifactCoordinate> reactor = new LinkedHashSet<>();
             for (EffectiveProject project : projects) {
                 reactor.add(
@@ -70,6 +74,9 @@ final class MavenClasspathResolver {
                                 project.groupId(), project.artifactId(), project.version()));
             }
 
+            Set<Coordinate> reactorArtifacts = new LinkedHashSet<>();
+            for (ArtifactCoordinate artifact : reactor)
+                reactorArtifacts.add(new Coordinate(artifact.groupId(), artifact.artifactId()));
             List<SyntheticModule> modules = new ArrayList<>();
             for (EffectiveProject project : projects) {
                 if (project.moduleDirectory() == null) continue;
@@ -80,17 +87,44 @@ final class MavenClasspathResolver {
                                         dependency ->
                                                 !reactor.contains(dependency.artifactCoordinate()))
                                 .toList();
-                modules.add(
-                        new SyntheticModule(
-                                project.moduleDirectory(), external, project.managed()));
+                // Versions a BOM manages for the reactor's own artifacts do not reach an external
+                // classpath, which leaves reactor artifacts out; listing a new module in the BOM
+                // then leaves every other module's classpath as it was.
+                List<Dependency> managed =
+                        project.managed().stream()
+                                .filter(
+                                        dependency ->
+                                                dependency.version() != null
+                                                        && !dependency.version().isBlank()
+                                                        && !reactorArtifacts.contains(
+                                                                new Coordinate(
+                                                                        dependency.groupId(),
+                                                                        dependency.artifactId())))
+                                .toList();
+                modules.add(new SyntheticModule(project.moduleDirectory(), external, managed));
             }
             if (modules.isEmpty()) {
                 return DependencyIndexer.ClasspathGenerationResult.failure(
                         "Maven effective POM did not identify reactor module directories");
             }
 
+            // A module's classpath follows from its synthetic POM and the repositories alone: one
+            // whose key is unchanged keeps the classpath it has.
+            Collection<Repository> repositories = mergeRepositories(projects);
+            StringBuilder repositoryXml = new StringBuilder();
+            appendRepositories(repositoryXml, repositories, "  ");
+            List<SyntheticModule> pending = new ArrayList<>();
+            Map<Path, String> keys = new LinkedHashMap<>();
+            for (SyntheticModule module : modules) {
+                String key = moduleKey(module, repositoryXml);
+                keys.put(module.moduleDirectory(), key);
+                if (!resolvedFor(module.moduleDirectory(), key)) pending.add(module);
+            }
+            if (pending.isEmpty()) return DependencyIndexer.ClasspathGenerationResult.success();
+            modules = pending;
+
             Path syntheticRoot = Files.createDirectories(temporary.resolve("reactor"));
-            writeSyntheticReactor(syntheticRoot, modules, projects);
+            writeSyntheticReactor(syntheticRoot, modules, repositories);
             ProcessResult resolved =
                     run(
                             projectRoot,
@@ -106,7 +140,7 @@ final class MavenClasspathResolver {
                                     "-q"),
                             temporary);
 
-            ClasspathPublication publication = publishClasspaths(syntheticRoot, modules);
+            ClasspathPublication publication = publishClasspaths(syntheticRoot, modules, keys);
             if (resolved.exitCode() != 0) {
                 return failure(
                         "Maven external dependency classpath generation ("
@@ -178,7 +212,8 @@ final class MavenClasspathResolver {
     }
 
     private static ClasspathPublication publishClasspaths(
-            Path syntheticRoot, List<SyntheticModule> modules) throws IOException {
+            Path syntheticRoot, List<SyntheticModule> modules, Map<Path, String> keys)
+            throws IOException {
         int copied = 0;
         List<Path> unresolved = new ArrayList<>();
         for (int i = 0; i < modules.size(); i++) {
@@ -191,6 +226,10 @@ final class MavenClasspathResolver {
             Path destination = BuildSystem.MAVEN.classpathFile(modules.get(i).moduleDirectory());
             Files.createDirectories(destination.getParent());
             Files.copy(generated, destination, StandardCopyOption.REPLACE_EXISTING);
+            Files.writeString(
+                    keyFile(modules.get(i).moduleDirectory()),
+                    keys.get(modules.get(i).moduleDirectory()),
+                    StandardCharsets.UTF_8);
             copied++;
         }
         return new ClasspathPublication(copied, List.copyOf(unresolved));
@@ -216,10 +255,8 @@ final class MavenClasspathResolver {
     }
 
     private static void writeSyntheticReactor(
-            Path root, List<SyntheticModule> modules, List<EffectiveProject> projects)
+            Path root, List<SyntheticModule> modules, Collection<Repository> repositories)
             throws IOException {
-        Collection<Repository> repositories = mergeRepositories(projects);
-
         StringBuilder parent =
                 new StringBuilder(pomHeader())
                         .append("  <groupId>org.treblereel.quill.internal</groupId>\n")
@@ -246,29 +283,56 @@ final class MavenClasspathResolver {
                             .append("  <artifactId>module-")
                             .append(i)
                             .append("</artifactId>\n")
-                            .append("  <dependencies>\n");
-            for (Dependency dependency : modules.get(i).dependencies()) {
-                appendDependency(pom, dependency);
-            }
-            pom.append("  </dependencies>\n");
-            // The module's own managed versions, BOM imports already flattened by the effective
-            // POM.
-            // Without them Maven mediates transitive versions by nearness and resolves a classpath
-            // the build never uses, such as an older Jackson than the project's BOM pins.
-            List<Dependency> managed =
-                    modules.get(i).managed().stream()
-                            .filter(
-                                    dependency ->
-                                            dependency.version() != null
-                                                    && !dependency.version().isBlank())
-                            .toList();
-            if (!managed.isEmpty()) {
-                pom.append("  <dependencyManagement>\n  <dependencies>\n");
-                for (Dependency dependency : managed) appendDependency(pom, dependency);
-                pom.append("  </dependencies>\n  </dependencyManagement>\n");
-            }
-            pom.append("</project>\n");
+                            .append(moduleBody(modules.get(i)))
+                            .append("</project>\n");
             Files.writeString(directory.resolve("pom.xml"), pom, StandardCharsets.UTF_8);
+        }
+    }
+
+    /** The dependencies and managed versions of a module's synthetic POM. */
+    private static String moduleBody(SyntheticModule module) {
+        StringBuilder pom = new StringBuilder("  <dependencies>\n");
+        for (Dependency dependency : module.dependencies()) appendDependency(pom, dependency);
+        pom.append("  </dependencies>\n");
+        // The module's own managed versions, BOM imports already flattened by the effective POM.
+        // Without them Maven mediates transitive versions by nearness and resolves a classpath
+        // the build never uses, such as an older Jackson than the project's BOM pins.
+        if (!module.managed().isEmpty()) {
+            pom.append("  <dependencyManagement>\n  <dependencies>\n");
+            for (Dependency dependency : module.managed()) appendDependency(pom, dependency);
+            pom.append("  </dependencies>\n  </dependencyManagement>\n");
+        }
+        return pom.toString();
+    }
+
+    private static String moduleKey(SyntheticModule module, CharSequence repositories) {
+        try {
+            var digest = java.security.MessageDigest.getInstance("SHA-256");
+            digest.update(moduleBody(module).getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(repositories.toString().getBytes(StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest.digest());
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    private static Path keyFile(Path moduleDirectory) {
+        return BuildSystem.MAVEN
+                .classpathFile(moduleDirectory)
+                .resolveSibling("quill-classpath.key");
+    }
+
+    /** The module has a classpath resolved from a synthetic POM with this key. */
+    private static boolean resolvedFor(Path moduleDirectory, String key) {
+        try {
+            return Files.isRegularFile(BuildSystem.MAVEN.classpathFile(moduleDirectory))
+                    && Files.isRegularFile(keyFile(moduleDirectory))
+                    && Files.readString(keyFile(moduleDirectory), StandardCharsets.UTF_8)
+                            .trim()
+                            .equals(key);
+        } catch (IOException unreadable) {
+            return false;
         }
     }
 
@@ -400,9 +464,10 @@ final class MavenClasspathResolver {
                 .replace("'", "&apos;");
     }
 
-    private static List<EffectiveProject> readEffectiveProjects(Path effectivePom, Path root)
+    private static EffectivePom readEffectiveProjects(Path effectivePom, Path root)
             throws IOException, XmlPullParserException {
         List<EffectiveProject> result = new ArrayList<>();
+        boolean kotlinPlugin = false;
         try (Reader input = Files.newBufferedReader(effectivePom, StandardCharsets.UTF_8)) {
             XmlPullParser reader = new MXParser();
             reader.setInput(input);
@@ -450,6 +515,10 @@ final class MavenClasspathResolver {
                         exclusion = new CoordinateBuilder();
                     } else if (matches(relative, "project", "repositories", "repository")) {
                         repository = new RepositoryBuilder();
+                    } else if (matches(
+                            relative, "project", "build", "plugins", "plugin", "artifactId")) {
+                        kotlinPlugin |= reader.nextText().trim().equals("kotlin-maven-plugin");
+                        path.remove(path.size() - 1);
                     } else if (isValuePath(relative)) {
                         String value = reader.nextText().trim();
                         assign(relative, value, project, dependency, exclusion, repository);
@@ -506,7 +575,7 @@ final class MavenClasspathResolver {
                 }
             }
         }
-        return List.copyOf(result);
+        return new EffectivePom(List.copyOf(result), kotlinPlugin);
     }
 
     private static boolean isValuePath(List<String> path) {
@@ -664,6 +733,9 @@ final class MavenClasspathResolver {
             List<Dependency> dependencies,
             List<Repository> repositories,
             List<Dependency> managed) {}
+
+    /** The reactor projects of an effective POM, and whether any builds with the Kotlin plugin. */
+    private record EffectivePom(List<EffectiveProject> projects, boolean kotlinPlugin) {}
 
     private record SyntheticModule(
             Path moduleDirectory, List<Dependency> dependencies, List<Dependency> managed) {}

@@ -192,6 +192,100 @@ class DependencyIndexerTest {
                 "", Files.readString(application.resolve("target/quill-classpath.txt")).trim());
     }
 
+    /**
+     * caseflows (2026-11-27): a commit adding a module also listed it in the project's BOM, and
+     * Quill resolved all 637 module classpaths again (69 s of a 120 s update). A module whose
+     * external dependencies, managed versions and repositories are unchanged keeps its classpath;
+     * versions the BOM manages for the reactor's own artifacts do not reach an external classpath.
+     */
+    @Test
+    void mavenReactorResolvesOnlyModulesWhoseExternalDependenciesChanged() throws Exception {
+        Path project = Files.createDirectories(tempDir.resolve("reactor"));
+        Path library = Files.createDirectories(project.resolve("library"));
+        Path application = Files.createDirectories(project.resolve("application"));
+        String modules =
+                """
+                <modules>
+                  <module>library</module>
+                  <module>application</module>
+                </modules>
+                """;
+        Files.writeString(project.resolve("pom.xml"), pom("reactor", "pom", modules));
+        String jandex =
+                """
+                <dependency>
+                  <groupId>io.smallrye</groupId>
+                  <artifactId>jandex</artifactId>
+                  <version>3.6.0</version>
+                </dependency>
+                """;
+        Files.writeString(
+                library.resolve("pom.xml"),
+                childPom("library", "<dependencies>" + jandex + "</dependencies>"));
+        Files.writeString(
+                application.resolve("pom.xml"),
+                childPom("application", "<dependencies>" + jandex + "</dependencies>"));
+        DependencyIndexer.ClasspathGenerationResult generated =
+                MavenClasspathResolver.generate(project);
+        assertTrue(generated.successful(), generated.detail());
+        Path libraryClasspath = library.resolve("target/quill-classpath.txt");
+        Path applicationClasspath = application.resolve("target/quill-classpath.txt");
+        assertTrue(Files.readString(libraryClasspath).contains("jandex"));
+        Files.writeString(libraryClasspath, "kept-library");
+        Files.writeString(applicationClasspath, "kept-application");
+
+        // The BOM now manages a reactor artifact: no external classpath changes.
+        Files.writeString(
+                project.resolve("pom.xml"),
+                pom(
+                        "reactor",
+                        "pom",
+                        modules
+                                + """
+                <dependencyManagement>
+                  <dependencies>
+                    <dependency>
+                      <groupId>org.treblereel.quill.fixture</groupId>
+                      <artifactId>library</artifactId>
+                      <version>1</version>
+                    </dependency>
+                  </dependencies>
+                </dependencyManagement>
+                """));
+        generated = MavenClasspathResolver.generate(project);
+        assertTrue(generated.successful(), generated.detail());
+        assertEquals("kept-library", Files.readString(libraryClasspath));
+        assertEquals("kept-application", Files.readString(applicationClasspath));
+
+        // The library gains an external dependency: only its classpath is resolved again.
+        Files.writeString(
+                library.resolve("pom.xml"),
+                childPom(
+                        "library",
+                        "<dependencies>"
+                                + jandex
+                                + """
+                <dependency>
+                  <groupId>com.google.guava</groupId>
+                  <artifactId>failureaccess</artifactId>
+                  <version>1.0.2</version>
+                </dependency>
+                </dependencies>
+                """));
+        generated = MavenClasspathResolver.generate(project);
+        assertTrue(generated.successful(), generated.detail());
+        String resolved = Files.readString(libraryClasspath);
+        assertTrue(resolved.contains("jandex") && resolved.contains("failureaccess"), resolved);
+        assertEquals("kept-application", Files.readString(applicationClasspath));
+
+        // A classpath file the module lost is resolved again.
+        Files.delete(applicationClasspath);
+        generated = MavenClasspathResolver.generate(project);
+        assertTrue(generated.successful(), generated.detail());
+        assertTrue(Files.readString(applicationClasspath).contains("jandex"));
+        assertEquals(resolved, Files.readString(libraryClasspath));
+    }
+
     @Test
     void singleModuleMavenInitializationExportsEffectiveKotlinCompilerSettings() throws Exception {
         Files.writeString(

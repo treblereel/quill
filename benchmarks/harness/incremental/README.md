@@ -329,3 +329,25 @@ of 2,429 source roots for package mappings (1.0-1.2 s) and class extraction (0.6
 file_inventory (3.5-4.6 s): ProgrammaticConfigurationScanner 1.7-1.8 s (a wrapper fixed point over
 all class files; order-dependent within a pass, so not parallelised), FileInventory 0.5-1.0 s,
 the generation's state fingerprint 0.6 s, context refinement 0.5-1.2 s.
+
+## Build file changes (2026-11-27)
+
+On caseflows a commit that added a module and listed it in the BOM cost 120 s, 69 s of it the
+dependency classpath: any build file change resolved all 637 module classpaths again. That step is
+`help:effective-pom` (27 s for 823 projects, 374 MB of XML), reading it, then
+`dependency:build-classpath` over a synthetic reactor. Each module's classpath now keeps the
+SHA-256 of its synthetic POM (external dependencies, managed versions, repositories) in
+`target/quill-classpath.key`, and only modules whose key changed are resolved again; versions the
+BOM manages for the reactor's own artifacts are left out of the synthetic POMs. Kotlin settings,
+which build the whole effective POM in memory (about 1.5 GB of heap on caseflows), are read only
+when a project builds with the Kotlin plugin.
+
+Native, caseflows clone, dependency_classpath per update:
+
+| change | before | after | modules resolved |
+|---|---|---|---|
+| comment in the BOM | 51.0 s | 31.8-34.0 s | 0 |
+| BOM manages a reactor artifact | - | 32.5 s | 0 |
+| one module gains an external dependency | - | 34.0 s | 1 |
+
+What is left is the effective POM itself.

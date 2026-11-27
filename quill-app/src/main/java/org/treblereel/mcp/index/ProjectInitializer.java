@@ -1469,16 +1469,34 @@ public class ProjectInitializer {
                                 + " unchanged.");
             }
             long validationStartedAt = System.nanoTime();
-            ProjectIndexStore.validateForPublication(stagedDb);
-            boolean headChanged = !headMatches(root, initialHead);
-            boolean worktreeChanged =
-                    !indexInputsMatch(
-                            root,
-                            run.initialInputFingerprint(),
-                            generation.stateFingerprint(),
-                            run.classesDirs(),
-                            run.inputHashes(),
-                            run.inputRoots());
+            // The integrity check reads the staged file while the inputs are read again beside it
+            // (caseflows: 0.5 s and 2.9 s one after the other); its failure still wins.
+            boolean headChanged;
+            boolean worktreeChanged;
+            try (PublicationChecks checks = new PublicationChecks()) {
+                java.util.concurrent.Future<?> integrity =
+                        checks.submit(() -> ProjectIndexStore.validateForPublication(stagedDb));
+                RuntimeException inputFailure = null;
+                boolean head = false, inputs = false;
+                try {
+                    head = headMatches(root, initialHead);
+                    inputs =
+                            indexInputsMatch(
+                                    checks,
+                                    root,
+                                    run.initialInputFingerprint(),
+                                    generation.stateFingerprint(),
+                                    run.classesDirs(),
+                                    run.inputHashes(),
+                                    run.inputRoots());
+                } catch (RuntimeException failure) {
+                    inputFailure = failure;
+                }
+                PublicationChecks.join(integrity);
+                if (inputFailure != null) throw inputFailure;
+                headChanged = !head;
+                worktreeChanged = !inputs;
+            }
             timings.record("publication_validation", elapsedMillis(validationStartedAt));
             if (headChanged || worktreeChanged) {
                 ProjectIndexStore.deleteDatabaseArtifacts(stagedDb);
@@ -2329,14 +2347,43 @@ public class ProjectInitializer {
             List<Path> classesDirs,
             Map<String, String> jvmSources,
             List<Path> sourceRoots) {
-        boolean worktreeMatches =
-                expectedInputs.equals(WorktreeInspector.inspect(root).indexInputFingerprint());
-        boolean stateMatches =
-                expectedState.equals(ProjectLayout.computeStateFingerprint(root, classesDirs));
+        try (PublicationChecks checks = new PublicationChecks()) {
+            return indexInputsMatch(
+                    checks,
+                    root,
+                    expectedInputs,
+                    expectedState,
+                    classesDirs,
+                    jvmSources,
+                    sourceRoots);
+        }
+    }
+
+    /** The worktree, the compiled state and the JVM sources are read again side by side. */
+    private static boolean indexInputsMatch(
+            PublicationChecks checks,
+            Path root,
+            String expectedInputs,
+            String expectedState,
+            List<Path> classesDirs,
+            Map<String, String> jvmSources,
+            List<Path> sourceRoots) {
+        java.util.concurrent.Future<Boolean> worktree =
+                checks.submit(
+                        () ->
+                                expectedInputs.equals(
+                                        WorktreeInspector.inspect(root).indexInputFingerprint()));
+        java.util.concurrent.Future<Boolean> state =
+                checks.submit(
+                        () ->
+                                expectedState.equals(
+                                        ProjectLayout.computeStateFingerprint(root, classesDirs)));
         boolean sourcesMatch =
                 jvmSources.equals(
                         org.treblereel.mcp.core.SourceFileHashes.captureInputsCached(
                                 root, sourceRoots));
+        boolean worktreeMatches = PublicationChecks.join(worktree);
+        boolean stateMatches = PublicationChecks.join(state);
         if (!worktreeMatches || !stateMatches || !sourcesMatch)
             QuillLog.info(
                     "Publication input checks: worktree="
@@ -2346,6 +2393,45 @@ public class ProjectInitializer {
                             + ", JVM sources="
                             + sourcesMatch);
         return worktreeMatches && stateMatches && sourcesMatch;
+    }
+
+    /** Threads for the checks a staged generation passes before publication. */
+    private static final class PublicationChecks implements AutoCloseable {
+        private final java.util.concurrent.ExecutorService executor =
+                java.util.concurrent.Executors.newFixedThreadPool(
+                        3,
+                        task -> {
+                            Thread thread = new Thread(task, "quill-publication-check");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+
+        <T> java.util.concurrent.Future<T> submit(java.util.concurrent.Callable<T> check) {
+            return executor.submit(check);
+        }
+
+        java.util.concurrent.Future<?> submit(Runnable check) {
+            return executor.submit(check);
+        }
+
+        /** The check's result, or its own failure as the caller would have seen it inline. */
+        static <T> T join(java.util.concurrent.Future<T> check) {
+            try {
+                return check.get();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted publication check", interrupted);
+            } catch (java.util.concurrent.ExecutionException failed) {
+                if (failed.getCause() instanceof RuntimeException runtime) throw runtime;
+                if (failed.getCause() instanceof Error error) throw error;
+                throw new IllegalStateException(failed.getCause());
+            }
+        }
+
+        @Override
+        public void close() {
+            executor.shutdownNow();
+        }
     }
 
     private static String headChangedMessage(String phase, String expected, String actual) {

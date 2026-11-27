@@ -60,6 +60,29 @@ class BuildIntegrationInstallerTest {
                 BuildIntegrationInstaller.install(nested));
     }
 
+    /**
+     * Gradle takes the nearest settings file above a project as its build: a settings.gradle
+     * written into a subproject would split it from that build. As with Maven modules, Quill goes
+     * only into the build's root.
+     */
+    @Test
+    void aGradleSubprojectGetsNoSettingsFileOfItsOwn() throws Exception {
+        Files.writeString(tempDir.resolve("settings.gradle"), "include 'app'\n");
+        Files.writeString(tempDir.resolve("build.gradle"), "");
+        Path app = Files.createDirectories(tempDir.resolve("app"));
+        Files.writeString(app.resolve("build.gradle"), "plugins { id 'java' }\n");
+
+        assertEquals(BuildIntegrationInstaller.Result.UNCHANGED, BuildIntegrationInstaller.install(app));
+
+        assertFalse(Files.exists(app.resolve("settings.gradle")));
+        assertFalse(Files.exists(app.resolve("settings.gradle.kts")));
+        // Its builds are the root's: once the root has the integration, so has the subproject.
+        BuildIntegrationInstaller.install(tempDir);
+        var inspection = BuildIntegrationInstaller.inspect(app);
+        assertEquals(BuildIntegrationInstaller.State.INSTALLED, inspection.state(), inspection.detail());
+        assertEquals(tempDir.resolve("settings.gradle"), inspection.path());
+    }
+
     @Test
     void mavenInstallIsIdempotentAndUninstallPreservesOtherExtensions() throws Exception {
         Files.writeString(tempDir.resolve("pom.xml"), "<project/>");

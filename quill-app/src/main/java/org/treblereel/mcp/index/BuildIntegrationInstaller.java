@@ -158,6 +158,13 @@ public final class BuildIntegrationInstaller {
 
     private static Inspection inspectGradle(Path root) {
         Path file = gradleSettings(root);
+        if (file == null) {
+            // A subproject's builds are its build root's.
+            for (Path parent = root.toAbsolutePath().normalize().getParent();
+                    parent != null;
+                    parent = parent.getParent())
+                if (gradleSettings(parent) != null) return inspectGradle(parent);
+        }
         if (file == null || !Files.isRegularFile(file)) {
             Path expected =
                     root.resolve(
@@ -272,6 +279,19 @@ public final class BuildIntegrationInstaller {
 
     private static Result installGradle(Path root) throws IOException {
         Path settings = gradleSettings(root);
+        // Gradle takes the nearest settings file above a project as its build: one written into a
+        // subproject would split it from that build. Quill goes only into the build's root.
+        if (settings == null) {
+            for (Path parent = root.toAbsolutePath().normalize().getParent();
+                    parent != null;
+                    parent = parent.getParent()) {
+                if (gradleSettings(parent) == null) continue;
+                QuillLog.info(
+                        root + " belongs to the Gradle build at " + parent
+                                + "; Quill's build integration is installed only in the build's root");
+                return Result.UNCHANGED;
+            }
+        }
         if (settings == null) {
             boolean kotlin = Files.isRegularFile(root.resolve("build.gradle.kts"));
             settings = root.resolve(kotlin ? "settings.gradle.kts" : "settings.gradle");

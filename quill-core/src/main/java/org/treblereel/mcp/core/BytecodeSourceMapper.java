@@ -32,8 +32,16 @@ final class BytecodeSourceMapper {
     static Map<String, Path> map(ClassFileSnapshot snapshot, List<Path> sourceRoots) {
         Map<String, List<Path>> sources = sourcesByRelativePath(sourceRoots);
         Map<String, Path> result = new HashMap<>();
-        for (ClassFileSnapshot.Entry entry : snapshot.entries()) {
-            ClassSource classSource = classSource(entry);
+        // Each class's header is read on its own; the first mapping per name still wins in entry
+        // order (caseflows: 13.9k headers took 0.7-1.1 s one after another).
+        List<ClassFileSnapshot.Entry> entries = snapshot.entries();
+        ClassSource[] classSources = new ClassSource[entries.size()];
+        java.util.stream.IntStream.range(0, entries.size())
+                .parallel()
+                .forEach(i -> classSources[i] = classSource(entries.get(i)));
+        for (int i = 0; i < entries.size(); i++) {
+            ClassFileSnapshot.Entry entry = entries.get(i);
+            ClassSource classSource = classSources[i];
             if (classSource == null) continue;
             Path source = select(sources.get(classSource.relativeSource()), entry);
             if (source != null) result.putIfAbsent(classSource.className(), source);

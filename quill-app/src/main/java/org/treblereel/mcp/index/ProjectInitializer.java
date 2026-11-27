@@ -558,6 +558,15 @@ public class ProjectInitializer {
                                 java.util.stream.Collectors.toMap(
                                         Map.Entry::getKey, Map.Entry::getValue));
         timings.finish("index_setup");
+        // Read only by the metadata at the end; its trees are read beside the rest of the run
+        // (caseflows: 0.7 s of an 8 s unchanged update when read there).
+        java.util.concurrent.FutureTask<List<Path>> staleTestOutputs =
+                new java.util.concurrent.FutureTask<>(
+                        org.treblereel.mcp.core.ContentHashes.inThisPreparation(
+                                () -> ProjectLayout.staleTestOutputModules(compiledOutputs)));
+        Thread staleTestReader = new Thread(staleTestOutputs, "quill-stale-test-outputs");
+        staleTestReader.setDaemon(true);
+        staleTestReader.start();
         return new Run(
                 root,
                 indexOnly,
@@ -580,7 +589,8 @@ public class ProjectInitializer {
                 javaSourceHashes,
                 initialHead,
                 initialWorktree,
-                initialInputFingerprint);
+                initialInputFingerprint,
+                staleTestOutputs);
     }
 
     /** What one preparation run works from: the request and the project layout it found. */
@@ -606,7 +616,8 @@ public class ProjectInitializer {
             Map<String, String> javaSourceHashes,
             String initialHead,
             WorktreeInspector.Snapshot initialWorktree,
-            String initialInputFingerprint) {
+            String initialInputFingerprint,
+            java.util.concurrent.Future<List<Path>> staleTestOutputs) {
 
         InitializationResult failure(FailureReason reason, String message) {
             return InitializationResult.failure(reason, message, startedAtNanos);
@@ -704,7 +715,7 @@ public class ProjectInitializer {
         metadata.put(
                 "stale_test_output_modules",
                 toJson(
-                        ProjectLayout.staleTestOutputModules(run.compiledOutputs()).stream()
+                        PublicationChecks.join(run.staleTestOutputs()).stream()
                                 .map(module -> relativeModule(run.root(), module))
                                 .sorted()
                                 .toList()));

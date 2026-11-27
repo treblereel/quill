@@ -107,7 +107,7 @@ public final class ContentHashes {
      */
     public static <T> T withinPreparation(Work<T> work) throws Exception {
         if (PREPARATION.get() != null) return work.run();
-        PREPARATION.set(new java.util.HashMap<>());
+        PREPARATION.set(new ConcurrentHashMap<>());
         try {
             return work.run();
         } finally {
@@ -121,12 +121,32 @@ public final class ContentHashes {
             work.run();
             return;
         }
-        PREPARATION.set(new java.util.HashMap<>());
+        PREPARATION.set(new ConcurrentHashMap<>());
         try {
             work.run();
         } finally {
             PREPARATION.remove();
         }
+    }
+
+    /**
+     * {@code work} for another thread, joining the preparation running on this one (if any): the
+     * trees either thread walks are walked once.
+     */
+    public static <T> java.util.concurrent.Callable<T> inThisPreparation(
+            java.util.concurrent.Callable<T> work) {
+        Map<Path, String> memo = PREPARATION.get();
+        if (memo == null) return work;
+        return () -> {
+            Map<Path, String> previous = PREPARATION.get();
+            PREPARATION.set(memo);
+            try {
+                return work.call();
+            } finally {
+                if (previous == null) PREPARATION.remove();
+                else PREPARATION.set(previous);
+            }
+        };
     }
 
     static String treeHashUncached(Path root) throws IOException {

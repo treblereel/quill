@@ -161,6 +161,34 @@ class SourceContentCacheTest {
                 ContentHashes.treeHashUncached(out), next[0], "A new preparation starts empty");
     }
 
+    /** Work handed to another thread inside a preparation sees the trees it already walked. */
+    @Test
+    void anotherThreadJoinsThePreparationThatHandedItWork() throws Exception {
+        Path tree = Files.createDirectories(root.resolve("shared/classes"));
+        Files.writeString(tree.resolve("A.class"), "one");
+        Path out = root.resolve("shared");
+        String[] seen = new String[2];
+        ContentHashes.withinPreparation(
+                () -> {
+                    seen[0] = ContentHashes.treeHash(out);
+                    Files.writeString(tree.resolve("B.class"), "two");
+                    FutureTask<String> task =
+                            new FutureTask<>(
+                                    ContentHashes.inThisPreparation(
+                                            () -> ContentHashes.treeHash(out)));
+                    Thread worker = new Thread(task);
+                    worker.start();
+                    seen[1] = task.get();
+                    return null;
+                });
+        assertEquals(seen[0], seen[1]);
+        FutureTask<String> outside =
+                new FutureTask<>(
+                        ContentHashes.inThisPreparation(() -> ContentHashes.treeHash(out)));
+        new Thread(outside).start();
+        assertEquals(ContentHashes.treeHashUncached(out), outside.get(), "Outside one it walks");
+    }
+
     @Test
     void missingChangeTimeSupportAlwaysUsesActualContentReads() throws Exception {
         Path file = root.resolve("fallback.java");

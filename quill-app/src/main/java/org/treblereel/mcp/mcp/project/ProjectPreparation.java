@@ -66,13 +66,17 @@ final class ProjectPreparation implements AutoCloseable {
         return initial;
     }
 
-    private record Waiter(String selector, CompletableFuture<Void> completion) {}
+    /** See {@link ProjectRegistry#PREVIOUS_GENERATION_GRACE_NANOS}. */
+    static final long PREVIOUS_GENERATION_GRACE_NANOS =
+            ProjectRegistry.PREVIOUS_GENERATION_GRACE_NANOS;
+
+    private record Waiter(String selector, CompletableFuture<Void> completion, long since) {}
 
     private final Set<Waiter> waiters = ConcurrentHashMap.newKeySet();
 
     CompletableFuture<Void> awaitReady(String selector) {
         var completion = new CompletableFuture<Void>();
-        var waiter = new Waiter(selector, completion);
+        var waiter = new Waiter(selector, completion, System.nanoTime());
         waiters.add(waiter);
         completion.whenComplete((ignored, failure) -> waiters.remove(waiter));
         signalWaiters();
@@ -112,12 +116,14 @@ final class ProjectPreparation implements AutoCloseable {
 
     private void signalWaiters() {
         for (var waiter : waiters) {
-            if (!pending(waiter.selector()) && waiters.remove(waiter))
+            boolean graceOver =
+                    System.nanoTime() - waiter.since() >= PREVIOUS_GENERATION_GRACE_NANOS;
+            if (!pending(waiter.selector(), graceOver) && waiters.remove(waiter))
                 waiter.completion().complete(null);
         }
     }
 
-    private boolean pending(String selector) {
+    private boolean pending(String selector, boolean graceOver) {
         if (closed || startupFailure != null) return false;
         var snapshot = projects;
         if (snapshot == null) return true;
@@ -131,6 +137,8 @@ final class ProjectPreparation implements AutoCloseable {
                 // revisions: answer from the generation in hand, marked stale, rather than time
                 // out.
                 if (!state.leading && state.lastPrepared != null) continue;
+                // A leader with a generation gives its refresh a moment, then answers from it.
+                if (graceOver && state.lastPrepared != null) continue;
                 if (state.ready == null
                         || state.preparedRevision != state.revision.get()
                         || state.ready.issues().stream()
@@ -238,6 +246,7 @@ final class ProjectPreparation implements AutoCloseable {
                 reconcile();
             }
             states.values().forEach(State::tick);
+            if (!waiters.isEmpty()) signalWaiters();
         } catch (Throwable failure) {
             // An escaping throwable would cancel the fixed-delay task for good and leave every
             // project pending.
@@ -378,6 +387,17 @@ final class ProjectPreparation implements AutoCloseable {
          */
         private final Set<Path> buildOutputs = new HashSet<>(), modules = new HashSet<>();
 
+        /**
+         * The same, for lookups by a path's ancestors: the watcher asks about every directory and
+         * file it walks, and comparing each with every module and output cost caseflows (637
+         * modules, 1,228 outputs) over 90 s before the server could answer (2026-11-27).
+         */
+        private final Set<Path> outputRoots = new HashSet<>(),
+                outputAncestors = new HashSet<>(),
+                moduleAncestors = new HashSet<>();
+
+        private final List<Path> gitRootsDeepestFirst;
+
         private final org.treblereel.mcp.core.IgnoredTrees ignoredTrees;
         final Set<Path> gitRoots;
         final KotlinDirectoryWatcher events;
@@ -486,6 +506,20 @@ final class ProjectPreparation implements AutoCloseable {
                 }
             }
             gitRoots = Set.copyOf(repositories);
+            gitRootsDeepestFirst =
+                    gitRoots.stream()
+                            .sorted(Comparator.comparingInt(Path::getNameCount).reversed())
+                            .toList();
+            outputRoots.addAll(buildOutputs);
+            for (var bases : List.of(modules, contentRoots))
+                for (Path base : bases) {
+                    outputRoots.add(base.resolve("target"));
+                    outputRoots.add(base.resolve("build"));
+                }
+            for (Path output : buildOutputs)
+                for (Path at = output; at != null; at = at.getParent()) outputAncestors.add(at);
+            for (Path module : modules)
+                for (Path at = module; at != null; at = at.getParent()) moduleAncestors.add(at);
             var roots = new HashSet<>(contentRoots);
             roots.addAll(gitRoots);
             watchedRoots = Set.copyOf(roots);
@@ -510,10 +544,7 @@ final class ProjectPreparation implements AutoCloseable {
 
         boolean relevant(Path path) {
             for (Path repository : gitRoots) if (repository.startsWith(path)) return true;
-            for (Path repository :
-                    gitRoots.stream()
-                            .sorted(Comparator.comparingInt(Path::getNameCount).reversed())
-                            .toList()) {
+            for (Path repository : gitRootsDeepestFirst) {
                 if (!path.startsWith(repository)) continue;
                 String relative = repository.relativize(path).toString().replace('\\', '/');
                 return relative.equals("HEAD")
@@ -551,12 +582,8 @@ final class ProjectPreparation implements AutoCloseable {
                             || relative.startsWith("build/")
                             || relative.contains("/build/")
                             || relative.equals("build")
-                            || modules.stream().anyMatch(module -> module.startsWith(path))
-                            || buildOutputs.stream()
-                                    .anyMatch(
-                                            output ->
-                                                    output.startsWith(path)
-                                                            || path.startsWith(output));
+                            || moduleAncestors.contains(path)
+                            || outputAncestors.contains(path);
             if (!buildPath && ignoredTrees.ignored(path)) return false;
             if (Files.isDirectory(path) || !Files.exists(path)) return true;
             String name = path.getFileName().toString();
@@ -576,11 +603,8 @@ final class ProjectPreparation implements AutoCloseable {
          * build} is not one.
          */
         private boolean underBuildDirectory(Path path) {
-            for (Path output : buildOutputs) if (path.startsWith(output)) return true;
-            for (var bases : List.of(modules, contentRoots))
-                for (Path base : bases)
-                    if (path.startsWith(base.resolve("target"))
-                            || path.startsWith(base.resolve("build"))) return true;
+            for (Path at = path; at != null; at = at.getParent())
+                if (outputRoots.contains(at)) return true;
             return false;
         }
 

@@ -213,7 +213,8 @@ public final class McpToolCatalog {
                                                             toolScheduler,
                                                             waiting,
                                                             context.getOrDefault(
-                                                                    SessionCapture.RPC_ID, null)))
+                                                                    SessionCapture.RPC_ID, null),
+                                                            started))
                                     .timeout(
                                             requestTimeout.minus(
                                                     requestTimeout
@@ -338,7 +339,8 @@ public final class McpToolCatalog {
             McpToolProfile profile,
             Scheduler scheduler,
             java.util.concurrent.atomic.AtomicBoolean waiting,
-            Object rpcId) {
+            Object rpcId,
+            long since) {
         return Mono.defer(
                 () -> {
                     Map<?, ?> query = arguments == null ? Map.of() : arguments;
@@ -371,9 +373,10 @@ public final class McpToolCatalog {
                             .flatMap(
                                     result -> {
                                         if (!waitingSupported(tools)
-                                                || !refreshPending(
+                                                || !keepWaiting(
                                                         JSON.valueToTree(
-                                                                result.structuredContent())))
+                                                                result.structuredContent()),
+                                                        System.nanoTime() - since))
                                             return Mono.just(result);
                                         var next =
                                                 tools instanceof QuillTools quill
@@ -395,13 +398,35 @@ public final class McpToolCatalog {
                                                 .then(
                                                         invokePrepared(
                                                                 tools, method, arguments, profile,
-                                                                scheduler, waiting, rpcId));
+                                                                scheduler, waiting, rpcId, since));
                                     });
                 });
     }
 
     private static boolean waitingSupported(Object tools) {
         return tools instanceof QuillTools || tools instanceof RouterTools;
+    }
+
+    /**
+     * Whether a request whose answer still reports a pending refresh waits for it again. An answer
+     * from the previous generation is returned once the request has waited the grace: the agent
+     * gets the facts in hand, marked as previous, instead of a timeout after the deadline.
+     */
+    static boolean keepWaiting(com.fasterxml.jackson.databind.JsonNode value, long waitedNanos) {
+        if (!refreshPending(value)) return false;
+        return waitedNanos
+                        < org.treblereel.mcp.mcp.project.ProjectRegistry
+                                .PREVIOUS_GENERATION_GRACE_NANOS
+                || !answeredFromPreviousGeneration(value);
+    }
+
+    private static boolean answeredFromPreviousGeneration(
+            com.fasterxml.jackson.databind.JsonNode value) {
+        if (value == null || !value.isContainerNode()) return false;
+        if ("previous_prepared_generation".equals(value.path("freshness_basis").asText()))
+            return true;
+        for (var child : value) if (answeredFromPreviousGeneration(child)) return true;
+        return false;
     }
 
     private static boolean refreshPending(com.fasterxml.jackson.databind.JsonNode value) {

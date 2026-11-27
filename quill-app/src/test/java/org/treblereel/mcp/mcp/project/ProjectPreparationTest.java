@@ -682,7 +682,44 @@ class ProjectPreparationTest {
             follower.awaitPrepared(null).get(2, java.util.concurrent.TimeUnit.SECONDS);
             assertPrevious(follower.resolve(), previous, "refresh_pending");
             assertFalse(
-                    leader.awaitPrepared(null).isDone(), "the leader still waits for its own work");
+                    leader.awaitPrepared(null).isDone(),
+                    "the leader first gives its own work a moment");
+        }
+    }
+
+    /**
+     * caseflows and casehub (2026-11-21..26): of nine tool calls in a week three waited 25-29 s for
+     * a refresh, one ended in INDEX_REFRESH_TIMEOUT, and the agents stopped calling Quill. A leader
+     * that has a generation waits briefly for its refresh, then answers from that generation,
+     * marked as previous, while the refresh goes on.
+     */
+    @Test
+    void aBusyLeaderAnswersFromItsPreviousGenerationAfterAMoment() throws Exception {
+        fixture();
+        var scope = new SingleProjectScope();
+        scope.register(root);
+        // The build result is queued and never processed, as on a server busy refreshing.
+        var jobs = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        try (var leader = new ProjectRegistry(scope, new BuildEventConsumer(jobs::add))) {
+            leader.prewarm();
+            var previous = available(leader);
+
+            var events = Files.createDirectories(root.resolve(".quill/build-events"));
+            Files.writeString(
+                    events.resolve("event.json"),
+                    "{\"version\":3,\"buildTool\":\"maven\",\"successful\":true,\"finishedAt\":"
+                            + System.currentTimeMillis()
+                            + ",\"captureScope\":\"exception_chain\",\"failureMessagesBase64\":[],\"diagnosticsBase64\":[]}");
+            assertNotNull(
+                    jobs.poll(60, java.util.concurrent.TimeUnit.SECONDS),
+                    "the leader took the build result");
+
+            long started = System.nanoTime();
+            leader.awaitPrepared(null).get(10, java.util.concurrent.TimeUnit.SECONDS);
+            long waited =
+                    java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertTrue(waited < 6_000, "answered after " + waited + " ms");
+            assertPrevious(leader.resolve(), previous, "refresh_pending");
         }
     }
 

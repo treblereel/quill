@@ -28,6 +28,15 @@ public class ProjectRegistry implements AutoCloseable {
 
     private static final com.fasterxml.jackson.databind.ObjectMapper JSON = Json.MAPPER;
 
+    /**
+     * How long a request waits for a refresh when a generation is in hand. A refresh with no change
+     * finishes within it; a longer one is answered from the generation in hand, marked as previous.
+     * caseflows and casehub (2026-11-21..26): three of nine tool calls waited 25-29 s for a
+     * refresh, one timed out, and the agents stopped calling Quill.
+     */
+    public static final long PREVIOUS_GENERATION_GRACE_NANOS =
+            java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+
     public record ProjectEntry(
             String name,
             Path root,

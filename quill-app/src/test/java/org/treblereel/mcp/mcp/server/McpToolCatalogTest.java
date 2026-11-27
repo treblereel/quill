@@ -56,6 +56,31 @@ class McpToolCatalogTest {
         UxTelemetry.configure(false, tempDir, "full");
     }
 
+    /**
+     * caseflows (2026-11-27): a refresh answered from the previous generation was retried until the
+     * request deadline, 29 s, because the answer still said refresh_pending. After the grace it is
+     * returned; an answer with no generation behind it keeps waiting.
+     */
+    @Test
+    void anAnswerFromThePreviousGenerationEndsTheWaitAfterTheGrace() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        JsonNode previous =
+                mapper.readTree(
+                        "{\"classes\":[{\"class\":\"a.B\"}],\"build\":{\"status\":\"refresh_pending\"},"
+                                + "\"_meta\":{\"freshness_basis\":\"previous_prepared_generation\"}}");
+        JsonNode nothing =
+                mapper.readTree("{\"error_code\":\"REFRESH_PENDING\",\"retryable\":true}");
+        JsonNode fresh =
+                mapper.readTree(
+                        "{\"classes\":[],\"_meta\":{\"freshness_basis\":\"prepared_input_observation\"}}");
+        long grace = TimeUnit.SECONDS.toNanos(3);
+
+        assertTrue(McpToolCatalog.keepWaiting(previous, grace - 1));
+        assertFalse(McpToolCatalog.keepWaiting(previous, grace));
+        assertTrue(McpToolCatalog.keepWaiting(nothing, grace * 5));
+        assertFalse(McpToolCatalog.keepWaiting(fresh, 0));
+    }
+
     @Test
     void queryCatalogAdvertisesExplicitSafetyHintsAcrossProfiles() {
         for (String profile : List.of("full", "core", "code", "di", "git", "router")) {

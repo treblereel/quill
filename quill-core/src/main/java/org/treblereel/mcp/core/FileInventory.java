@@ -130,6 +130,7 @@ public final class FileInventory {
                             worktreeStatuses.get(repositoryPath)));
         }
 
+        Modules modules = new Modules(root, moduleDirectories);
         Map<String, SourceContext> compiledContexts = new LinkedHashMap<>();
         for (ClassOccurrenceRecord occurrence : occurrences) {
             String source = normalizeSource(root, occurrence.sourceFile());
@@ -154,10 +155,8 @@ public final class FileInventory {
         int nextId =
                 previousFileIds.values().stream().mapToInt(Integer::intValue).max().orElse(0) + 1;
         for (MutableFile file : ordered) {
-            SourceContext context =
-                    compiledContexts.getOrDefault(
-                            file.projectPath,
-                            sourceContext(root, moduleDirectories, file.projectPath));
+            SourceContext context = compiledContexts.get(file.projectPath);
+            if (context == null) context = modules.context(file.projectPath);
             Integer previous = previousFileIds.get(file.projectPath);
             int id = previous != null ? previous : nextId++;
             FileRecord record =
@@ -177,21 +176,19 @@ public final class FileInventory {
             contextsByFileId.put(id, context);
         }
 
+        SourceNames sourceNames = new SourceNames(fileIdsByProjectPath.keySet());
         List<ClassRecord> classifiedClasses = new ArrayList<>();
         for (ClassRecord cls : classes) {
             String source = normalizeSource(root, cls.sourceFile());
             if (source == null || !Files.isRegularFile(root.resolve(source))) {
-                String resolved =
-                        inferTopLevelSource(root, cls.className(), fileIdsByProjectPath.keySet());
+                String resolved = inferTopLevelSource(root, cls.className(), sourceNames);
                 if (resolved != null) source = resolved;
             }
             Integer fileId = source != null ? fileIdsByProjectPath.get(source) : null;
             String classOrigin = source != null ? origin(source) : "orphan_output";
             String lifecycle = fileId != null ? filesById.get(fileId).lifecycle() : "current";
             SourceContext context =
-                    fileId != null
-                            ? contextsByFileId.get(fileId)
-                            : sourceContext(root, moduleDirectories, source);
+                    fileId != null ? contextsByFileId.get(fileId) : modules.context(source);
             classifiedClasses.add(
                     new ClassRecord(
                             cls.id(),
@@ -251,18 +248,63 @@ public final class FileInventory {
         return normalize(source);
     }
 
-    private static String inferTopLevelSource(
-            Path root, String className, Set<String> projectPaths) {
+    private static String inferTopLevelSource(Path root, String className, SourceNames names) {
         String topLevel =
                 className.contains("$")
                         ? className.substring(0, className.indexOf('$'))
                         : className;
         String base = topLevel.replace('.', '/');
-        return projectPaths.stream()
-                .filter(path -> path.endsWith(base + ".java") || path.endsWith(base + ".kt"))
+        return names.endingWith(base).stream()
                 .sorted(Comparator.comparing(path -> !Files.isRegularFile(root.resolve(path))))
                 .findFirst()
                 .orElse(null);
+    }
+
+    /**
+     * Project paths by file name, in path order. A packaged class's source ends in "/Name.java" or
+     * "/Name.kt", so only paths of that file name can match; a default-package class's name is a
+     * suffix of any file name, so it scans them all. caseflows (2026-11-26): the scan over 12.6k
+     * paths for each class without a recorded source took 2.6 s of every preparation.
+     */
+    private static final class SourceNames {
+        private final List<String> paths;
+        private final Map<String, Integer> order = new HashMap<>();
+        private final Map<String, List<String>> byName = new HashMap<>();
+
+        SourceNames(java.util.Collection<String> paths) {
+            this.paths = List.copyOf(paths);
+            for (int i = 0; i < this.paths.size(); i++) order.put(this.paths.get(i), i);
+            for (String path : this.paths)
+                byName.computeIfAbsent(
+                                path.substring(path.lastIndexOf('/') + 1), k -> new ArrayList<>())
+                        .add(path);
+        }
+
+        List<String> endingWith(String base) {
+            int slash = base.lastIndexOf('/');
+            List<String> candidates = new ArrayList<>();
+            if (slash < 0) {
+                for (String path : paths)
+                    if (path.endsWith(base + ".java") || path.endsWith(base + ".kt"))
+                        candidates.add(path);
+                return candidates;
+            }
+            String simple = base.substring(slash + 1);
+            for (String path : merged(byName.get(simple + ".java"), byName.get(simple + ".kt")))
+                if (path.endsWith(base + ".java") || path.endsWith(base + ".kt"))
+                    candidates.add(path);
+            return candidates;
+        }
+
+        /** Both lists keep path order; their merge does too, as the full scan would. */
+        private List<String> merged(List<String> left, List<String> right) {
+            if (left == null) return right == null ? List.of() : right;
+            if (right == null) return left;
+            List<String> all = new ArrayList<>(left);
+            all.addAll(right);
+            all.sort(Comparator.comparingInt(order::get));
+            return all;
+        }
     }
 
     private static String projectPath(String repositoryPath, String projectPrefix) {
@@ -293,29 +335,42 @@ public final class FileInventory {
         return "source";
     }
 
-    private static SourceContext sourceContext(
-            Path projectRoot, List<Path> moduleDirectories, String projectPath) {
-        if (projectPath == null) return SourceContext.UNKNOWN;
-        Path absolute;
-        try {
-            absolute = projectRoot.resolve(projectPath).toAbsolutePath().normalize();
-        } catch (RuntimeException ignored) {
-            QuillLog.swallowed(ignored);
-            return SourceContext.UNKNOWN;
+    /**
+     * The innermost module of a path, found by walking up its parents instead of testing every
+     * module (637 on caseflows) for each of thousands of files.
+     */
+    private static final class Modules {
+        private final Path root;
+        private final Set<Path> directories = new java.util.HashSet<>();
+
+        Modules(Path projectRoot, List<Path> moduleDirectories) {
+            root = projectRoot.toAbsolutePath().normalize();
+            moduleDirectories.forEach(
+                    module -> directories.add(module.toAbsolutePath().normalize()));
         }
-        Path owner =
-                moduleDirectories.stream()
-                        .map(module -> module.toAbsolutePath().normalize())
-                        .filter(absolute::startsWith)
-                        .max(Comparator.comparingInt(Path::getNameCount))
-                        .orElse(projectRoot.toAbsolutePath().normalize());
-        String module =
-                owner.equals(projectRoot.toAbsolutePath().normalize())
-                        ? "."
-                        : normalize(projectRoot.toAbsolutePath().normalize().relativize(owner));
-        String relative =
-                absolute.startsWith(owner) ? normalize(owner.relativize(absolute)) : projectPath;
-        return new SourceContext(module, sourceSet(relative));
+
+        SourceContext context(String projectPath) {
+            if (projectPath == null) return SourceContext.UNKNOWN;
+            Path absolute;
+            try {
+                absolute = root.resolve(projectPath).toAbsolutePath().normalize();
+            } catch (RuntimeException ignored) {
+                QuillLog.swallowed(ignored);
+                return SourceContext.UNKNOWN;
+            }
+            Path owner = root;
+            for (Path candidate = absolute; candidate != null; candidate = candidate.getParent())
+                if (directories.contains(candidate)) {
+                    owner = candidate;
+                    break;
+                }
+            String module = owner.equals(root) ? "." : normalize(root.relativize(owner));
+            String relative =
+                    absolute.startsWith(owner)
+                            ? normalize(owner.relativize(absolute))
+                            : projectPath;
+            return new SourceContext(module, sourceSet(relative));
+        }
     }
 
     private static String sourceSet(String moduleRelativePath) {

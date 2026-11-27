@@ -143,6 +143,49 @@ class FileInventoryTest {
         assertEquals("kotlin", result.files().getFirst().kind());
     }
 
+    /**
+     * A class without a recorded source is matched by path suffix: a packaged class by its own file
+     * name under its package path, a default-package class by any name ending in it.
+     */
+    @Test
+    void infersSourcesForPackagedAndDefaultPackageClassesAcrossModules() throws Exception {
+        Path first = tempDir.resolve("one");
+        Path second = tempDir.resolve("two");
+        Path packaged = second.resolve("src/main/java/example/deep/Service.java");
+        Path decoy = first.resolve("src/main/java/other/Service.java");
+        Path defaultPackage = first.resolve("src/main/java/Main.java");
+        for (Path file : List.of(packaged, decoy, defaultPackage)) {
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, "class X {}\n");
+        }
+
+        FileInventory.Result result =
+                FileInventory.build(
+                        tempDir,
+                        List.of(first, second),
+                        List.of(first.resolve("src/main/java"), second.resolve("src/main/java")),
+                        List.of(
+                                cls(1, "example.deep.Service", null),
+                                cls(2, "Main", null),
+                                cls(3, "example.deep.Service$Inner", null),
+                                cls(4, "missing.Gone", null)),
+                        List.of(),
+                        WorktreeInspector.Snapshot.empty());
+
+        var classes = result.classes();
+        assertEquals("two/src/main/java/example/deep/Service.java", classes.get(0).sourceFile());
+        assertEquals("two", classes.get(0).module());
+        assertEquals("main", classes.get(0).sourceSet());
+        assertEquals("one/src/main/java/Main.java", classes.get(1).sourceFile());
+        assertEquals("one", classes.get(1).module());
+        assertEquals("two/src/main/java/example/deep/Service.java", classes.get(2).sourceFile());
+        assertNull(classes.get(3).sourceFile());
+        assertEquals("orphan_output", classes.get(3).origin());
+        assertEquals(
+                List.of("one", "one", "two"),
+                result.files().stream().map(file -> file.module()).toList());
+    }
+
     @Test
     void compiledOwnershipOverridesPathConventionAndKeepsConflictsUnknown() throws Exception {
         Path source = tempDir.resolve("shared sources/Probe.java");

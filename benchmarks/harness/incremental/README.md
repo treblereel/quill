@@ -316,3 +316,16 @@ Every index equal to the previous binary's; the scenario set with ba6c9c1c (no c
 commit only 12.6 s, one class 23.5-24.8 s wall) all equal to a fresh index. Wrapping the CLI
 update in one ContentHashes preparation, as the server does, measured no difference and was not
 kept.
+
+## Class change path (2026-11-26)
+
+Native, one class changed on the caseflows clone, load average 8-19 (wall 23-28 s, stages
+17-19 s). application_scan (3.9-4.9 s) runs beside the dependency index read (3.4-4.4 s, a 36 MB
+Jandex index deserialized on every run, server preparations included), so neither shortens the run
+alone. Inside application_scan: shard keys and fingerprints 0.85-1.0 s and class headers
+0.7-1.1 s now take 0.1 s and 0.05 s (f3a485dd; cache shards of the previous binary still reused);
+left are the changed shard's rebuild (~1 s for 1.7k classes), the cache rewrite (~0.5 s), the walk
+of 2,429 source roots for package mappings (1.0-1.2 s) and class extraction (0.6-1.2 s).
+file_inventory (3.5-4.6 s): ProgrammaticConfigurationScanner 1.7-1.8 s (a wrapper fixed point over
+all class files; order-dependent within a pass, so not parallelised), FileInventory 0.5-1.0 s,
+the generation's state fingerprint 0.6 s, context refinement 0.5-1.2 s.

@@ -474,6 +474,56 @@ public final class IndexWriter {
      * {@link TableScope#OWNED} are diffed only for the rows of {@code owners} and tables listed as
      * {@link TableScope#KEEP} are not touched. Unlisted tables are {@link TableScope#FULL}.
      */
+    /**
+     * The tables whose foreign keys a delta can break, computed before its deletions: every
+     * rewritten table, and every table pointing at a rewritten table that loses a key. Kept rows
+     * pointing at kept or surviving rows were valid in the base. On caseflows (1.1M rows) the
+     * whole-database check took most of a second on every update.
+     */
+    private static Set<String> foreignKeyScope(
+            Handle tx, java.util.function.Function<TableSpec, TableScope> scopeOf) {
+        Map<String, TableSpec> rewritten = new java.util.LinkedHashMap<>();
+        for (TableSpec table : INSERT_ORDER)
+            if (scopeOf.apply(table) != TableScope.KEEP) rewritten.put(table.name(), table);
+        Set<String> checked = new java.util.LinkedHashSet<>(rewritten.keySet());
+        Map<String, Boolean> losing = new java.util.HashMap<>();
+        for (TableSpec child : INSERT_ORDER) {
+            for (Map<String, Object> key :
+                    tx.createQuery(
+                                    "SELECT \"table\" AS parent, \"to\" AS parent_column"
+                                            + " FROM pragma_foreign_key_list(:child)")
+                            .bind("child", child.name())
+                            .mapToMap()
+                            .list()) {
+                String parent = String.valueOf(key.get("parent"));
+                TableSpec parentTable = rewritten.get(parent);
+                if (parentTable == null) continue;
+                Object column = key.get("parent_column");
+                boolean loses =
+                        losing.computeIfAbsent(
+                                parent + "\0" + column,
+                                ignored ->
+                                        column == null
+                                                || scopeOf.apply(parentTable) == TableScope.OWNED
+                                                || tx.createQuery(
+                                                                "SELECT EXISTS (SELECT 1 FROM "
+                                                                        + parent
+                                                                        + " base WHERE NOT EXISTS"
+                                                                        + " (SELECT 1 FROM "
+                                                                        + parentTable.desiredName()
+                                                                        + " desired WHERE desired."
+                                                                        + column
+                                                                        + " = base."
+                                                                        + column
+                                                                        + "))")
+                                                        .mapTo(Boolean.class)
+                                                        .one());
+                if (loses) checked.add(child.name());
+            }
+        }
+        return checked;
+    }
+
     public static IncrementalWriteTimings writeDelta(
             Jdbi jdbi,
             IndexSnapshot snapshot,
@@ -516,6 +566,7 @@ public final class IndexWriter {
                                 throw new RuntimeException("Failed to write delta owners", e);
                             }
                             long deltaStartedAt = System.nanoTime();
+                            Set<String> checked = foreignKeyScope(tx, scopeOf);
                             for (TableSpec table : DELETE_ORDER) {
                                 TableScope scope = scopeOf.apply(table);
                                 if (scope == TableScope.KEEP) continue;
@@ -547,10 +598,16 @@ public final class IndexWriter {
                                 counts[2] += desiredRows - inserted;
                             }
                             deltaNanos[0] = System.nanoTime() - deltaStartedAt;
-                            if (!tx.createQuery("PRAGMA foreign_key_check")
-                                    .mapToMap()
-                                    .list()
-                                    .isEmpty()) {
+                            if (checked.stream()
+                                    .anyMatch(
+                                            table ->
+                                                    !tx.createQuery(
+                                                                    "PRAGMA foreign_key_check(\""
+                                                                            + table
+                                                                            + "\")")
+                                                            .mapToMap()
+                                                            .list()
+                                                            .isEmpty())) {
                                 throw new IllegalStateException(
                                         "Delta index update produced invalid foreign keys");
                             }

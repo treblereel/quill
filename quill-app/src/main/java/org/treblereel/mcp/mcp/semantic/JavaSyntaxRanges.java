@@ -27,8 +27,8 @@ public final class JavaSyntaxRanges {
     private JavaSyntaxRanges() {}
 
     /**
-     * Declarations of {@code name} with {@code arity} parameters; a constructor is named after its
-     * class.
+     * Declarations of {@code name} with {@code arity} parameters, or every overload when it is
+     * negative; a constructor is named after its class.
      */
     public static List<Range> declarations(String text, String name, int arity) {
         List<Token> tokens = tokens(text);
@@ -39,7 +39,7 @@ public final class JavaSyntaxRanges {
             String before = tokens.get(i - 1).text();
             if (before.equals(".") || before.equals("new") || before.equals("::")) continue;
             int close = matching(tokens, i + 1, "(", ")");
-            if (close < 0 || parameters(tokens, i + 1, close) != arity) continue;
+            if (close < 0 || arity >= 0 && parameters(tokens, i + 1, close) != arity) continue;
             int next = close + 1;
             if (next < tokens.size() && tokens.get(next).text().equals("throws")) {
                 while (next < tokens.size()
@@ -111,6 +111,64 @@ public final class JavaSyntaxRanges {
                             name, new Range(start, end, line(text, start), line(text, end - 1))));
         }
         return found;
+    }
+
+    /**
+     * Declarations of {@code name} directly in the class's own body, nested types excluded; empty
+     * when that body is unclear. A negative {@code arity} takes every overload.
+     */
+    public static List<Range> ownDeclarations(
+            String text, String className, String name, int arity) {
+        List<TypeBody> bodies = typeBodies(text);
+        Range own = ownBody(className, bodies);
+        if (own == null) return List.of();
+        List<Range> nested =
+                bodies.stream()
+                        .map(TypeBody::body)
+                        .filter(body -> inside(body, own) && !body.equals(own))
+                        .toList();
+        return declarations(text, name, arity).stream()
+                .filter(range -> inside(range, own))
+                .filter(range -> nested.stream().noneMatch(body -> inside(range, body)))
+                .toList();
+    }
+
+    /** The braces of the class, found by walking its nesting chain; null if any step is unclear. */
+    public static Range ownBody(String className, List<TypeBody> bodies) {
+        if (bodies == null) return null;
+        String binary = className.substring(className.lastIndexOf('.') + 1);
+        Range current = null;
+        for (String segment : binary.split("\\$")) {
+            if (segment.isEmpty() || !Character.isJavaIdentifierStart(segment.charAt(0)))
+                return null;
+            Range parent = current;
+            List<Range> matches =
+                    bodies.stream()
+                            .filter(body -> body.name().equals(segment))
+                            .map(TypeBody::body)
+                            .filter(
+                                    body ->
+                                            parent == null
+                                                    || inside(body, parent) && !body.equals(parent))
+                            .filter(body -> directlyIn(body, parent, bodies))
+                            .toList();
+            if (matches.size() != 1) return null;
+            current = matches.getFirst();
+        }
+        return current;
+    }
+
+    /** No other type body sits between the body and its parent (or the file, for top level). */
+    private static boolean directlyIn(Range body, Range parent, List<TypeBody> bodies) {
+        return bodies.stream()
+                .map(TypeBody::body)
+                .filter(other -> !other.equals(body) && !other.equals(parent))
+                .filter(other -> parent == null || inside(other, parent))
+                .noneMatch(other -> inside(body, other));
+    }
+
+    public static boolean inside(Range inner, Range outer) {
+        return inner.start() >= outer.start() && inner.end() <= outer.end();
     }
 
     /** Back over modifiers, annotations and the return type to the end of the previous member. */

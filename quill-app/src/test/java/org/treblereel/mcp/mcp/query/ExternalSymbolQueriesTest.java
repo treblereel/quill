@@ -554,6 +554,110 @@ class ExternalSymbolQueriesTest {
         assertEquals("bytecode", result.path("bytecode_request").path("detail").asText());
     }
 
+    /**
+     * Apollo benchmark (2026-11): 412 of 764 calls named a method and still got up to 12K of the
+     * class's source, about 12K per answer; Codex asked for checkQualifier and read the whole
+     * class. A named method gets its own declarations, with their Javadoc, and a request for the
+     * whole file.
+     */
+    @Test
+    void aNamedMethodGetsOnlyItsOwnDeclarationsSource() throws Exception {
+        writeFixtureSource(
+                """
+                package org.treblereel.mcp.mcp.query;
+
+                class ExternalSymbolQueriesTest {
+                    void greet(String outer) {}
+
+                    static final class Fixture {
+                        String disabledValue() {
+                            return "disabled";
+                        }
+
+                        /** Greets by name. */
+                        @Deprecated
+                        String greet(String name) {
+                            return "hello " + name.trim();
+                        }
+                %s
+                        static final class Inner {
+                            void greet(String nested) {}
+                        }
+                    }
+                }
+                """
+                        .formatted("        void filler() {}\n".repeat(400)));
+
+        for (String detail : java.util.List.of("full", "source", "bytecode")) {
+            var result =
+                    ReadQueryContext.readWithGraph(
+                            jdbi,
+                            scope ->
+                                    new ExternalSymbolQueries()
+                                            .details(
+                                                    scope, temp, "Fixture", 20, 0, detail,
+                                                    "greet"));
+            var excerpt = result.path("source_excerpt");
+            assertEquals(1, excerpt.path("declarations").size(), detail + ": " + result);
+            var declaration = excerpt.at("/declarations/0");
+            assertEquals(
+                    "/** Greets by name. */\n        @Deprecated\n        String greet(String name) {\n"
+                            + "            return \"hello \" + name.trim();\n        }",
+                    declaration.path("text").asText());
+            assertEquals(11, declaration.path("start_line").asInt());
+            assertEquals(15, declaration.path("end_line").asInt());
+            assertFalse(excerpt.has("text"), detail);
+            assertEquals("source", result.at("/source_request/detail").asText(), detail);
+            assertFalse(result.at("/source_request").has("method"), detail);
+        }
+    }
+
+    /** A method the source does not show as declared keeps the bounded whole-file excerpt. */
+    @Test
+    void aMethodNotFoundInTheSourceKeepsTheWholeExcerpt() throws Exception {
+        writeFixtureSource("class ExternalSymbolQueriesTest {}");
+
+        var result =
+                ReadQueryContext.readWithGraph(
+                        jdbi,
+                        scope ->
+                                new ExternalSymbolQueries()
+                                        .details(scope, temp, "Fixture", 20, 0, "full", "greet"));
+
+        assertEquals(
+                "class ExternalSymbolQueriesTest {}",
+                result.at("/source_excerpt/text").asText(),
+                result.toString());
+        assertEquals("not_located", result.at("/source_excerpt/method_status").asText());
+    }
+
+    /** Bytecode asked for a whole class is bytecode; its source stays a request away. */
+    @Test
+    void wholeClassBytecodeLeavesTheSourceToItsRequest() throws Exception {
+        writeFixtureSource("class ExternalSymbolQueriesTest { static final class Fixture {} }");
+
+        var result =
+                ReadQueryContext.readWithGraph(
+                        jdbi,
+                        scope ->
+                                new ExternalSymbolQueries()
+                                        .details(scope, temp, "Fixture", 20, 0, "bytecode"));
+
+        assertFalse(result.has("source_excerpt"), result.toString());
+        assertTrue(result.path("source_available").asBoolean());
+        assertEquals("source", result.at("/source_request/detail").asText());
+    }
+
+    private void writeFixtureSource(String text) throws Exception {
+        Path sourceJar = temp.resolve("repository/org/demo/fixture/1.0/fixture-1.0-sources.jar");
+        try (var output = new JarOutputStream(Files.newOutputStream(sourceJar))) {
+            output.putNextEntry(
+                    new JarEntry("org/treblereel/mcp/mcp/query/ExternalSymbolQueriesTest.java"));
+            output.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            output.closeEntry();
+        }
+    }
+
     @Test
     void wholeClassBytecodeStandsInForFullOnlyWithinItsCallBudget() {
         var small = JSON.createObjectNode();

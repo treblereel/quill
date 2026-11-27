@@ -170,17 +170,23 @@ public final class MethodContextQueries {
                         text,
                         "<init>".equals(name) ? simple : name,
                         org.objectweb.asm.Type.getArgumentTypes(descriptor).length);
-        JavaSyntaxRanges.Range own = ownBody(cls.className(), bodies);
+        JavaSyntaxRanges.Range own = JavaSyntaxRanges.ownBody(cls.className(), bodies);
         if (own != null) {
             java.util.List<JavaSyntaxRanges.Range> nested =
                     bodies.stream()
                             .map(JavaSyntaxRanges.TypeBody::body)
-                            .filter(body -> inside(body, own) && !body.equals(own))
+                            .filter(body -> JavaSyntaxRanges.inside(body, own) && !body.equals(own))
                             .toList();
             ranges =
                     ranges.stream()
-                            .filter(range -> inside(range, own))
-                            .filter(range -> nested.stream().noneMatch(body -> inside(range, body)))
+                            .filter(range -> JavaSyntaxRanges.inside(range, own))
+                            .filter(
+                                    range ->
+                                            nested.stream()
+                                                    .noneMatch(
+                                                            body ->
+                                                                    JavaSyntaxRanges.inside(
+                                                                            range, body)))
                             .toList();
         }
         java.util.List<Integer> lines = bytecodeLines(db, cls.id(), name, descriptor);
@@ -200,48 +206,6 @@ public final class MethodContextQueries {
             }
         }
         return lines;
-    }
-
-    /** The braces of the class, found by walking its nesting chain; null if any step is unclear. */
-    private static JavaSyntaxRanges.Range ownBody(
-            String className, java.util.List<JavaSyntaxRanges.TypeBody> bodies) {
-        if (bodies == null) return null;
-        String binary = className.substring(className.lastIndexOf('.') + 1);
-        JavaSyntaxRanges.Range current = null;
-        for (String segment : binary.split("\\$")) {
-            if (segment.isEmpty() || !Character.isJavaIdentifierStart(segment.charAt(0)))
-                return null;
-            JavaSyntaxRanges.Range parent = current;
-            java.util.List<JavaSyntaxRanges.Range> matches =
-                    bodies.stream()
-                            .filter(body -> body.name().equals(segment))
-                            .map(JavaSyntaxRanges.TypeBody::body)
-                            .filter(
-                                    body ->
-                                            parent == null
-                                                    || inside(body, parent) && !body.equals(parent))
-                            .filter(body -> directlyIn(body, parent, bodies))
-                            .toList();
-            if (matches.size() != 1) return null;
-            current = matches.getFirst();
-        }
-        return current;
-    }
-
-    /** No other type body sits between the body and its parent (or the file, for top level). */
-    private static boolean directlyIn(
-            JavaSyntaxRanges.Range body,
-            JavaSyntaxRanges.Range parent,
-            java.util.List<JavaSyntaxRanges.TypeBody> bodies) {
-        return bodies.stream()
-                .map(JavaSyntaxRanges.TypeBody::body)
-                .filter(other -> !other.equals(body) && !other.equals(parent))
-                .filter(other -> parent == null || inside(other, parent))
-                .noneMatch(other -> inside(body, other));
-    }
-
-    private static boolean inside(JavaSyntaxRanges.Range inner, JavaSyntaxRanges.Range outer) {
-        return inner.start() >= outer.start() && inner.end() <= outer.end();
     }
 
     private static String simpleName(String className) {

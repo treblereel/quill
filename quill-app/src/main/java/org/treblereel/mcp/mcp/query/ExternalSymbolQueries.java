@@ -25,6 +25,7 @@ import org.treblereel.mcp.core.Json;
 import org.treblereel.mcp.db.ReadQueryContext;
 import org.treblereel.mcp.diagnostics.QuillLog;
 import org.treblereel.mcp.mcp.project.ProjectDependencyQueries;
+import org.treblereel.mcp.mcp.semantic.JavaSyntaxRanges;
 import org.treblereel.mcp.mcp.support.NameSimilarity;
 
 /** Lazy, bounded lookup of declarations in resolved dependency JARs. */
@@ -431,7 +432,14 @@ public final class ExternalSymbolQueries {
         }
         result.put("detail", detail);
         if (method != null) result.put("method", method);
-        appendSource(ref, result, !detail.equals("summary"));
+        // Bytecode asked for a whole class is bytecode; a named method brings its own source.
+        boolean sourceText =
+                !detail.equals("summary") && (method != null || !detail.equals("bytecode"));
+        String sourceName =
+                jvmMethod == null
+                        ? null
+                        : jvmMethod.equals("<init>") ? simpleName(ref.className()) : jvmMethod;
+        appendSource(ref, result, sourceText, sourceName);
         if (detail.equals("source")) return result;
         // Recorded agents used about 2% of these calls, so full detail points to them instead.
         // Without companion source, full holds no more than summary and agents asked again for
@@ -519,7 +527,12 @@ public final class ExternalSymbolQueries {
         return result;
     }
 
-    private static void appendSource(ClassRef ref, ObjectNode result, boolean includeText) {
+    /**
+     * The companion source: with {@code method}, only its declarations in the class's own body;
+     * otherwise, or when the source does not show them, the bounded whole file.
+     */
+    private static void appendSource(
+            ClassRef ref, ObjectNode result, boolean includeText, String method) {
         result.put("source_available", false);
         String filename = ref.jar().getFileName().toString();
         Path sources =
@@ -547,8 +560,15 @@ public final class ExternalSymbolQueries {
                 result.put("source_available", true);
                 ObjectNode source = result.putObject("source_excerpt");
                 source.put("artifact", sources + "!/" + entryName);
-                source.put("text", whole.substring(0, Math.min(whole.length(), 12000)));
-                source.put("truncated", whole.length() > 12000);
+                if (method != null && appendDeclarations(source, whole, ref.className(), method)) {
+                    result.putObject("source_request")
+                            .put("class_name", ref.className())
+                            .put("detail", "source");
+                } else {
+                    source.put("text", whole.substring(0, Math.min(whole.length(), SOURCE_LIMIT)));
+                    source.put("truncated", whole.length() > SOURCE_LIMIT);
+                    if (method != null) source.put("method_status", "not_located");
+                }
                 source.put(
                         "scope",
                         "Companion source artifact; not proof that source matches compiled bytecode");
@@ -557,6 +577,48 @@ public final class ExternalSymbolQueries {
             QuillLog.swallowed(unavailable);
             result.put("source_status", "unreadable");
         }
+    }
+
+    private static final int SOURCE_LIMIT = 12000;
+
+    /** The method's declarations with their Javadoc, within the excerpt limit; false if none. */
+    private static boolean appendDeclarations(
+            ObjectNode source, String text, String className, String method) {
+        List<JavaSyntaxRanges.Range> ranges =
+                JavaSyntaxRanges.ownDeclarations(text, className, method, -1);
+        if (ranges.isEmpty()) return false;
+        ArrayNode declarations = source.putArray("declarations");
+        int budget = SOURCE_LIMIT;
+        for (JavaSyntaxRanges.Range range : ranges) {
+            if (budget <= 0) {
+                source.put("truncated", true);
+                break;
+            }
+            int start = javadocStart(text, range.start());
+            String declaration = text.substring(start, range.end());
+            ObjectNode item = declarations.addObject();
+            item.put("start_line", lineOf(text, start));
+            item.put("end_line", range.endLine());
+            item.put("text", declaration.substring(0, Math.min(declaration.length(), budget)));
+            if (declaration.length() > budget) source.put("truncated", true);
+            budget -= declaration.length();
+        }
+        return true;
+    }
+
+    /** The start of a Javadoc comment right before {@code start}, or {@code start} itself. */
+    private static int javadocStart(String text, int start) {
+        int end = start;
+        while (end > 0 && Character.isWhitespace(text.charAt(end - 1))) end--;
+        if (end < 5 || !text.startsWith("*/", end - 2)) return start;
+        int open = text.lastIndexOf("/**", end - 2);
+        return open < 0 || text.lastIndexOf("*/", end - 3) > open ? start : open;
+    }
+
+    private static int lineOf(String text, int offset) {
+        int line = 1;
+        for (int i = 0; i < offset; i++) if (text.charAt(i) == '\n') line++;
+        return line;
     }
 
     /** A leading block comment before {@code package} is a license, not the class's contract. */

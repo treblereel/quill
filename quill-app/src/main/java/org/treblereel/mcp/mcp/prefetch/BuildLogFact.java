@@ -45,6 +45,12 @@ final class BuildLogFact {
                     "(->|To see the full|Re-run Maven|For more information|\\[Help \\d|After correcting|mvn <args>)");
 
     private static final Pattern RESUME = Pattern.compile("mvn <args> (-rf :\\S+)");
+    // Gradle: javac's own format, task lines, the failure section and test results.
+    private static final Pattern JAVAC = Pattern.compile("^(\\S+\\.java):(\\d+): error: (.*)$");
+    private static final Pattern GRADLE_TASK = Pattern.compile("^> Task (:\\S+) FAILED$");
+    private static final Pattern GRADLE_FAILED_TASK =
+            Pattern.compile("^Execution failed for task '(:[^']+)'\\.$");
+    private static final Pattern GRADLE_TEST = Pattern.compile("^(\\S+ > .+?) FAILED$");
     private static final Pattern FAILED_CLASS =
             Pattern.compile("<<< (?:FAILURE|ERROR)! -- in (\\S+)");
     private static final int LOGS = 2, PROBLEMS = 5, TESTS = 5, MESSAGE = 200;
@@ -83,7 +89,8 @@ final class BuildLogFact {
         ObjectNode failure = null;
         Map<String, ObjectNode> problems = new LinkedHashMap<>();
         Set<String> tests = new LinkedHashSet<>(), failedClasses = new LinkedHashSet<>();
-        boolean inSummary = false, awaitingDetail = false;
+        boolean inSummary = false, awaitingDetail = false, gradle = false, wentWrong = false;
+        Set<String> failedTasks = new LinkedHashSet<>();
         try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
             for (String raw; (raw = reader.readLine()) != null; ) {
                 lines++;
@@ -102,6 +109,38 @@ final class BuildLogFact {
                         || line.equals("[ERROR] Errors:")) {
                     inSummary = true;
                     continue;
+                }
+                if (line.startsWith("> Task :")
+                        || line.startsWith("FAILURE: Build failed")
+                        || line.startsWith("BUILD FAILED")
+                        || line.startsWith("BUILD SUCCESSFUL")) gradle = true;
+                if (line.startsWith("BUILD FAILED")) result = "BUILD FAILED";
+                else if (line.startsWith("BUILD SUCCESSFUL") && result == null)
+                    result = "BUILD SUCCESSFUL";
+                if (gradle && gradleLine(line, root, alias, problems, failedTasks, tests)) continue;
+                if (line.equals("* What went wrong:")) {
+                    wentWrong = true;
+                    continue;
+                }
+                if (wentWrong) {
+                    Matcher task = GRADLE_FAILED_TASK.matcher(line);
+                    if (failure == null && task.matches()) {
+                        failure = Json.MAPPER.createObjectNode();
+                        String name = task.group(1);
+                        failure.put("task", name);
+                        int colon = name.lastIndexOf(':');
+                        failure.put("project", colon <= 0 ? ":" : name.substring(0, colon));
+                        continue;
+                    }
+                    if (line.startsWith("> ") && failure != null && !failure.has("reason")) {
+                        failure.put("reason", cut(line.substring(2).strip()));
+                        continue;
+                    }
+                    if (failure == null && !line.isBlank()) {
+                        failure = Json.MAPPER.createObjectNode().put("reason", cut(line.strip()));
+                        continue;
+                    }
+                    if (line.startsWith("* ")) wentWrong = false;
                 }
                 if (line.contains("BUILD FAILURE")) result = "BUILD FAILURE";
                 else if (line.contains("BUILD SUCCESS") && result == null) result = "BUILD SUCCESS";
@@ -140,22 +179,27 @@ final class BuildLogFact {
                 if ((match = FAILED_CLASS.matcher(line)).find()) failedClasses.add(match.group(1));
             }
         }
-        if (!maven || (result == null && failure == null && problems.isEmpty())) return null;
+        if ((!maven && !gradle) || (result == null && failure == null && problems.isEmpty()))
+            return null;
         ObjectNode fact = Json.MAPPER.createObjectNode();
         fact.put("kind", "build_log");
         fact.put("file", relative(root, alias, file.toString()));
         fact.put("lines", lines);
         if (result != null) fact.put("result", result);
         String reason = failure == null ? "" : failure.path("reason").asText();
+        String task = failure == null ? "" : failure.path("task").asText();
         String category =
-                !problems.isEmpty() || reason.contains("Compilation failure")
+                !problems.isEmpty()
+                                || reason.contains("Compilation failure")
+                                || reason.contains("Compilation failed")
                         ? "compilation"
                         : !tests.isEmpty()
                                         || !failedClasses.isEmpty()
                                         || reason.contains("test failures")
+                                        || reason.contains("failing tests")
                                 ? "test_failure"
                                 : reason.matches(
-                                                ".*(Could not resolve dependencies|Non-resolvable|Could not find artifact|Could not transfer artifact).*")
+                                                ".*(Could not resolve dependencies|Non-resolvable|Could not find artifact|Could not transfer artifact|Could not resolve all).*")
                                         ? "dependency_resolution"
                                         : failure == null ? null : "other";
         if (category != null) fact.put("category", category);
@@ -173,10 +217,46 @@ final class BuildLogFact {
             ArrayNode listed = fact.putArray("failed_test_classes");
             failedClasses.stream().limit(TESTS).forEach(listed::add);
         }
+        if (!failedTasks.isEmpty()) {
+            ArrayNode listed = fact.putArray("failed_tasks");
+            failedTasks.stream().limit(TESTS).forEach(listed::add);
+        }
         if (failedModule != null) fact.put("failed_module", failedModule);
         if (skipped > 0) fact.put("skipped_modules", skipped);
         if (resume != null) fact.put("resume", resume);
         return fact;
+    }
+
+    /** Gradle's own lines: javac problems, failed tasks and failed tests; true when taken. */
+    private static boolean gradleLine(
+            String line,
+            Path root,
+            Path alias,
+            Map<String, ObjectNode> problems,
+            Set<String> failedTasks,
+            Set<String> tests) {
+        Matcher match;
+        if ((match = JAVAC.matcher(line)).matches()) {
+            String source = relative(root, alias, match.group(1));
+            String key = source + ":" + match.group(2);
+            if (!problems.containsKey(key)) {
+                ObjectNode problem = Json.MAPPER.createObjectNode();
+                problem.put("file", source);
+                problem.put("line", Integer.parseInt(match.group(2)));
+                problem.put("message", cut(match.group(3).strip()));
+                problems.put(key, problem);
+            }
+            return true;
+        }
+        if ((match = GRADLE_TASK.matcher(line)).matches()) {
+            failedTasks.add(match.group(1));
+            return true;
+        }
+        if ((match = GRADLE_TEST.matcher(line)).matches() && !line.startsWith("> ")) {
+            tests.add(cut(match.group(1).strip()));
+            return true;
+        }
+        return false;
     }
 
     /** A path under the root, as the root's real path or as named (a symlinked temp dir). */

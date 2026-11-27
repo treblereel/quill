@@ -153,4 +153,87 @@ class BuildLogFactTest {
                                 "[error]: Build step io.quarkus.arc.deployment.ArcProcessor#validate"),
                 fact.toString());
     }
+
+    @Test
+    void aGradleCompilationFailureNamesTheTaskAndProblems() throws Exception {
+        String source = root.resolve("app/src/main/java/a/Service.java").toString();
+        String kotlin = root.resolve("lib/src/main/kotlin/b/Util.kt").toString();
+        log(
+                "gradle-build.log",
+                "> Task :lib:compileKotlin FAILED",
+                "e: file://" + kotlin + ":7:3 Unresolved reference: helper",
+                "> Task :app:compileJava FAILED",
+                source + ":12: error: cannot find symbol",
+                "        helper();",
+                "",
+                "FAILURE: Build failed with an exception.",
+                "",
+                "* What went wrong:",
+                "Execution failed for task ':app:compileJava'.",
+                "> Compilation failed; see the compiler error output for details.",
+                "",
+                "BUILD FAILED in 3s");
+
+        ObjectNode fact = BuildLogFact.facts(root, "build-reports/run/gradle-build.log").getFirst();
+
+        assertEquals("BUILD FAILED", fact.path("result").asText(), fact.toString());
+        assertEquals("compilation", fact.path("category").asText());
+        assertEquals(":app:compileJava", fact.at("/failure/task").asText());
+        assertEquals(":app", fact.at("/failure/project").asText());
+        assertEquals(
+                "Compilation failed; see the compiler error output for details.",
+                fact.at("/failure/reason").asText());
+        assertEquals(2, fact.path("problems").size(), fact.toString());
+        assertEquals("lib/src/main/kotlin/b/Util.kt", fact.at("/problems/0/file").asText());
+        assertEquals("app/src/main/java/a/Service.java", fact.at("/problems/1/file").asText());
+        assertEquals(12, fact.at("/problems/1/line").asInt());
+        assertEquals("cannot find symbol", fact.at("/problems/1/message").asText());
+        assertEquals(
+                "[\":lib:compileKotlin\",\":app:compileJava\"]",
+                fact.path("failed_tasks").toString());
+    }
+
+    @Test
+    void aGradleTestFailureNamesTheFailedTests() throws Exception {
+        log(
+                "gradle-test.log",
+                "> Task :core:test",
+                "",
+                "io.x.TrustTest > writes() FAILED",
+                "    java.lang.AssertionError at TrustTest.java:23",
+                "io.x.TrustTest > reads() FAILED",
+                "    java.lang.AssertionError at TrustTest.java:31",
+                "",
+                "2 tests completed, 2 failed",
+                "> Task :core:test FAILED",
+                "FAILURE: Build failed with an exception.",
+                "* What went wrong:",
+                "Execution failed for task ':core:test'.",
+                "> There were failing tests. See the report at: file:///tmp/index.html",
+                "BUILD FAILED in 9s");
+
+        ObjectNode fact = BuildLogFact.facts(root, "build-reports/run/gradle-test.log").getFirst();
+
+        assertEquals("test_failure", fact.path("category").asText(), fact.toString());
+        assertEquals(
+                "[\"io.x.TrustTest > writes()\",\"io.x.TrustTest > reads()\"]",
+                fact.path("failed_tests").toString());
+    }
+
+    @Test
+    void aGradleDependencyFailureIsTold() throws Exception {
+        log(
+                "gradle-deps.log",
+                "> Task :app:compileJava FAILED",
+                "FAILURE: Build failed with an exception.",
+                "* What went wrong:",
+                "Execution failed for task ':app:compileJava'.",
+                "> Could not resolve all files for configuration ':app:compileClasspath'.",
+                "   > Could not find io.x:missing:1.0.",
+                "BUILD FAILED in 2s");
+
+        ObjectNode fact = BuildLogFact.facts(root, "build-reports/run/gradle-deps.log").getFirst();
+
+        assertEquals("dependency_resolution", fact.path("category").asText(), fact.toString());
+    }
 }

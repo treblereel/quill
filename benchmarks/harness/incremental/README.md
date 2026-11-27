@@ -245,17 +245,23 @@ RSS of `quill update`, against the stable-file-id row of the baseline above:
 
 | scenario | before | after | user | RSS | rows ins/del |
 |---|---|---|---|---|---|
-| no_change (`--force`) | 78.5 s | **18.2 s** | 9.3 s | 0.4 GB | 4 / 4 |
-| commit_only | 77.1 s | **34.5 s** | 12.9 s | 0.5 GB | 8 / 8 |
-| class_added | 71.4 s | **34.8 s** | 24.1 s | 1.6 GB | 53 / 47 |
-| class_body | 78.9 s | **33.1 s** | 24.0 s | 1.6 GB | 44 / 44 |
-| class_removed | 80.4 s | **34.8 s** | 24.7 s | 1.6 GB | 47 / 53 |
-| module_rebuilt | 3.2 s | 5.0 s | 2.1 s | 0.1 GB | up to date |
+| no_change (`--force`) | 78.5 s | **15.8-17.2 s** | 8.9 s | 0.5 GB | 3 / 3 |
+| commit_only | 77.1 s | **15.8 s** | 8.8 s | 0.5 GB | 8 / 8 |
+| class_added | 71.4 s | **29.6 s** | 23.3 s | 1.6 GB | 54 / 48 |
+| class_body | 78.9 s | **29.5 s** | 23.1 s | 1.6 GB | 44 / 44 |
+| class_removed | 80.4 s | **28.3 s** | 21.9 s | 1.6 GB | 48 / 54 |
+| module_rebuilt | 3.2 s | 6.0 s | 2.5 s | 0.1 GB | up to date |
 
-The design's targets (no change under 15 s, commit only under 10 s, one class under 30 s) are not
-met yet. A repeated no_change run (17.3 s of stages) spends index_metadata 5.2 s,
-file_inventory 3.9 s, publication_validation 3.1 s, index_setup 1.5 s, worktree_snapshot 1.0 s and
-database_transaction_overhead 0.9 s; the analysis itself is gone. commit_only ran every stage about
-twice as slow as no_change in the same pass, so part of its gap is load. On a class change
-file_inventory (8.6-8.9 s), application_scan (4.2-6.3 s) and the dependency cache read
-(3.5-5.7 s) lead.
+The first pass of the day gave 18-35 s: the clone's 1,505 compile receipts named the original
+checkout, so every run hashed that checkout's sources and outputs, which the content-hash cache
+keeps only for files under the project, and `stale_test_output_modules` alone took 3.5 s per run
+(0.7 s with the receipts naming the clone). `scenarios.py` now rewrites such receipts to name the
+clone before the first scenario.
+
+The one-class target (under 30 s) is met; no change and commit only (targets 15 s and 10 s) are
+not. Of a no_change run, 10.1 s are stages before metadata (file_inventory 3.9 s, index_setup
+1.8 s, worktree_snapshot 1.0 s, class_snapshot 0.7 s, dependency_classpath 0.7 s); after them,
+index_metadata about 1.4 s and the publication checks about 2.5 s (worktree 0.5 s, compiled
+state 0.7 s, JVM source hashes 0.9 s, quick_check 0.4 s), which repeat the run's input reads to
+catch a build that ran during the preparation. On a class change file_inventory (8.6-8.9 s),
+application_scan (4.2-6.3 s) and the dependency cache read (3.5-5.7 s) lead.

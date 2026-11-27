@@ -105,6 +105,32 @@ def change(name, project, module):
             os.utime(path, (now, now))
 
 
+def retarget_receipts(project):
+    """Rewrites compile receipts that name the project the clone was copied from, so they name the
+    clone; returns how many changed. A receipt naming another tree makes every preparation hash
+    that tree's sources and outputs outside the project, where the content-hash cache does not
+    keep them, so each run pays it again (seconds on caseflows) and the test outputs read stale."""
+    changed = 0
+    for receipt in sorted(project.glob('**/quill-*-*.properties')):
+        if receipt.parent.name not in ('target', 'build'):
+            continue
+        text = receipt.read_text()
+        match = re.search(r'^compilationModule=(.+)$', text, re.M)
+        if not match:
+            continue
+        recorded = match.group(1).strip()
+        module = receipt.parent.parent
+        relative = module.relative_to(project).as_posix()
+        if recorded == str(module) or not (relative == '.' or recorded.endswith('/' + relative)):
+            continue
+        original = recorded if relative == '.' else recorded[:-len(relative) - 1]
+        if original == str(project):
+            continue
+        receipt.write_text(re.sub(r'(?m)(=)' + re.escape(original) + r'(?=/|$)', r'\g<1>' + str(project).replace('\\', '\\\\'), text))
+        changed += 1
+    return changed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--binary', required=True)
@@ -118,6 +144,11 @@ def main():
     project = Path(args.project).resolve()
     if latest_db(project) is None:
         raise SystemExit('the clone has no index; run quill init --index-only first')
+    retargeted = retarget_receipts(project)
+    if retargeted:
+        # The receipts are index inputs: settle them in a generation before the first scenario.
+        print(f'retargeted {retargeted} compile receipts to the clone', flush=True)
+        subprocess.run([args.binary, 'update', '--project', str(project)], cwd=project, capture_output=True)
     module = pick_module(project)
     results = {'binary': args.binary, 'project': str(project), 'module': str(module.relative_to(project)), 'scenarios': {}}
     names = [args.only] if args.only else ORDER

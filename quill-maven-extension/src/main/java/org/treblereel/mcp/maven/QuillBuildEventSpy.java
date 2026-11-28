@@ -139,8 +139,42 @@ public final class QuillBuildEventSpy extends AbstractEventSpy {
                 && Boolean.parseBoolean(userProperties.getProperty("quill.internal"));
     }
 
+    /**
+     * The checkout a build belongs to. Maven takes the reactor root from the nearest .mvn above the
+     * build, which for a checkout without one, such as a worktree under the project, is the
+     * project's own: the build then belongs to that inner checkout, and to nobody when Quill is
+     * not set up there.
+     */
     static Path eventRoot(Path reactorRoot, Path topLevelRoot) {
-        return reactorRoot != null ? reactorRoot : topLevelRoot;
+        if (reactorRoot == null) return topLevelRoot;
+        Path inner = innerCheckout(reactorRoot, topLevelRoot);
+        if (inner == null) return reactorRoot;
+        return Files.isDirectory(inner.resolve(".quill")) ? inner : null;
+    }
+
+    /**
+     * The root of another checkout between {@code outer} and {@code project}: a linked worktree or
+     * a separate clone. A Git submodule is part of the checkout that contains it.
+     */
+    private static Path innerCheckout(Path outer, Path project) {
+        if (project == null) return null;
+        Path stop = outer.toAbsolutePath().normalize();
+        Path at = project.toAbsolutePath().normalize();
+        if (!at.startsWith(stop)) return null;
+        for (; at != null && !at.equals(stop); at = at.getParent()) {
+            Path git = at.resolve(".git");
+            if (Files.isDirectory(git)) return at;
+            if (Files.isRegularFile(git)) {
+                try {
+                    if (Files.readString(git, StandardCharsets.UTF_8)
+                            .replace('\\', '/')
+                            .contains("/worktrees/")) return at;
+                } catch (IOException | RuntimeException unreadable) {
+                    // An unreadable marker cannot name another checkout.
+                }
+            }
+        }
+        return null;
     }
 
     static void writeEvent(Path root) throws IOException {

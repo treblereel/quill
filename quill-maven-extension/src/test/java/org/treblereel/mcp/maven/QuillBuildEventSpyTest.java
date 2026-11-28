@@ -1,6 +1,7 @@
 package org.treblereel.mcp.maven;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -164,6 +165,39 @@ class QuillBuildEventSpyTest {
 
         assertEquals(reactor, QuillBuildEventSpy.eventRoot(reactor, selectedModule));
         assertEquals(selectedModule, QuillBuildEventSpy.eventRoot(null, selectedModule));
+    }
+
+    /**
+     * caseflows (2026-11-27): an agent built in a worktree under the project
+     * (.claude/worktrees/x). The worktree has no .mvn, Maven found the project's above it, and the
+     * build was recorded as the main checkout's: Quill refreshed its index for 120 s from classes
+     * that build never touched. A build belongs to the checkout that holds the built project.
+     */
+    @Test
+    void aBuildInANestedCheckoutIsNotTheOuterCheckouts() throws Exception {
+        Path reactor = Files.createDirectories(tempDir.resolve("reactor"));
+        Path worktree = Files.createDirectories(reactor.resolve(".claude/worktrees/task"));
+        Files.writeString(
+                worktree.resolve(".git"), "gitdir: " + reactor + "/.git/worktrees/task\n");
+        Path worktreeModule = Files.createDirectories(worktree.resolve("module"));
+
+        // Quill is not set up in the worktree: the build is nobody's.
+        assertNull(QuillBuildEventSpy.eventRoot(reactor, worktree));
+        assertNull(QuillBuildEventSpy.eventRoot(reactor, worktreeModule));
+
+        // Set up there, the build is the worktree's own.
+        Files.createDirectories(worktree.resolve(".quill"));
+        assertEquals(worktree, QuillBuildEventSpy.eventRoot(reactor, worktreeModule));
+
+        // A separate clone under the project is another checkout too.
+        Path clone = Files.createDirectories(reactor.resolve("tmp/clone"));
+        Files.createDirectories(clone.resolve(".git"));
+        assertNull(QuillBuildEventSpy.eventRoot(reactor, clone));
+
+        // A Git submodule is part of the checkout that contains it.
+        Path submodule = Files.createDirectories(reactor.resolve("vendor/lib"));
+        Files.writeString(submodule.resolve(".git"), "gitdir: ../../.git/modules/vendor/lib\n");
+        assertEquals(reactor, QuillBuildEventSpy.eventRoot(reactor, submodule));
     }
 
     @Test

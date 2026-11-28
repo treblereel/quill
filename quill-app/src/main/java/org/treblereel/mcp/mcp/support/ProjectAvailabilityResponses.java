@@ -46,6 +46,18 @@ public final class ProjectAvailabilityResponses {
 
     public static void append(
             ObjectNode root, String field, List<ProjectRegistry.ProjectIssue> issues) {
+        // caseflows (2026-11-27): every answer carried a stale-classes warning, about classes no
+        // change touched too, and agents read it as "not ready". An answer the changes since the
+        // index do not bear on is current; what it would be told to compile is not its concern.
+        if (field.equals("project_warnings")
+                && root.path("_meta").path("stale_scope").asText().equals("unrelated_changes"))
+            issues =
+                    issues.stream()
+                            .filter(
+                                    issue ->
+                                            !issue.code().equals("build_required")
+                                                    || !"classes_stale".equals(issue.buildReason()))
+                            .toList();
         if (issues.isEmpty()) return;
         ArrayNode unavailable = root.putArray(field);
         issues.forEach(issue -> unavailable.add(details(issue)));

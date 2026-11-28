@@ -299,6 +299,57 @@ class ProjectAvailabilityResponsesTest {
     }
 
     /**
+     * caseflows (2026-11-27): every answer carried a build_required warning for 172 stale modules,
+     * about classes no change touched as well, and agents read it as "Quill is not ready". An
+     * answer the changes do not bear on does not carry the stale-classes warning; a failed build
+     * is still told.
+     */
+    @Test
+    void anAnswerTheChangesDoNotBearOnCarriesNoStaleClassesWarning() {
+        var stale = buildRequired("classes_stale", ProjectRegistry.ReadinessReason.CLASSES_STALE);
+        var failed = buildRequired("last_build_failed", ProjectRegistry.ReadinessReason.BUILD_FAILED);
+
+        var unrelated = JSON.createObjectNode();
+        unrelated.putObject("_meta").put("stale_scope", "unrelated_changes");
+        ProjectAvailabilityResponses.append(unrelated, "project_warnings", List.of(stale));
+        assertFalse(unrelated.has("project_warnings"), unrelated.toString());
+
+        var related = JSON.createObjectNode();
+        related.putObject("_meta").put("stale_scope", "repository");
+        ProjectAvailabilityResponses.append(related, "project_warnings", List.of(stale));
+        assertEquals(1, related.path("project_warnings").size());
+
+        var broken = JSON.createObjectNode();
+        broken.putObject("_meta").put("stale_scope", "unrelated_changes");
+        ProjectAvailabilityResponses.append(broken, "project_warnings", List.of(stale, failed));
+        assertEquals(1, broken.path("project_warnings").size(), broken.toString());
+        assertEquals(
+                "last_build_failed",
+                broken.path("project_warnings").get(0).path("build_reason").asText());
+    }
+
+    private ProjectRegistry.ProjectIssue buildRequired(
+            String buildReason, ProjectRegistry.ReadinessReason reason) {
+        return new ProjectRegistry.ProjectIssue(
+                "app",
+                root,
+                "build_required",
+                "maven",
+                "Compiled main classes are older than project build inputs",
+                "Run the quick_compile command",
+                false,
+                buildReason,
+                List.of("service"),
+                reason,
+                null,
+                null,
+                null,
+                true,
+                null,
+                null);
+    }
+
+    /**
      * V26 CQ-049: a verify_change warning restated the answer's own verification plan and
      * diagnostics, 1.6 KB.
      */

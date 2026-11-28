@@ -140,8 +140,15 @@ public final class ToolResponseSupport {
                 sources.add(source);
                 names.add(name);
             }
-            if (!StaleRelevance.unrelated(root, meta, changed, names, sources, answer.toString()))
-                return false;
+            String stated = answer.toString();
+            java.util.Set<String> listed =
+                    StaleRelevance.listed(
+                            reader.snapshot() == null ? null : reader.snapshot().drift(),
+                            changed,
+                            stated);
+            if (listed == null
+                    || !StaleRelevance.unrelated(
+                            root, meta, changed, names, sources, stated, listed)) return false;
             for (String field :
                     List.of(
                             "current_commit",
@@ -163,6 +170,51 @@ public final class ToolResponseSupport {
         } catch (RuntimeException unavailable) {
             org.treblereel.mcp.diagnostics.QuillLog.swallowed(unavailable);
             return false;
+        }
+    }
+
+    /**
+     * Whether a source changed since the index could hold a class this search pattern finds: a
+     * class added or renamed after the index is not among the results, so an answer cannot be
+     * called current by the classes it lists alone. True when the changes are unknown.
+     */
+    public static boolean changedSourceMatches(ReadQueryContext reader, String pattern) {
+        MetaEnvelope meta = org.treblereel.mcp.index.BuildStatusInspector.freshness(reader, 0, 0);
+        String projectRoot = reader.index.getMetadata().get("project_root");
+        if (projectRoot == null || pattern == null) return true;
+        try {
+            Path root = Path.of(projectRoot);
+            java.util.Set<String> changed = new java.util.TreeSet<>();
+            List<String> worktree =
+                    reader.snapshot() == null
+                            ? WorktreeSnapshotCache.shared().get(root).structuralChanges().stream()
+                                    .map(WorktreeInspector.Change::projectPath)
+                                    .map(ToolResponseSupport::normalize)
+                                    .toList()
+                            : reader.snapshot().structuralPaths();
+            if (!StaleRelevance.changedSinceIndex(
+                    root, reader.index.getMetadata(), meta, worktree, changed)) return true;
+            if (reader.snapshot() != null
+                    && StaleRelevance.listed(reader.snapshot().drift(), changed, "") == null)
+                return true;
+            String simple = pattern.substring(pattern.lastIndexOf('.') + 1);
+            var glob =
+                    java.util.regex.Pattern.compile(
+                            java.util.Arrays.stream(simple.split("\\*", -1))
+                                    .map(java.util.regex.Pattern::quote)
+                                    .collect(java.util.stream.Collectors.joining(".*")),
+                            java.util.regex.Pattern.CASE_INSENSITIVE);
+            for (String path : changed) {
+                String name = path.substring(path.lastIndexOf('/') + 1);
+                int dot = name.lastIndexOf('.');
+                if (dot <= 0 || !Set.of(".java", ".kt", ".groovy", ".scala").contains(name.substring(dot)))
+                    continue;
+                if (glob.matcher(name.substring(0, dot)).matches()) return true;
+            }
+            return false;
+        } catch (RuntimeException unavailable) {
+            org.treblereel.mcp.diagnostics.QuillLog.swallowed(unavailable);
+            return true;
         }
     }
 

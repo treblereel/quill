@@ -1376,7 +1376,8 @@ final class ProjectPreparation implements AutoCloseable {
                                                 .map(WorktreeInspector.Change::projectPath)
                                                 .toList(),
                                         build::inspect,
-                                        plan);
+                                        plan,
+                                        UsageCoverage.drift(metadata, build));
                         stage = "preparing_dependency_evidence";
                         ProjectDependencyQueries.prepareSnapshot(reader, entry.root(), result);
                         return result;
@@ -1445,7 +1446,8 @@ final class ProjectPreparation implements AutoCloseable {
                         freshness,
                         previous.structuralPaths(),
                         previous.buildStatus(),
-                        previous.verificationPlan());
+                        previous.verificationPlan(),
+                        previous.drift());
         ProjectDependencyQueries.reuseSnapshot(previous, result);
         return result;
     }

@@ -688,6 +688,81 @@ class ProjectPreparationTest {
     }
 
     /**
+     * caseflows (2026-11-27): agents merged work built in worktrees, so the main checkout had
+     * commits without a build, and every answer was low confidence with stale reasons that named
+     * no file ("sources changed", "compiled snapshot changed"), about untouched classes too. The
+     * preparation lists the files that differ, and an answer they do not bear on stays confident.
+     */
+    @Test
+    void anAnswerAboutAnUntouchedClassStaysConfidentAfterACommitWithoutABuild() throws Exception {
+        fixture();
+        try (var registry = registry()) {
+            registry.prewarm();
+            available(registry);
+            Files.writeString(
+                    root.resolve("src/main/java/Other.java"), "class Other { int count; }\n");
+            commit("A class committed without a build");
+            var entry =
+                    await(
+                            () ->
+                                    registry.resolve().projects().stream()
+                                            .filter(
+                                                    p ->
+                                                            p.observations()
+                                                                    .freshness()
+                                                                    .staleReasons()
+                                                                    .contains(
+                                                                            "indexed_jvm_sources_changed"))
+                                            .findFirst()
+                                            .orElse(null));
+            assertEquals(
+                    List.of("src/main/java/Other.java"), entry.observations().drift().sources());
+
+            var untouched = meta(entry, "Marker");
+            assertEquals(
+                    "unrelated_changes",
+                    untouched.path("stale_scope").asText(),
+                    untouched.toString());
+            assertEquals("high", untouched.path("answer_confidence").asText());
+
+            // A change that names the target bears on it.
+            Files.writeString(
+                    root.resolve("src/main/java/Other.java"),
+                    "class Other { Marker marker; }\n");
+            commit("The class now uses the target");
+            var related =
+                    await(
+                            () ->
+                                    registry.resolve().projects().stream()
+                                            .filter(p -> p.observations() != entry.observations())
+                                            .filter(
+                                                    p ->
+                                                            p.observations()
+                                                                    .freshness()
+                                                                    .staleReasons()
+                                                                    .contains(
+                                                                            "indexed_jvm_sources_changed"))
+                                            .findFirst()
+                                            .orElse(null));
+            var bearing = meta(related, "Marker");
+            assertNotEquals("unrelated_changes", bearing.path("stale_scope").asText());
+            assertNotEquals("high", bearing.path("answer_confidence").asText(), bearing.toString());
+        }
+    }
+
+    private static com.fasterxml.jackson.databind.JsonNode meta(
+            ProjectRegistry.ProjectEntry entry, String className) {
+        return entry.read(
+                reader -> {
+                    var answer = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+                    var cls = reader.symbols.findClassByName(className).orElseThrow();
+                    org.treblereel.mcp.mcp.support.ToolResponseSupport.appendMeta(
+                            answer, reader, 0, cls.sourceFile(), cls.module());
+                    return answer.path("_meta");
+                });
+    }
+
+    /**
      * caseflows (2026-11-27): while a build result refreshed the index, the leader prepared again
      * every 100 ms (265 preparations in a minute, 450 in the worst one of the day), although
      * nothing could change until the refresh ended. It prepares again when the refresh ends.

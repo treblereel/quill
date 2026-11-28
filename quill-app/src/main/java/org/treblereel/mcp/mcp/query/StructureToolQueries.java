@@ -98,7 +98,21 @@ public final class StructureToolQueries {
             naiveTokens += value.sourceTokens();
         }
         appendPage(root, limited.size(), total, limit, offset);
-        appendMeta(root, reader, naiveTokens);
+        // The classes found are what the answer is about, so changes that bear on none of them
+        // leave it current, unless a changed source could hold a class the pattern finds.
+        List<String> sources =
+                limited.stream()
+                        .map(ClassRecord::sourceFile)
+                        .filter(java.util.Objects::nonNull)
+                        .distinct()
+                        .toList();
+        if (!limited.isEmpty()
+                && limited.stream().allMatch(value -> value.sourceFile() != null)
+                && !org.treblereel.mcp.mcp.support.ToolResponseSupport.changedSourceMatches(
+                        reader, pattern))
+            org.treblereel.mcp.mcp.support.ToolResponseSupport.appendMetaForTargets(
+                    root, reader, naiveTokens, sources);
+        else appendMeta(root, reader, naiveTokens);
         return root;
     }
 

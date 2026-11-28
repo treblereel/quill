@@ -154,4 +154,86 @@ public final class UsageCoverage {
             return result;
         } catch (Exception unavailable) { QuillLog.swallowed(unavailable); return result; }
     }
+
+    /**
+     * The files that differ from the index, so the stale reasons "sources changed" and "compiled
+     * outputs changed" can be compared with what an answer is about. caseflows (2026-11-27): 45 of
+     * 6,522 sources had changed and every answer was marked stale.
+     */
+    static org.treblereel.mcp.model.IndexDrift drift(
+            Map<String,String> metadata, BuildStatusInspector.Observation observation) {
+        var sources = new TreeSet<String>();
+        var names = new TreeSet<String>();
+        boolean classes = changedClasses(metadata, observation, sources, names);
+        return new org.treblereel.mcp.model.IndexDrift(
+                changedSources(metadata), classes ? List.copyOf(sources) : null, List.copyOf(names));
+    }
+
+    /**
+     * Classes written after the index, as their indexed sources, or by name when they have none
+     * (generated code); false when unknown or too many. Only outputs with a class newer than the
+     * index are walked.
+     */
+    private static boolean changedClasses(Map<String,String> metadata, BuildStatusInspector.Observation observation,
+            Set<String> sources, Set<String> names) {
+        try {
+            long indexed = Instant.parse(metadata.get("indexed_at")).toEpochMilli();
+            JsonNode bySource = JSON.readTree(metadata.getOrDefault("git_source_classes", "null"));
+            if (bySource == null || !bySource.isObject()) return false;
+            Map<String,String> sourceOf = new HashMap<>();
+            var entries = bySource.fields();
+            while (entries.hasNext()) {
+                var entry = entries.next();
+                if (entry.getValue().isTextual()) sourceOf.put(entry.getValue().asText(), entry.getKey());
+                else for (JsonNode cls : entry.getValue()) sourceOf.put(cls.asText(), entry.getKey());
+            }
+            for (var output : observation.classTimes().entrySet()) {
+                if (output.getValue() <= indexed) continue;
+                Path directory = output.getKey();
+                List<Path> written;
+                try (var files = Files.walk(directory)) {
+                    written = files.filter(file -> file.getFileName().toString().endsWith(".class"))
+                            .filter(file -> file.toFile().lastModified() > indexed).toList();
+                }
+                for (Path file : written) {
+                    String name = directory.relativize(file).toString().replace('\\', '/');
+                    name = name.substring(0, name.length() - ".class".length()).replace('/', '.');
+                    if (name.contains("$")) name = name.substring(0, name.indexOf('$'));
+                    String source = sourceOf.get(name);
+                    if (source != null) sources.add(source); else names.add(name);
+                    if (sources.size() + names.size() > org.treblereel.mcp.model.IndexDrift.MAX_FILES) return false;
+                }
+            }
+            return true;
+        } catch (Exception unavailable) { QuillLog.swallowed(unavailable); return false; }
+    }
+
+    /** Indexed sources added, changed or removed since; null when unknown or too many. */
+    static List<String> changedSources(Map<String,String> metadata) {
+        try {
+            boolean inputs = metadata.containsKey("source_input_hashes");
+            boolean jvm = inputs || metadata.containsKey("jvm_source_hashes");
+            JsonNode hashes = JSON.readTree(metadata.getOrDefault(
+                    inputs ? "source_input_hashes" : jvm ? "jvm_source_hashes" : "java_source_hashes", "null"));
+            JsonNode roots = metadataArray(metadata, inputs ? "source_input_roots" : "java_source_roots");
+            if (hashes == null || !hashes.isObject() || roots == null || !metadata.containsKey("project_root")) return null;
+            Path root = Path.of(metadata.get("project_root")).toAbsolutePath().normalize();
+            var paths = new ArrayList<Path>();
+            for (JsonNode value : roots) {
+                Path path = root.resolve(value.asText()).normalize();
+                if (!path.startsWith(root)) return null;
+                paths.add(path);
+            }
+            Map<String,String> current = inputs ? SourceFileHashes.captureInputsCached(root, paths)
+                    : jvm ? SourceFileHashes.captureJvmCached(root, paths) : SourceFileHashes.captureJavaCached(root, paths);
+            var changed = new TreeSet<String>();
+            var entries = hashes.fields();
+            while (entries.hasNext()) {
+                var entry = entries.next();
+                if (!entry.getValue().asText().equals(current.get(entry.getKey()))) changed.add(entry.getKey());
+            }
+            for (String path : current.keySet()) if (!hashes.has(path)) changed.add(path);
+            return changed.size() > org.treblereel.mcp.model.IndexDrift.MAX_FILES ? null : List.copyOf(changed);
+        } catch (Exception unavailable) { QuillLog.swallowed(unavailable); return null; }
+    }
 }

@@ -55,6 +55,7 @@ public final class DaemonServer implements AutoCloseable {
     private final AtomicLong activity = new AtomicLong();
     private final AtomicBoolean stopped = new AtomicBoolean();
     private final AtomicBoolean debugOn = new AtomicBoolean();
+    private final AtomicBoolean telemetryOn = new AtomicBoolean();
     private final CountDownLatch exited = new CountDownLatch(1);
     private final ScheduledExecutorService timer =
             Executors.newSingleThreadScheduledExecutor(
@@ -225,6 +226,11 @@ public final class DaemonServer implements AutoCloseable {
         if (hello.debug() && debugOn.compareAndSet(false, true)) {
             // Debug logging is daemon-wide once any session asks for it.
             org.treblereel.mcp.diagnostics.DebugTrace.configure(true, debugRoot);
+        }
+        if (hello.telemetry() && telemetryOn.compareAndSet(false, true)) {
+            // Likewise for telemetry: only a standalone server configured it, so --telemetry
+            // recorded nothing through the daemon (caseflows, 2026-11-27).
+            org.treblereel.mcp.diagnostics.UxTelemetry.configure(true, debugRoot, hello.tools());
         }
         return new SessionDiagnostics(hello.debug(), debugRoot, details);
     }

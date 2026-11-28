@@ -50,6 +50,7 @@ class DaemonServerTest {
         servers.forEach(DaemonServer::close);
         registry.close();
         org.treblereel.mcp.diagnostics.DebugTrace.configure(false, root);
+        org.treblereel.mcp.diagnostics.UxTelemetry.configure(false, root, null);
     }
 
     private DaemonServer open(Duration idle) throws Exception {
@@ -104,6 +105,10 @@ class DaemonServerTest {
     }
 
     private Connection session(String tools, boolean debug) throws Exception {
+        return session(tools, debug, false);
+    }
+
+    private Connection session(String tools, boolean debug, boolean telemetry) throws Exception {
         var a = announced();
         var connection =
                 new Connection(
@@ -113,7 +118,7 @@ class DaemonServerTest {
                                         tools,
                                         debug,
                                         root.toString(),
-                                        false,
+                                        telemetry,
                                         1,
                                         "test",
                                         false)
@@ -211,6 +216,27 @@ class DaemonServerTest {
             assertEquals(server.port(), announced().port());
             assertNotEquals(foreign.getLocalPort(), announced().port());
         }
+    }
+
+    /**
+     * caseflows (2026-11-27): --telemetry in .mcp.json recorded nothing, because only a standalone
+     * server configured telemetry and on macOS every session goes through the shared daemon. Like
+     * debug, it is daemon-wide once any session asks for it.
+     */
+    @Test
+    void aSessionAskingForTelemetryTurnsItOnForTheDaemon() throws Exception {
+        open(Duration.ofSeconds(30));
+        try (var plain = session("claude", false, false)) {
+            plain.tools();
+        }
+        assertFalse(org.treblereel.mcp.diagnostics.UxTelemetry.enabled());
+        try (var measured = session("claude", false, true)) {
+            measured.tools();
+        }
+        assertTrue(org.treblereel.mcp.diagnostics.UxTelemetry.enabled());
+        assertEquals(
+                root.toAbsolutePath().normalize().resolve(".quill/telemetry/mcp-tools.jsonl"),
+                org.treblereel.mcp.diagnostics.UxTelemetry.logFile());
     }
 
     @Test

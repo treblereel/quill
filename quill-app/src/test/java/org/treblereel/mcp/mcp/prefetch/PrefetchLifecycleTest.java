@@ -2,6 +2,8 @@ package org.treblereel.mcp.mcp.prefetch;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -242,10 +244,12 @@ class PrefetchLifecycleTest {
                 data.toString());
         assertTrue(data.path("instructions").asText().contains("changed"), data.toString());
 
-        assertEquals(
-                "",
-                hook("UserPromptSubmit", "stale-nothing", "What does this project do?"),
-                "No target, no packet: a bare stale status helps nobody");
+        // No target: a bare stale status helps nobody. The session is told once that commits
+        // here were not compiled, and nothing after that.
+        String untargeted = hook("UserPromptSubmit", "stale-nothing", "What does this project do?");
+        assertTrue(untargeted.contains("unbuilt_changes"), untargeted);
+        assertFalse(untargeted.contains("stale_scope"), untargeted);
+        assertEquals("", hook("UserPromptSubmit", "stale-nothing", "And what else?"));
     }
 
     @Test
@@ -436,6 +440,73 @@ class PrefetchLifecycleTest {
                                     .asText());
             assertEquals("stale", rebuilt.path("status").asText(), rebuilt.toString());
         }
+    }
+
+    /**
+     * caseflows (2026-11-27): an agent built its work in a worktree and merged it, so the main
+     * checkout held commits nobody had compiled there, and the index stayed six commits behind for
+     * hours. A session is told once which modules hold such commits and the command that compiles
+     * them, and again when another merge changes them.
+     */
+    @Test
+    void commitsNotCompiledHereAreToldOncePerMerge() throws Exception {
+        Files.writeString(
+                root.resolve("pom.xml"),
+                "<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>app</artifactId><version>1</version></project>");
+        var db = JavaEvidenceFixture.index(root, "package p; class Fixture {int value;}");
+        var mapper = new ObjectMapper();
+        try (var git = org.eclipse.jgit.api.Git.init().setDirectory(root.toFile()).call()) {
+            git.add().addFilepattern("src").addFilepattern("pom.xml").call();
+            var indexed = git.commit().setMessage("indexed").setSign(false).call();
+            db.useHandle(
+                    handle -> {
+                        handle.execute(
+                                "DELETE FROM metadata WHERE key IN ('last_commit', 'project_root')");
+                        handle.execute(
+                                "INSERT INTO metadata(key, value) VALUES ('last_commit', ?), ('project_root', ?)",
+                                indexed.getName(),
+                                root.toString());
+                    });
+            Files.createDirectories(root.resolve(".quill"));
+            Files.copy(root.resolve("index.db"), root.resolve(".quill/fixture.db"));
+            Files.writeString(root.resolve(".quill/refs.json"), "{\"@worktree\":\"fixture\"}");
+
+            assertFalse(
+                    hook("UserPromptSubmit", "merge", "Explain Fixture").contains("unbuilt_changes"),
+                    "nothing was committed since the index");
+
+            Files.writeString(
+                    root.resolve("src/main/java/p/Merged.java"), "package p; class Merged {}");
+            git.add().addFilepattern("src").call();
+            git.commit().setMessage("merged from a worktree").setSign(false).call();
+            JsonNode first = unbuilt(mapper, hook("UserPromptSubmit", "merge", "ok"));
+            assertEquals(1, first.path("files").asInt(), first.toString());
+            assertEquals("[\".\"]", first.path("modules").toString(), first.toString());
+            assertTrue(first.path("compile").asText().contains("test-compile"), first.toString());
+
+            assertFalse(
+                    hook("UserPromptSubmit", "merge", "go on").contains("unbuilt_changes"),
+                    "told once");
+
+            Files.writeString(
+                    root.resolve("src/main/java/p/Another.java"), "package p; class Another {}");
+            git.add().addFilepattern("src").call();
+            git.commit().setMessage("another merge").setSign(false).call();
+            assertEquals(
+                    2, unbuilt(mapper, hook("UserPromptSubmit", "merge", "next")).path("files").asInt());
+        }
+    }
+
+    private static JsonNode unbuilt(ObjectMapper mapper, String output) throws Exception {
+        for (JsonNode fact :
+                mapper.readTree(
+                                mapper.readTree(output)
+                                        .path("hookSpecificOutput")
+                                        .path("additionalContext")
+                                        .asText())
+                        .path("facts"))
+            if (fact.path("kind").asText().equals("unbuilt_changes")) return fact;
+        throw new AssertionError("no unbuilt_changes fact in " + output);
     }
 
     /**

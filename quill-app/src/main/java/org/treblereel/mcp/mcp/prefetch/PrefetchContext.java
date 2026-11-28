@@ -85,7 +85,81 @@ public final class PrefetchContext {
                 result.put("status", "stale")
                         .set("stale_scope", staleScope(freshness, changed, known));
         }
+        ObjectNode unbuilt = unbuiltChanges(db, root, freshness);
+        if (unbuilt != null) {
+            // Alone in the packet it is the whole message: no stale status about facts that are
+            // not there.
+            if (result.path("facts").isEmpty()) {
+                result.put("status", "ready");
+                result.remove("stale_scope");
+            }
+            result.withArray("facts").add(unbuilt);
+            if (!result.has("index_id"))
+                result.put("index_id", db.index.getMetadata().getOrDefault("index_id", "unknown"));
+            if (!result.has("status")) result.put("status", "ready");
+        }
         return result;
+    }
+
+    private static final Set<String> COMPILED_INPUTS =
+            Set.of(".java", ".kt", ".groovy", ".scala");
+    private static final Set<String> BUILD_FILES =
+            Set.of("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts");
+
+    /**
+     * Commits in this checkout that nobody compiled here: which modules they are in and the command
+     * that compiles those. caseflows (2026-11-27): an agent built in worktrees and merged, and the
+     * main checkout's index stayed six commits behind for hours with nothing saying why. As a fact
+     * of the packet it is delivered once, and again when another merge changes it. Nothing is said
+     * while a build result waits to be indexed.
+     */
+    private static ObjectNode unbuiltChanges(
+            ReadQueryContext db, Path root, org.treblereel.mcp.model.MetaEnvelope freshness) {
+        try {
+            if (!freshness.commitStale()) return null;
+            Path events = root.resolve(".quill/build-events");
+            if (java.nio.file.Files.isDirectory(events)) {
+                try (var pending = java.nio.file.Files.list(events)) {
+                    if (pending.findAny().isPresent()) return null;
+                }
+            }
+            List<String> committed =
+                    org.treblereel.mcp.core.GitAnalyzer.changedPaths(
+                            root,
+                            db.index.getMetadata().get("last_commit"),
+                            freshness.currentCommit(),
+                            org.treblereel.mcp.model.IndexDrift.MAX_FILES + 1);
+            if (committed == null
+                    || committed.size() > org.treblereel.mcp.model.IndexDrift.MAX_FILES) return null;
+            List<String> compiled =
+                    committed.stream()
+                            .filter(
+                                    path -> {
+                                        String name = path.substring(path.lastIndexOf('/') + 1);
+                                        int dot = name.lastIndexOf('.');
+                                        return BUILD_FILES.contains(name)
+                                                || dot > 0
+                                                        && COMPILED_INPUTS.contains(
+                                                                name.substring(dot));
+                                    })
+                            .sorted()
+                            .toList();
+            if (compiled.isEmpty()) return null;
+            ObjectNode changes =
+                    org.treblereel.mcp.mcp.support.ToolResponseSupport.changesIn(db, root, compiled);
+            if (changes == null || changes.path("modules").isEmpty()) return null;
+            ObjectNode fact = JSON.createObjectNode();
+            fact.put("kind", "unbuilt_changes");
+            fact.put("indexed_commit", db.index.getMetadata().get("last_commit"));
+            fact.setAll(changes);
+            fact.put(
+                    "effect",
+                    "Quill facts about these modules come from the build before these commits");
+            return fact;
+        } catch (Exception unavailable) {
+            org.treblereel.mcp.diagnostics.QuillLog.swallowed(unavailable);
+            return null;
+        }
     }
 
     private static boolean changedSinceIndex(

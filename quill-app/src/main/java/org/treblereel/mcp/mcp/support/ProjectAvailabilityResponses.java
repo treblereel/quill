@@ -61,6 +61,19 @@ public final class ProjectAvailabilityResponses {
         if (issues.isEmpty()) return;
         ArrayNode unavailable = root.putArray(field);
         issues.forEach(issue -> unavailable.add(details(issue)));
+        // An answer that names the modules its changes are in, and the command that compiles
+        // them, is what its stale-classes warning means: on caseflows the warning counted 172
+        // modules by file times when 10 held the changes.
+        JsonNode changes = root.path("_meta").path("changes_since_index");
+        if (field.equals("project_warnings") && changes.hasNonNull("compile"))
+            for (JsonNode warning : unavailable)
+                if (warning instanceof ObjectNode object
+                        && warning.path("build_reason").asText().equals("classes_stale")) {
+                    object.set("stale_modules", changes.path("modules").deepCopy());
+                    object.put(
+                            "recommended_action",
+                            "Run the command in _meta.changes_since_index.compile, then retry the same query");
+                }
         if (field.equals("project_warnings")) annotateScopedBuildWarnings(root);
         // An answer that states its own plan and diagnostics is not repeated by its warnings:
         // in V26 CQ-049 a verify_change warning restated both, 1.6 KB.

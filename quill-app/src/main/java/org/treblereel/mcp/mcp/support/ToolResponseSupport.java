@@ -148,7 +148,11 @@ public final class ToolResponseSupport {
                             stated);
             if (listed == null
                     || !StaleRelevance.unrelated(
-                            root, meta, changed, names, sources, stated, listed)) return false;
+                            root, meta, changed, names, sources, stated, listed)) {
+                if (listed != null && StaleRelevance.comparable(meta, changed, listed))
+                    appendBearingChanges(reader, root, metaNode, changed);
+                return false;
+            }
             for (String field :
                     List.of(
                             "current_commit",
@@ -216,6 +220,68 @@ public final class ToolResponseSupport {
             org.treblereel.mcp.diagnostics.QuillLog.swallowed(unavailable);
             return true;
         }
+    }
+
+    private static final int MAX_COMMAND_MODULES = 20;
+
+    /**
+     * The changes bear on the answer and are known file by file: name the modules that hold them
+     * and the command that compiles those. caseflows (2026-11-27): the stale-classes warning
+     * counted 172 modules by file times when 10 held the changed sources, and its command was a
+     * second request away.
+     */
+    private static void appendBearingChanges(
+            ReadQueryContext reader, Path root, ObjectNode metaNode, java.util.Set<String> changed) {
+        ObjectNode changes = changesIn(reader, root, changed);
+        if (changes == null) return;
+        changes.put("relation", "some bear on the target");
+        metaNode.set("changes_since_index", changes);
+    }
+
+    /**
+     * The modules these changed files are in and the command that compiles them; null when a file
+     * belongs to no module.
+     */
+    public static ObjectNode changesIn(
+            ReadQueryContext reader, Path root, java.util.Collection<String> changed) {
+        java.util.Set<String> modules = new java.util.TreeSet<>();
+        for (String path : changed) {
+            String module = moduleOf(root, path);
+            if (module == null) return null;
+            modules.add(module);
+        }
+        ObjectNode changes = JSON.createObjectNode();
+        changes.put("files", changed.size());
+        changes.set("modules", JSON.valueToTree(modules));
+        if (modules.isEmpty() || modules.size() > MAX_COMMAND_MODULES) return changes;
+        try {
+            var contexts = JSON.createArrayNode();
+            modules.forEach(
+                    module -> contexts.addObject().putObject("resolution").put("module", module));
+            for (com.fasterxml.jackson.databind.JsonNode command :
+                    new org.treblereel.mcp.mcp.project.VerificationPlanQueries()
+                            .plan(reader, root, contexts, JSON.createObjectNode())
+                            .path("commands"))
+                if (command.path("scope").asText().equals("quick_compile")) {
+                    changes.put("compile", command.path("display").asText());
+                    break;
+                }
+        } catch (RuntimeException unavailable) {
+            org.treblereel.mcp.diagnostics.QuillLog.swallowed(unavailable);
+        }
+        return changes;
+    }
+
+    /** The nearest directory with a build file at or above this path; null when there is none. */
+    private static String moduleOf(Path root, String path) {
+        for (String at = path; at.contains("/"); ) {
+            at = at.substring(0, at.lastIndexOf('/'));
+            for (String build : List.of("pom.xml", "build.gradle", "build.gradle.kts"))
+                if (java.nio.file.Files.isRegularFile(root.resolve(at).resolve(build))) return at;
+        }
+        for (String build : List.of("pom.xml", "build.gradle", "build.gradle.kts"))
+            if (java.nio.file.Files.isRegularFile(root.resolve(build))) return ".";
+        return null;
     }
 
     private static boolean fresh(MetaEnvelope meta) {

@@ -240,6 +240,13 @@ public final class StaleRelevance {
         return unrelated(root, freshness, changed, targets, targetFiles, stated, Set.of());
     }
 
+    /** Whether every stale reason comes with its files, few enough to compare. */
+    public static boolean comparable(MetaEnvelope freshness, Set<String> changed, Set<String> listed) {
+        for (String reason : freshness.staleReasons())
+            if (!FILE_REASONS.contains(reason) && !listed.contains(reason)) return false;
+        return changed.size() <= MAX_FILES;
+    }
+
     /**
      * @param listed stale reasons that say only "something differs" but whose files are in {@code
      *     changed}, which makes them file reasons

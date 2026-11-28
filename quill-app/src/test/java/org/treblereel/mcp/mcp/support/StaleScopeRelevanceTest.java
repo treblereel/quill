@@ -2,6 +2,7 @@ package org.treblereel.mcp.mcp.support;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -88,6 +89,54 @@ class StaleScopeRelevanceTest {
 
         assertEquals("low", meta.path("answer_confidence").asText(), meta.toString());
         assertFalse(meta.path("stale_scope").asText().equals("unrelated_changes"), meta.toString());
+    }
+
+    /**
+     * caseflows (2026-11-27): the stale-classes warning counted 172 modules by file times when 10
+     * held the changed sources, and its command was a second request away. An answer the changes
+     * bear on names the modules that hold them and the one command that compiles those.
+     */
+    @Test
+    void anAnswerTheChangesBearOnNamesTheirModulesAndTheCompileCommand() throws Exception {
+        Files.createDirectories(root.resolve("lib/src/main/java/q"));
+        Files.writeString(
+                root.resolve("pom.xml"),
+                "<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>app</artifactId>"
+                        + "<version>1</version><packaging>pom</packaging><modules><module>lib</module></modules></project>");
+        Files.writeString(
+                root.resolve("lib/pom.xml"),
+                "<project><modelVersion>4.0.0</modelVersion><parent><groupId>g</groupId><artifactId>app</artifactId>"
+                        + "<version>1</version></parent><artifactId>lib</artifactId></project>");
+        Jdbi db = JavaEvidenceFixture.index(root, "package p; class Fixture {int value;}");
+        try (var git = Git.init().setDirectory(root.toFile()).call()) {
+            git.add().addFilepattern(".").call();
+            var indexed = git.commit().setMessage("indexed").setSign(false).call();
+            db.useHandle(
+                    handle -> {
+                        handle.execute(
+                                "DELETE FROM metadata WHERE key IN ('last_commit', 'project_root')");
+                        handle.execute(
+                                "INSERT INTO metadata(key, value) VALUES ('last_commit', ?), ('project_root', ?)",
+                                indexed.getName(),
+                                root.toString());
+                    });
+            Files.writeString(
+                    root.resolve("lib/src/main/java/q/User.java"),
+                    "package q; class User { p.Fixture fixture; }");
+            git.add().addFilepattern(".").call();
+            git.commit().setMessage("after indexing").setSign(false).call();
+        }
+        WorktreeSnapshotCache.shared().invalidate(root);
+
+        ObjectNode meta = meta(db, true);
+
+        assertEquals("low", meta.path("answer_confidence").asText(), meta.toString());
+        var changes = meta.path("changes_since_index");
+        assertEquals(1, changes.path("files").asInt(), meta.toString());
+        assertEquals("[\"lib\"]", changes.path("modules").toString(), meta.toString());
+        String compile = changes.path("compile").asText();
+        // Which modules the command names is the verification plan's own choice.
+        assertTrue(compile.contains("test-compile"), meta.toString());
     }
 
     @Test

@@ -328,6 +328,30 @@ class ProjectAvailabilityResponsesTest {
                 broken.path("project_warnings").get(0).path("build_reason").asText());
     }
 
+    /**
+     * The stale-classes warning of an answer that names its changed modules points at them and at
+     * the answer's command, instead of every module whose file times look stale.
+     */
+    @Test
+    void theStaleClassesWarningNamesTheAnswersChangedModulesAndCommand() {
+        var stale = buildRequired("classes_stale", ProjectRegistry.ReadinessReason.CLASSES_STALE);
+        var answer = JSON.createObjectNode();
+        var changes = answer.putObject("_meta").putObject("changes_since_index");
+        changes.putArray("modules").add("eidos/api").add("eidos/agent-task");
+        changes.put("compile", "mvn -pl eidos/api,eidos/agent-task -am test-compile");
+
+        ProjectAvailabilityResponses.append(answer, "project_warnings", List.of(stale));
+
+        var warning = answer.path("project_warnings").get(0);
+        assertEquals(
+                "[\"eidos/api\",\"eidos/agent-task\"]",
+                warning.path("stale_modules").toString(),
+                warning.toString());
+        assertEquals(
+                "Run the command in _meta.changes_since_index.compile, then retry the same query",
+                warning.path("recommended_action").asText());
+    }
+
     private ProjectRegistry.ProjectIssue buildRequired(
             String buildReason, ProjectRegistry.ReadinessReason reason) {
         return new ProjectRegistry.ProjectIssue(

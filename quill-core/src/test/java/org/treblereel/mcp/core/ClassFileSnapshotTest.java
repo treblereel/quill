@@ -61,4 +61,40 @@ class ClassFileSnapshotTest {
         Files.delete(second.resolve("B.class"));
         assertNotEquals(indexed, ClassFileSnapshot.fingerprint(outputs));
     }
+    @Test void replacedClassChangesItsHashOnly() throws Exception {
+        Path output = Files.createDirectories(root.resolve("classes/p")).getParent();
+        Files.write(output.resolve("p/A.class"), new byte[] {1});
+        Files.write(output.resolve("p/B.class"), new byte[] {2});
+        var disk = ClassFileSnapshot.capture(List.of(output));
+        var overlaid = disk.overlay(output, java.util.Map.of("p.A", new byte[] {9}), java.util.Set.of());
+        assertNotEquals(disk.classHashes().get("p.A"), overlaid.classHashes().get("p.A"));
+        assertEquals(disk.classHashes().get("p.B"), overlaid.classHashes().get("p.B"));
+        assertNotEquals(disk.fingerprint(), overlaid.fingerprint());
+        assertArrayEquals(new byte[] {1}, disk.restrictTo(java.util.Set.of("p.A")).entries().getFirst().bytecode());
+    }
+
+    @Test void addsNewAndDropsRemovedClasses() throws Exception {
+        Path output = Files.createDirectories(root.resolve("classes/p")).getParent();
+        Files.write(output.resolve("p/A.class"), new byte[] {1});
+        Files.write(output.resolve("p/B.class"), new byte[] {2});
+        var overlaid = ClassFileSnapshot.capture(List.of(output))
+                .overlay(output, java.util.Map.of("p.N", new byte[] {3}), java.util.Set.of("p.B"));
+        assertEquals(java.util.Set.of("p.A", "p.N"), overlaid.classHashes().keySet());
+    }
+
+    @Test void restrictToAndReferrersSeeOverlayBytes() throws Exception {
+        Path output = Files.createDirectories(root.resolve("classes/p")).getParent();
+        Files.write(output.resolve("p/A.class"), new byte[] {1});
+        byte[] mention = "xx p/Target yy".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var overlaid = ClassFileSnapshot.capture(List.of(output)).overlay(output, java.util.Map.of("p.A", mention), java.util.Set.of());
+        assertArrayEquals(mention, overlaid.restrictTo(java.util.Set.of("p.A")).entries().getFirst().bytecode());
+        assertEquals(java.util.Set.of("p.A"), overlaid.referrers(List.of("p.Target")));
+    }
+
+    @Test void rejectsADirectoryOutsideTheSnapshot() throws Exception {
+        Path output = Files.createDirectories(root.resolve("classes"));
+        var disk = ClassFileSnapshot.capture(List.of(output));
+        assertThrows(IllegalArgumentException.class,
+                () -> disk.overlay(root.resolve("other"), java.util.Map.of(), java.util.Set.of()));
+    }
 }

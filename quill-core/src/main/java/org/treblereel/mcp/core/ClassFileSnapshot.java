@@ -107,6 +107,36 @@ public final class ClassFileSnapshot {
     }
 
     /**
+     * This snapshot with classes of one output directory taken from another compile: {@code
+     * replaced} gives the bytes of a class by binary name, new or existing, and {@code removed}
+     * drops classes. A replaced class keeps its place under {@code classesDirectory}, so its name,
+     * module and hash behave as for a class the build wrote there. Nothing on disk changes.
+     */
+    public ClassFileSnapshot overlay(
+            Path classesDirectory, Map<String, byte[]> replaced, java.util.Set<String> removed) {
+        Path directory = classesDirectory.toAbsolutePath().normalize();
+        if (!classesDirectories.contains(directory))
+            throw new IllegalArgumentException("Not an output of this snapshot: " + directory);
+        List<Entry> result = new ArrayList<>();
+        for (Entry entry : entries) {
+            if (entry.classesDirectory().equals(directory)) {
+                String name = className(entry);
+                if (replaced.containsKey(name) || removed.contains(name)) continue;
+            }
+            result.add(entry);
+        }
+        replaced.forEach(
+                (name, bytecode) ->
+                        result.add(
+                                new Entry(
+                                        directory,
+                                        directory.resolve(name.replace('.', '/') + ".class"),
+                                        bytecode.clone(),
+                                        contentHash(bytecode))));
+        return new ClassFileSnapshot(classesDirectories, result);
+    }
+
+    /**
      * Class names whose class files mention one of {@code classNames} in their constant pool, as an
      * internal name ({@code a/b/C}, also inside descriptors and signatures) or a dotted name. A
      * mention of a longer name with the same prefix also counts, so the result may only be too

@@ -165,7 +165,14 @@ public final class JavaSemanticQueries {
             if (buildInputs == 0) return status("compiler_build_inputs_missing");
             for (int i = 0; i < buildInputs; i++) {
                 Path input = canonical(Path.of(required(settings, "buildInput.path." + i))); watched.add(input.toString());
-                if (!hash(input).equals(required(settings, "buildInput.sha256." + i))) return status("compiler_settings_stale");
+                if (!hash(input).equals(required(settings, "buildInput.sha256." + i))) {
+                    // A position lookup needs the settings of the present build. A compile for the
+                    // source overlay goes on with the captured ones and says so: a build file
+                    // changes in most merges, usually without changing what javac is given, and
+                    // a dependency the captured classpath lacks fails the compile.
+                    if (offset != -4) return status("compiler_settings_stale");
+                    request.put("settings_stale", true);
+                }
             }
             var compilerArguments = request.putArray("compiler_arguments");
             if (Boolean.parseBoolean(settings.getProperty("parameters", "false")) || arguments.contains("-parameters")) compilerArguments.add("-parameters");
@@ -248,7 +255,7 @@ public final class JavaSemanticQueries {
         if (!result.has("classes")) return result;
         if (!compileRequest(root, anchorFile, overlayBefore).equals(request)) return status("inputs_changed");
         ObjectNode answer = (ObjectNode) result;
-        for (String field : List.of("module", "source_set", "inputs_sha256", "proc", "generated_sources", "sources"))
+        for (String field : List.of("module", "source_set", "inputs_sha256", "proc", "generated_sources", "sources", "settings_stale"))
             if (request.has(field)) answer.set(field, request.get(field));
         return answer;
     }

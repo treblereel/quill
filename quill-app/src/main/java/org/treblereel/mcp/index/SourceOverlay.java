@@ -224,6 +224,8 @@ public final class SourceOverlay {
             ClassFileSnapshot result = disk;
             Set<String> classes = new TreeSet<>();
             List<String> files = new ArrayList<>();
+            // Compiled with settings captured before a build file changed.
+            Set<String> staleSettings = new TreeSet<>();
             for (Unit unit : ordered(units.values())) {
                 if (unit.files.isEmpty()) continue;
                 String reason = limit ? "limit" : unitFallback(root, unit, current);
@@ -281,6 +283,7 @@ public final class SourceOverlay {
                         if (known.startsWith(top + "$") && !replaced.containsKey(known))
                             dropped.add(known);
                     files.add(path);
+                    if (unit.request.path("settings_stale").asBoolean()) staleSettings.add(path);
                 }
                 classes.addAll(replaced.keySet());
                 result = result.overlay(unit.snapshotDirectory, replaced, dropped);
@@ -297,6 +300,7 @@ public final class SourceOverlay {
             metadata.set("files", JSON.valueToTree(new TreeSet<>(files)));
             metadata.set("classes", JSON.valueToTree(classes));
             metadata.set("removed", JSON.valueToTree(removed));
+            metadata.set("stale_settings", JSON.valueToTree(staleSettings));
             ObjectNode failed = metadata.putObject("fallback");
             for (var entry : fallback.entrySet()) {
                 String path = entry.getKey(), hash = current.get(path), known = base.get(path);
@@ -395,6 +399,7 @@ public final class SourceOverlay {
             result.put("files", overlay.path("files").size());
             result.put("classes", overlay.path("classes").size());
             result.put("removed", overlay.path("removed").size());
+            result.put("stale_settings", overlay.path("stale_settings").size());
             result.put("fallback", reasons);
             result.put("overlay_ms", overlay.path("overlay_ms").asLong());
         } catch (IOException | RuntimeException unavailable) {

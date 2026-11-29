@@ -144,24 +144,39 @@ class SourceOverlayTest {
         write(A, "package demo.a; public class A { public int one() { return 2; } }");
         update();
         assertEquals(SourceFileHashes.hash(root.resolve(A)), hashes().path(A).asText());
-        // The capture goes stale with its build file; the file was indexed at this content.
-        Files.writeString(root.resolve("a/pom.xml"), Files.readString(root.resolve("a/pom.xml")) + "\n");
+        // The capture is gone; the file was indexed at this content.
+        Files.delete(root.resolve("a/target/quill-java-main.properties"));
         update();
-        assertEquals("capture_unavailable", overlay().path("fallback").path(A).path("reason").asText());
+        JsonNode fallback = overlay().path("fallback").path(A);
+        assertEquals("capture_unavailable", fallback.path("reason").asText());
+        assertEquals("source_set_unknown", fallback.path("detail").asText());
         assertNotEquals(SourceFileHashes.hash(root.resolve(A)), hashes().path(A).asText());
         assertEquals(64, hashes().path(A).asText().length());
     }
 
+    /**
+     * caseflows (2026-11-29): 68 of 73 unbuilt sources had a build file changed since the capture,
+     * mostly a new module or dependency. They are compiled with the captured settings and marked.
+     */
     @Test
-    void staleCaptureFallsBackPerModule() throws Exception {
+    void aChangedBuildFileCompilesWithTheCapturedSettingsAndIsMarked() throws Exception {
         Files.writeString(root.resolve("a/pom.xml"), Files.readString(root.resolve("a/pom.xml")) + "\n");
-        write(A, "package demo.a; public class A { public int one() { return 2; } }");
+        write(A, "package demo.a; public class A { public int one() { return 2; } int later() { return 3; } }");
         write(B, "package demo.b; public class B { int run() { return 4; } int more() { return 5; } }");
         update();
         JsonNode overlay = overlay();
-        assertEquals("capture_unavailable", overlay.path("fallback").path(A).path("reason").asText());
-        assertEquals(B, overlay.path("files").get(0).asText());
+        assertEquals(0, overlay.path("fallback").size(), overlay.toString());
+        assertEquals(List.of(A), Json.MAPPER.convertValue(overlay.path("stale_settings"), List.class));
+        assertEquals(1, count("SELECT count(*) FROM class_members WHERE name = 'later'"));
         assertEquals(1, count("SELECT count(*) FROM class_members WHERE name = 'more'"));
+    }
+
+    @Test
+    void aDependencyTheCapturedClasspathLacksFallsBack() throws Exception {
+        Files.writeString(root.resolve("a/pom.xml"), Files.readString(root.resolve("a/pom.xml")) + "\n");
+        write(A, "package demo.a; public class A { public int one() { return new added.Dependency().value(); } }");
+        update();
+        assertEquals("compile_error", overlay().path("fallback").path(A).path("reason").asText());
     }
 
     @Test

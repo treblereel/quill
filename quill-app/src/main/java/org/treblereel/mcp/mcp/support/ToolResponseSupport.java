@@ -133,6 +133,13 @@ public final class ToolResponseSupport {
             node.put("files", overlay.path("files").size());
             node.put("fallback", overlay.path("fallback").size());
             node.set("targets", targets);
+            // A target compiled with settings captured before a build file changed: its facts
+            // hold unless that change altered what the compiler resolves.
+            java.util.Set<String> stale = new java.util.HashSet<>();
+            overlay.path("stale_settings").forEach(file -> stale.add(file.asText()));
+            var uncertain = JSON.createArrayNode();
+            targets.forEach(target -> { if (stale.contains(target.asText())) uncertain.add(target.asText()); });
+            if (!uncertain.isEmpty()) node.set("targets_built_with_earlier_settings", uncertain);
         } catch (java.io.IOException | RuntimeException unavailable) {
             org.treblereel.mcp.diagnostics.QuillLog.swallowed(unavailable);
         }

@@ -137,6 +137,23 @@ class ClassTargetResolverTest {
                 ReadQueryContext.readWithGraph(jdbi, readScope -> ClassTargetResolver.resolve(readScope, secondId)).cls().module());
     }
 
+    /** caseflows (2026-11-29): an agent passed the absolute source path its editor showed. */
+    @Test
+    void absoluteSourcePathUnderTheProjectResolvesToItsClass() {
+        Path project = tempDir.resolve("project").toAbsolutePath().normalize();
+        Jdbi jdbi = QuillDatabase.create(tempDir.resolve("index-absolute.db"));
+        IndexWriter.writeIncremental(jdbi, new IndexFixture()
+                .classes(List.of(current("io.acme.Service", "a"), current("io.other.Service", "b")))
+                .metadata(Map.of("indexed_at", "2026-09-16T00:00:00Z", "project_root", project.toString()))
+                .snapshot());
+        String absolute = project.resolve("b/src/main/java/io/other/Service.java").toString();
+
+        var lookup = ReadQueryContext.readWithGraph(jdbi, readScope -> ClassTargetResolver.resolve(readScope, absolute));
+
+        assertTrue(lookup.found(), String.valueOf(lookup.errorCode()));
+        assertEquals("io.other.Service", lookup.cls().className());
+    }
+
     private Jdbi database(List<ClassRecord> classes) {
         Jdbi jdbi = QuillDatabase.create(tempDir.resolve("index-" + System.nanoTime() + ".db"));
         IndexWriter.writeIncremental(jdbi, new IndexFixture()

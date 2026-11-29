@@ -30,11 +30,30 @@ public final class ClassTargetResolver {
 
     private ClassTargetResolver() {}
 
+    /** An absolute path inside the indexed project, as the path the index records; else null. */
+    private static String projectRelative(ReadQueryContext reader, String target) {
+        try {
+            if (target.indexOf('#') >= 0 || target.length() > 4096) return null;
+            java.nio.file.Path path = java.nio.file.Path.of(target);
+            if (!path.isAbsolute()) return null;
+            String root = reader.index.getMetadata().get("project_root");
+            if (root == null) return null;
+            java.nio.file.Path project = java.nio.file.Path.of(root).toAbsolutePath().normalize();
+            path = path.normalize();
+            if (!path.startsWith(project) || path.equals(project)) return null;
+            return project.relativize(path).toString().replace('\\', '/');
+        } catch (RuntimeException notAPath) {
+            return null;
+        }
+    }
+
     public static Lookup resolve(ReadQueryContext reader, String target) {
         if (target == null || target.isBlank()) {
             return Lookup.error("MISSING_TARGET", "Class target or symbol_id is required",
                     List.of(), List.of());
         }
+        String relative = projectRelative(reader, target);
+        if (relative != null) return resolve(reader, relative);
         try {
             var reference = SymbolContract.parse(target);
             if (reference.isPresent()) {

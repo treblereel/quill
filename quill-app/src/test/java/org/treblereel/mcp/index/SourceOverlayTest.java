@@ -437,6 +437,128 @@ class SourceOverlayTest {
         assertTrue(SourceOverlay.pending(root, metadataMap(), List.of(A)));
     }
 
+    /** A second top-level class the new source no longer declares leaves the index. */
+    @Test
+    void aSecondTopLevelClassRemovedFromItsSourceLeavesTheIndex() throws Exception {
+        write(A, "package demo.a; public class A { public int one() { return 1; } } class Extra {}");
+        build("a");
+        update();
+        assertEquals(1, count("SELECT count(*) FROM classes WHERE class_name = 'demo.a.Extra'"));
+        write(A, "package demo.a; public class A { public int one() { return 2; } }");
+        update();
+        assertEquals(0, count("SELECT count(*) FROM classes WHERE class_name = 'demo.a.Extra'"));
+    }
+
+    /** A jar replaced in place, as a SNAPSHOT is, compiles again. */
+    @Test
+    void aJarReplacedInPlaceCompilesAgain() throws Exception {
+        Path jar = jar("dep.jar", "package q; public class Dep { public static int value() { return 1; } }");
+        capture("a", jar);
+        write(A, "package demo.a; public class A { public int one() { return q.Dep.value(); } }");
+        update();
+        assertEquals(List.of(A), Json.MAPPER.convertValue(overlay().path("files"), List.class));
+        Files.delete(jar);
+        jar("dep.jar", "package q; public class Other {}");
+        update();
+        assertEquals("compile_error", overlay().path("fallback").path(A).path("reason").asText());
+    }
+
+    /** A source set that does not compile is not compiled again until its inputs change. */
+    @Test
+    void aCompileErrorIsNotCompiledAgainForTheSameInputs() throws Exception {
+        var real = org.treblereel.mcp.mcp.semantic.JavaSemanticQueries.sourceCompiler();
+        int[] calls = {0};
+        SourceOverlay.use(new SourceOverlay.Compiler() {
+            public JsonNode request(Path root, Path anchor, java.util.Map<Path, Path> before) {
+                return real.request(root, anchor, before);
+            }
+            public JsonNode compile(Path root, Path anchor, Path output, java.util.Map<Path, Path> before) {
+                calls[0]++;
+                return real.compile(root, anchor, output, before);
+            }
+        });
+        write(A, "package demo.a; public class A { public int one() { return missing(); } }");
+        update();
+        update();
+        assertEquals("compile_error", overlay().path("fallback").path(A).path("reason").asText());
+        assertEquals(1, calls[0]);
+    }
+
+    /** A source set compiled against one that fell back would rest on that set's stale classes. */
+    @Test
+    void aSetCompiledAgainstOneThatFellBackFallsBack() throws Exception {
+        write(A, "package demo.a; public class A { public int one() { return missing(); } }");
+        write(B, "package demo.b; public class B { int run() { return 9; } }");
+        update();
+        assertEquals("upstream_fallback", overlay().path("fallback").path(B).path("reason").asText());
+    }
+
+    /** The overlay directory is Quill's own: a link in it is not followed. */
+    @Test
+    void aLinkInTheOverlayDirectoryIsNotFollowed() throws Exception {
+        Path elsewhere = Files.createDirectories(temp.resolve("elsewhere"));
+        Files.createDirectories(root.resolve(".quill/source-overlay"));
+        Files.createSymbolicLink(root.resolve(".quill/source-overlay/a"), elsewhere);
+        write(A, "package demo.a; public class A { public int one() { return 2; } }");
+        update();
+        assertEquals("unsafe_output", overlay().path("fallback").path(A).path("reason").asText());
+        try (var files = Files.list(elsewhere)) {
+            assertEquals(0, files.count());
+        }
+    }
+
+    /** Lombok's field defaults change classes that carry no annotation at all. */
+    @Test
+    void lombokFieldDefaultsFallBack() throws Exception {
+        Files.writeString(root.resolve("lombok.config"), "lombok.fieldDefaults.defaultPrivate = true\n");
+        write(A, "package demo.a; public class A { public int one() { return 2; } }");
+        update();
+        assertEquals("processor_config", overlay().path("fallback").path(A).path("reason").asText());
+    }
+
+    /** An overlay that fails keeps the unbuilt sources as changes since the index. */
+    @Test
+    void aFailingOverlayKeepsTheSourcesChanged() throws Exception {
+        SourceOverlay.use(new SourceOverlay.Compiler() {
+            public JsonNode request(Path root, Path anchor, java.util.Map<Path, Path> before) {
+                throw new IllegalStateException("broken capture reader");
+            }
+            public JsonNode compile(Path root, Path anchor, Path output, java.util.Map<Path, Path> before) {
+                throw new IllegalStateException("broken capture reader");
+            }
+        });
+        write(A, "package demo.a; public class A { public int one() { return 2; } }");
+        update();
+        assertEquals("overlay_failed", overlay().path("fallback").path(A).path("reason").asText());
+        assertNotEquals(SourceFileHashes.hash(root.resolve(A)), hashes().path(A).asText());
+    }
+
+    private Path jar(String name, String source) throws Exception {
+        Path sources = Files.createDirectories(temp.resolve("jar-src-" + System.nanoTime()));
+        Path classes = Files.createDirectories(temp.resolve("jar-classes-" + System.nanoTime()));
+        String type = source.replaceAll("(?s).*class (\\w+).*", "$1");
+        Path file = Files.createDirectories(sources.resolve("q")).resolve(type + ".java");
+        Files.writeString(file, source);
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-d", classes.toString(), file.toString()));
+        Path jar = temp.resolve(name).toAbsolutePath();
+        try (var out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) {
+            out.putNextEntry(new java.util.jar.JarEntry("q/" + type + ".class"));
+            out.write(Files.readAllBytes(classes.resolve("q/" + type + ".class")));
+            out.closeEntry();
+        }
+        return jar;
+    }
+
+    /** A change that only deletes a source still asks for a run: its classes are in the index. */
+    @Test
+    void aDeletionAloneIsPending() throws Exception {
+        Files.delete(root.resolve(OTHER));
+        assertTrue(SourceOverlay.pending(root, metadataMap(), List.of(OTHER)));
+        update();
+        assertEquals(0, count("SELECT count(*) FROM classes WHERE class_name = 'demo.a.Other'"));
+        assertFalse(SourceOverlay.pending(root, metadataMap(), List.of(OTHER)));
+    }
+
     private void update() throws Exception {
         Path base = ProjectIndexStore.findBestAvailableDb(root);
         var result = ProjectInitializer.initializeLockedDetailed(root, true, false, base);

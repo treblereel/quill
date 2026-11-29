@@ -109,6 +109,7 @@ public final class SourceOverlay {
         Result identity = new Result(disk, current, null, 0);
         Compiler javac = compiler;
         if (baseMetadata == null || javac == null) return identity;
+        Set<String> candidates = new TreeSet<>();
         try {
             Path root = projectRoot.toRealPath();
             Map<String, String> base = strings(baseMetadata.get("source_input_hashes"));
@@ -117,7 +118,6 @@ public final class SourceOverlay {
             // A class written before the index was taken cannot hold a change made since.
             long indexedAt = java.time.Instant.parse(baseMetadata.get("indexed_at")).toEpochMilli();
 
-            Set<String> candidates = new TreeSet<>();
             for (var entry : current.entrySet())
                 if (entry.getKey().endsWith(".java")
                         && !entry.getKey().endsWith("/package-info.java")
@@ -214,8 +214,7 @@ public final class SourceOverlay {
                             removedClasses.computeIfAbsent(
                                     output.directory().toAbsolutePath().normalize(),
                                     ignored -> new TreeSet<>());
-                    for (String known : diskClasses)
-                        if (known.equals(top) || known.startsWith(top + "$")) names.add(known);
+                    names.addAll(declaredBy(output.directory(), top, diskClasses));
                     removed.add(path);
                 }
             }
@@ -233,6 +232,8 @@ public final class SourceOverlay {
             // Modules compiled because one they compile against changed a signature, and those of
             // them that could not be compiled against it.
             Set<String> unchecked = new TreeSet<>();
+            // Build outputs of source sets that fell back: compiled against, they are stale.
+            Set<Path> fellBack = new java.util.HashSet<>();
             List<Unit> round = ordered(units.values());
             for (int rounds = 0; !round.isEmpty(); rounds++) {
             // Build outputs whose classes the compile changed in more than code: what compiles
@@ -241,6 +242,11 @@ public final class SourceOverlay {
             for (Unit unit : round) {
                 if (unit.files.isEmpty() && !unit.downstream) continue;
                 String reason = limit ? "limit" : unitFallback(root, unit, current);
+                if (reason == null) {
+                    for (JsonNode entry : unit.request.path("classpath"))
+                        if (fellBack.contains(Path.of(entry.asText()))) reason = "upstream_fallback";
+                }
+                if (reason == null && !safeOverlay(root, unit)) reason = "unsafe_output";
                 JsonNode compiled = null;
                 if (reason == null) {
                     compiled = compile(javac, root, unit, done, disk.fingerprint());
@@ -258,6 +264,7 @@ public final class SourceOverlay {
                 if (reason != null) {
                     for (String path : unit.files) fallback.put(path, reason);
                     if (unit.downstream) unchecked.add(unit.module + ":" + unit.sourceSet);
+                    fellBack.add(unit.output);
                     continue;
                 }
                 unit.compiled = true;
@@ -313,9 +320,8 @@ public final class SourceOverlay {
                                     .replace('\\', '/')
                                     .replaceAll("\\.class$", "")
                                     .replace('/', '.');
-                    for (String known : diskClasses)
-                        if (known.startsWith(top + "$") && !replaced.containsKey(known))
-                            dropped.add(known);
+                    for (String known : declaredBy(unit.output, top, diskClasses))
+                        if (!replaced.containsKey(known)) dropped.add(known);
                     files.add(path);
                     if (unit.request.path("settings_stale").asBoolean()) staleSettings.add(path);
                 }
@@ -357,12 +363,53 @@ public final class SourceOverlay {
             metadata.put("overlay_ms", millis);
             return new Result(result, recorded, metadata.toString(), millis);
         } catch (IOException | RuntimeException unavailable) {
-            // Said aloud: a run that gives up here indexes the stale classes as they are.
-            QuillLog.info("Source overlay skipped: " + unavailable);
+            QuillLog.info("Source overlay failed: " + unavailable);
             QuillLog.swallowed(unavailable);
-            return identity;
+            return failed(disk, current, baseMetadata, candidates, unavailable, started);
         }
     }
+
+    /**
+     * A run that gave up: the stale classes are indexed as they are, and the sources it was
+     * looking at stay changes since the index, so a later run looks at them again.
+     */
+    private static Result failed(
+            ClassFileSnapshot disk,
+            Map<String, String> current,
+            Map<String, String> baseMetadata,
+            Set<String> candidates,
+            Exception cause,
+            long started) {
+        Map<String, String> known;
+        try {
+            known = strings(baseMetadata.get("source_input_hashes"));
+        } catch (IOException | RuntimeException unreadable) {
+            QuillLog.swallowed(unreadable);
+            known = null;
+        }
+        if (known == null || candidates.isEmpty()) return new Result(disk, current, null, 0);
+        Map<String, String> recorded = new TreeMap<>(current);
+        ObjectNode metadata = JSON.createObjectNode();
+        for (String field : List.of("units", "files", "classes", "removed", "stale_settings", "dependents"))
+            metadata.putArray(field);
+        ObjectNode fallback = metadata.putObject("fallback");
+        for (String path : candidates) {
+            String hash = current.get(path), base = known.get(path);
+            if (hash == null) continue;
+            if (base == null) recorded.remove(path);
+            else recorded.put(path, base.equals(hash) ? sha256("quill:unbuilt:" + hash) : base);
+            fallback.putObject(path)
+                    .put("reason", FAILED)
+                    .put("sha256", hash)
+                    .put("detail", cause.getClass().getSimpleName());
+        }
+        long millis = (System.nanoTime() - started) / 1_000_000L;
+        metadata.put("overlay_ms", millis);
+        return new Result(disk, recorded, metadata.toString(), millis);
+    }
+
+    /** A fallback reason of a run that failed as a whole; a later run looks again. */
+    static final String FAILED = "overlay_failed";
 
     /**
      * Whether two class files hold the same declarations and code. Debug tables are left out: a
@@ -393,6 +440,18 @@ public final class SourceOverlay {
         Compiler javac = compiler;
         if (changed == null || javac == null) return false;
         try {
+            // A deleted source the index still records: a run drops its classes, no compile needed.
+            Map<String, String> recorded = strings(metadata.get("source_input_hashes"));
+            Set<String> removed = new java.util.HashSet<>();
+            JSON.readTree(metadata.getOrDefault(METADATA, "{}"))
+                    .path("removed")
+                    .forEach(file -> removed.add(file.asText()));
+            for (String path : changed)
+                if (path.endsWith(".java")
+                        && !Files.exists(root.resolve(path))
+                        && recorded != null
+                        && recorded.containsKey(path)
+                        && !removed.contains(path)) return true;
             // Without a usable compiler capture a run could take nothing from sources.
             boolean compilable = false;
             for (String path : changed) {
@@ -414,7 +473,8 @@ public final class SourceOverlay {
                 }
                 String hash = org.treblereel.mcp.core.SourceFileHashes.hash(file);
                 if (!hash.equals(fallback.path(path).path("sha256").asText())) return true;
-                if (fallback.path(path).path("reason").asText().equals(TRANSIENT)) return true;
+                String reason = fallback.path(path).path("reason").asText();
+                if (reason.equals(TRANSIENT) || reason.equals(FAILED)) return true;
             }
             return false;
         } catch (Exception unavailable) {
@@ -531,7 +591,86 @@ public final class SourceOverlay {
                 }
             }
         }
+        if (!unit.request.path("proc").asText().equals("none")
+                && lombokChangesUnannotatedClasses(root, root.resolve(prefix.isEmpty() ? "." : prefix).normalize(), unit.sourceSet))
+            return "processor_config";
         return null;
+    }
+
+    private static final java.util.regex.Pattern FIELD_DEFAULTS =
+            java.util.regex.Pattern.compile(
+                    "(?m)^\\s*lombok\\.fieldDefaults\\.default(Private|Final)\\s*=\\s*true");
+
+    /**
+     * Whether a {@code lombok.config} that applies to the source set turns on field defaults,
+     * which change every class in scope without an annotation in its source.
+     */
+    private static boolean lombokChangesUnannotatedClasses(Path root, Path module, String set)
+            throws IOException {
+        List<Path> configs = new ArrayList<>();
+        for (Path directory = module; directory != null && directory.startsWith(root); directory = directory.getParent())
+            configs.add(directory.resolve("lombok.config"));
+        Path sources = module.resolve("src").resolve(set).resolve("java");
+        if (Files.isDirectory(sources)) {
+            try (var files = Files.walk(sources)) {
+                files.filter(file -> file.getFileName().toString().equals("lombok.config"))
+                        .forEach(configs::add);
+            }
+        }
+        for (Path config : configs)
+            if (Files.isRegularFile(config) && FIELD_DEFAULTS.matcher(Files.readString(config)).find())
+                return true;
+        return false;
+    }
+
+    /** Whether no directory on the way to the set's overlay output is a link. */
+    private static boolean safeOverlay(Path root, Unit unit) {
+        Path quill = root.resolve(".quill");
+        if (!unit.overlay.normalize().startsWith(quill)) return false;
+        for (Path step = unit.overlay.normalize(); step != null && step.startsWith(quill); step = step.getParent())
+            if (Files.isSymbolicLink(step)) return false;
+        return true;
+    }
+
+    /**
+     * The classes a source declared, as its classes in the build output name them: its top-level
+     * class, the classes nested in it, and other top-level classes whose SourceFile is that source.
+     */
+    private static Set<String> declaredBy(Path output, String top, Set<String> diskClasses) {
+        Set<String> result = new TreeSet<>();
+        int dot = top.lastIndexOf('.');
+        String packagePrefix = dot < 0 ? "" : top.substring(0, dot + 1);
+        String sourceFile = top.substring(dot + 1) + ".java";
+        for (String known : diskClasses) {
+            if (known.equals(top) || known.startsWith(top + "$")) {
+                result.add(known);
+                continue;
+            }
+            if (!known.startsWith(packagePrefix) || known.indexOf('.', packagePrefix.length()) >= 0)
+                continue;
+            Path file = output.resolve(known.replace('.', '/') + ".class");
+            try {
+                if (Files.isRegularFile(file) && sourceFile.equals(sourceFileOf(Files.readAllBytes(file))))
+                    result.add(known);
+            } catch (IOException | RuntimeException unreadable) {
+                QuillLog.swallowed(unreadable);
+            }
+        }
+        return result;
+    }
+
+    private static String sourceFileOf(byte[] bytes) {
+        String[] found = {null};
+        new org.objectweb.asm.ClassReader(bytes)
+                .accept(
+                        new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                            @Override
+                            public void visitSource(String source, String debug) {
+                                found[0] = source;
+                            }
+                        },
+                        org.objectweb.asm.ClassReader.SKIP_CODE | org.objectweb.asm.ClassReader.SKIP_FRAMES);
+        return found[0];
     }
 
     /** Compiles a source set, or reuses the classes an earlier run compiled from the same inputs. */
@@ -554,13 +693,22 @@ public final class SourceOverlay {
                         : root.resolve(unit.files.getFirst());
         JsonNode request = javac.request(root, anchor, before);
         if (!request.has("sources")) return request;
+        // A jar replaced in place keeps its path; its size and time tell the replacement apart.
+        StringBuilder jars = new StringBuilder();
+        for (JsonNode entry : request.path("classpath")) {
+            Path jar = Path.of(entry.asText());
+            if (Files.isRegularFile(jar))
+                jars.append(jar).append(' ').append(Files.size(jar)).append(' ')
+                        .append(Files.getLastModifiedTime(jar).toMillis()).append('\n');
+        }
         unit.key =
                 sha256(
                         request.path("inputs_sha256").asText()
                                 + "\n"
                                 + diskFingerprint
                                 + "\n"
-                                + dependencies);
+                                + dependencies
+                                + jars);
         Path keyFile = unit.overlay.resolveSibling("key.sha256");
         Path listing = unit.overlay.resolveSibling("compiled.json");
         if (Files.isRegularFile(keyFile)
@@ -570,8 +718,10 @@ public final class SourceOverlay {
         JsonNode compiled = javac.compile(root, anchor, unit.overlay, before);
         // A worker that timed out or died is started afresh by the next request.
         if (transientFailure(compiled)) compiled = javac.compile(root, anchor, unit.overlay, before);
-        if (compiled.has("classes") && compiled.path("status").asText().equals("ok")) {
-            ObjectNode kept = JSON.createObjectNode().put("status", "ok");
+        // An error is kept too: the same inputs fail the same way, and recompiling them would
+        // hold the index lock on every run.
+        if (compiled.has("classes") && Set.of("ok", "errors").contains(compiled.path("status").asText())) {
+            ObjectNode kept = JSON.createObjectNode().put("status", compiled.path("status").asText());
             kept.set("classes", compiled.path("classes"));
             kept.set("annotated", compiled.path("annotated"));
             Files.writeString(listing, kept.toString());

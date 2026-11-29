@@ -226,6 +226,8 @@ public final class SourceOverlay {
             List<String> files = new ArrayList<>();
             // Compiled with settings captured before a build file changed.
             Set<String> staleSettings = new TreeSet<>();
+            // Unchanged sources whose classes the compile wrote differently from the build.
+            Set<String> dependents = new TreeSet<>();
             for (Unit unit : ordered(units.values())) {
                 if (unit.files.isEmpty()) continue;
                 String reason = limit ? "limit" : unitFallback(root, unit, current);
@@ -257,12 +259,26 @@ public final class SourceOverlay {
                 }
                 Map<String, byte[]> replaced = new HashMap<>();
                 for (JsonNode item : compiled.path("classes")) {
-                    if (!absolute.containsKey(item.path("source").asText())) continue;
+                    String source = item.path("source").asText();
                     String name = item.path("name").asText();
-                    replaced.put(
-                            name,
+                    byte[] bytes =
                             Files.readAllBytes(
-                                    unit.overlay.resolve(name.replace('.', '/') + ".class")));
+                                    unit.overlay.resolve(name.replace('.', '/') + ".class"));
+                    if (absolute.containsKey(source)) {
+                        replaced.put(name, bytes);
+                        continue;
+                    }
+                    // A class of an unchanged source compiles differently when what it uses
+                    // changed: the bytes on disk still name the old members.
+                    if (annotated.contains(source) || !Path.of(source).startsWith(root)) continue;
+                    String path = relative(root, Path.of(source));
+                    if (!current.containsKey(path) || fallback.containsKey(path)) continue;
+                    Path built = unit.output.resolve(name.replace('.', '/') + ".class");
+                    if (!Files.isRegularFile(built)
+                            || java.util.Arrays.equals(bytes, Files.readAllBytes(built))) continue;
+                    replaced.put(name, bytes);
+                    dependents.add(path);
+                    if (unit.request.path("settings_stale").asBoolean()) staleSettings.add(path);
                 }
                 // A nested class the new source no longer declares is still in the output.
                 Set<String> dropped =
@@ -301,6 +317,7 @@ public final class SourceOverlay {
             metadata.set("classes", JSON.valueToTree(classes));
             metadata.set("removed", JSON.valueToTree(removed));
             metadata.set("stale_settings", JSON.valueToTree(staleSettings));
+            metadata.set("dependents", JSON.valueToTree(dependents));
             ObjectNode failed = metadata.putObject("fallback");
             for (var entry : fallback.entrySet()) {
                 String path = entry.getKey(), hash = current.get(path), known = base.get(path);

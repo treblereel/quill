@@ -112,6 +112,30 @@ class SourceOverlayTest {
         assertNotEquals("", before);
     }
 
+    /**
+     * A class whose source did not change still changes when what it calls does: its bytes on disk
+     * name a method that no longer exists, so the compile's own bytes are taken for it too.
+     */
+    @Test
+    void anUnchangedCallerOfAChangedSignatureIsTakenFromTheCompile() throws Exception {
+        write(OTHER, "package demo.a; public class Other { long other() { return new A().one(); } }");
+        write(B, "package demo.b; public class B { int run() { return 4; } }");
+        build("a");
+        build("b");
+        update();
+        assertEquals(1, count("SELECT count(*) FROM method_calls WHERE to_method = 'one' AND to_descriptor = '()I'"));
+        write(A, "package demo.a; public class A { public long one() { return 1; } }");
+        update();
+        assertEquals(0, count("SELECT count(*) FROM method_calls WHERE to_method = 'one' AND to_descriptor = '()I'"));
+        assertEquals(1, count("SELECT count(*) FROM method_calls WHERE to_method = 'one' AND to_descriptor = '()J'"));
+        JsonNode overlay = overlay();
+        assertEquals(List.of(A), Json.MAPPER.convertValue(overlay.path("files"), List.class));
+        assertEquals(List.of(OTHER), Json.MAPPER.convertValue(overlay.path("dependents"), List.class));
+        Files.copy(ProjectIndexStore.findBestAvailableDb(root), snapshots.resolve("overlay.db"));
+        build("a");
+        assertEqualToFresh();
+    }
+
     @Test
     void dependentModuleCompilesAgainstTheOverlay() throws Exception {
         write(A, "package demo.a; public class A { public int one() { return 1; } public int newOne() { return 2; } }");

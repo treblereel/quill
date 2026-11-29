@@ -137,6 +137,7 @@ public final class ToolResponseSupport {
             var overlay = JSON.readTree(recorded);
             java.util.Set<String> files = new java.util.HashSet<>();
             overlay.path("files").forEach(file -> files.add(file.asText()));
+            overlay.path("dependents").forEach(file -> files.add(file.asText()));
             var targets = JSON.createArrayNode();
             for (String source : targetSources)
                 if (source != null && files.contains(normalize(source)))

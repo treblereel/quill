@@ -84,6 +84,8 @@ public final class SourceOverlay {
         final List<String> files = new ArrayList<>();
         String key;
         boolean compiled;
+        /** Has no unbuilt source; compiled because a module it compiles against changed its API. */
+        boolean downstream;
 
         Unit(String module, String sourceSet, JsonNode request, Path output,
                 Path snapshotDirectory, Path overlay) {
@@ -228,14 +230,25 @@ public final class SourceOverlay {
             Set<String> staleSettings = new TreeSet<>();
             // Unchanged sources whose classes the compile wrote differently from the build.
             Set<String> dependents = new TreeSet<>();
-            for (Unit unit : ordered(units.values())) {
-                if (unit.files.isEmpty()) continue;
+            // Modules compiled because one they compile against changed a signature, and those of
+            // them that could not be compiled against it.
+            Set<String> unchecked = new TreeSet<>();
+            List<Unit> round = ordered(units.values());
+            for (int rounds = 0; !round.isEmpty(); rounds++) {
+            // Build outputs whose classes the compile changed in more than code: what compiles
+            // against them may compile differently too.
+            Set<Path> apiChanged = new java.util.HashSet<>();
+            for (Unit unit : round) {
+                if (unit.files.isEmpty() && !unit.downstream) continue;
                 String reason = limit ? "limit" : unitFallback(root, unit, current);
                 JsonNode compiled = null;
                 if (reason == null) {
                     compiled = compile(javac, root, unit, done, disk.fingerprint());
                     if (!compiled.has("classes")) {
-                        reason = "capture_unavailable";
+                        reason =
+                                transientFailure(compiled)
+                                        ? TRANSIENT
+                                        : "capture_unavailable";
                         for (String path : unit.files)
                             details.put(path, compiled.path("status").asText());
                     }
@@ -244,6 +257,7 @@ public final class SourceOverlay {
                 }
                 if (reason != null) {
                     for (String path : unit.files) fallback.put(path, reason);
+                    if (unit.downstream) unchecked.add(unit.module + ":" + unit.sourceSet);
                     continue;
                 }
                 unit.compiled = true;
@@ -264,8 +278,11 @@ public final class SourceOverlay {
                     byte[] bytes =
                             Files.readAllBytes(
                                     unit.overlay.resolve(name.replace('.', '/') + ".class"));
+                    Path built = unit.output.resolve(name.replace('.', '/') + ".class");
                     if (absolute.containsKey(source)) {
                         replaced.put(name, bytes);
+                        if (Files.isRegularFile(built) && !sameApi(bytes, Files.readAllBytes(built)))
+                            apiChanged.add(unit.output);
                         continue;
                     }
                     // A class of an unchanged source compiles differently when what it uses
@@ -273,9 +290,10 @@ public final class SourceOverlay {
                     if (annotated.contains(source) || !Path.of(source).startsWith(root)) continue;
                     String path = relative(root, Path.of(source));
                     if (!current.containsKey(path) || fallback.containsKey(path)) continue;
-                    Path built = unit.output.resolve(name.replace('.', '/') + ".class");
-                    if (!Files.isRegularFile(built)
-                            || sameCode(bytes, Files.readAllBytes(built))) continue;
+                    if (!Files.isRegularFile(built)) continue;
+                    byte[] before = Files.readAllBytes(built);
+                    if (sameCode(bytes, before)) continue;
+                    if (!sameApi(bytes, before)) apiChanged.add(unit.output);
                     replaced.put(name, bytes);
                     dependents.add(path);
                     if (unit.request.path("settings_stale").asBoolean()) staleSettings.add(path);
@@ -305,6 +323,11 @@ public final class SourceOverlay {
                 result = result.overlay(unit.snapshotDirectory, replaced, dropped);
                 removedClasses.remove(unit.snapshotDirectory);
             }
+            round =
+                    apiChanged.isEmpty() || rounds >= MAX_DOWNSTREAM_ROUNDS
+                            ? List.of()
+                            : ordered(downstream(root, discovery, javac, current, units, apiChanged));
+            }
             for (var entry : removedClasses.entrySet())
                 if (!entry.getValue().isEmpty())
                     result = result.overlay(entry.getKey(), Map.of(), entry.getValue());
@@ -318,6 +341,7 @@ public final class SourceOverlay {
             metadata.set("removed", JSON.valueToTree(removed));
             metadata.set("stale_settings", JSON.valueToTree(staleSettings));
             metadata.set("dependents", JSON.valueToTree(dependents));
+            if (!unchecked.isEmpty()) metadata.set("dependents_unchecked", JSON.valueToTree(unchecked));
             ObjectNode failed = metadata.putObject("fallback");
             for (var entry : fallback.entrySet()) {
                 String path = entry.getKey(), hash = current.get(path), known = base.get(path);
@@ -390,6 +414,7 @@ public final class SourceOverlay {
                 }
                 String hash = org.treblereel.mcp.core.SourceFileHashes.hash(file);
                 if (!hash.equals(fallback.path(path).path("sha256").asText())) return true;
+                if (fallback.path(path).path("reason").asText().equals(TRANSIENT)) return true;
             }
             return false;
         } catch (Exception unavailable) {
@@ -522,7 +547,11 @@ public final class SourceOverlay {
                 dependencies.append(earlier.key).append('\n');
             }
         }
-        Path anchor = root.resolve(unit.files.getFirst());
+        // A downstream set has no unbuilt source; any of its sources names it.
+        Path anchor =
+                unit.files.isEmpty()
+                        ? Path.of(unit.sources.iterator().next())
+                        : root.resolve(unit.files.getFirst());
         JsonNode request = javac.request(root, anchor, before);
         if (!request.has("sources")) return request;
         unit.key =
@@ -539,6 +568,8 @@ public final class SourceOverlay {
                 && Files.readString(keyFile).equals(unit.key)) return JSON.readTree(listing.toFile());
         Files.deleteIfExists(keyFile);
         JsonNode compiled = javac.compile(root, anchor, unit.overlay, before);
+        // A worker that timed out or died is started afresh by the next request.
+        if (transientFailure(compiled)) compiled = javac.compile(root, anchor, unit.overlay, before);
         if (compiled.has("classes") && compiled.path("status").asText().equals("ok")) {
             ObjectNode kept = JSON.createObjectNode().put("status", "ok");
             kept.set("classes", compiled.path("classes"));
@@ -547,6 +578,119 @@ public final class SourceOverlay {
             Files.writeString(keyFile, unit.key);
         }
         return compiled;
+    }
+
+    private static final int MAX_DOWNSTREAM_ROUNDS = 3;
+    private static final int MAX_DOWNSTREAM_UNITS = 50;
+
+    /**
+     * Captured source sets not compiled yet whose classpath holds one of {@code changed}: their
+     * classes on disk were compiled against signatures that are gone. They join {@code units}.
+     */
+    private static List<Unit> downstream(
+            Path root,
+            ProjectLayout.ClassesDiscovery discovery,
+            Compiler javac,
+            Map<String, String> current,
+            Map<String, Unit> units,
+            Set<Path> changed)
+            throws IOException {
+        List<Unit> found = new ArrayList<>();
+        long existing = units.values().stream().filter(unit -> unit.downstream).count();
+        for (var output : discovery.outputs()) {
+            if (existing + found.size() >= MAX_DOWNSTREAM_UNITS) break;
+            if (!Files.isDirectory(output.moduleDirectory())) continue;
+            String module = relative(root, output.moduleDirectory());
+            String set = output.sourceSet();
+            if (units.containsKey(module + ":" + set)) continue;
+            String inside = (module.equals(".") ? "" : module + "/") + "src/" + set + "/java/";
+            String anchor = null;
+            for (String path : current.keySet())
+                if (path.startsWith(inside)
+                        && path.endsWith(".java")
+                        && !path.endsWith("/package-info.java")
+                        && !path.endsWith("/module-info.java")) {
+                    anchor = path;
+                    break;
+                }
+            if (anchor == null) continue;
+            JsonNode request = javac.request(root, root.resolve(anchor), Map.of());
+            if (!request.has("sources")) continue;
+            boolean compilesAgainst = false;
+            for (JsonNode entry : request.path("classpath"))
+                if (changed.contains(Path.of(entry.asText()))) compilesAgainst = true;
+            if (!compilesAgainst) continue;
+            Path snapshotDirectory =
+                    output(discovery, Path.of(request.path("module").asText()), set);
+            if (snapshotDirectory == null || !Files.isDirectory(snapshotDirectory)) continue;
+            Unit unit =
+                    new Unit(
+                            module,
+                            set,
+                            request,
+                            snapshotDirectory.toRealPath(),
+                            snapshotDirectory,
+                            root.resolve(DIRECTORY)
+                                    .resolve(module.equals(".") ? "_root" : module)
+                                    .resolve(set)
+                                    .resolve("classes"));
+            unit.downstream = true;
+            units.put(module + ":" + set, unit);
+            found.add(unit);
+        }
+        return found;
+    }
+
+    /**
+     * Whether two class files declare the same non-private members with the same signatures and
+     * constants: what another module's compile can see of them.
+     */
+    static boolean sameApi(byte[] first, byte[] second) {
+        try {
+            return java.util.Arrays.equals(api(first), api(second));
+        } catch (RuntimeException unreadable) {
+            QuillLog.swallowed(unreadable);
+            return false;
+        }
+    }
+
+    private static byte[] api(byte[] bytes) {
+        var writer = new org.objectweb.asm.ClassWriter(0);
+        int hidden = org.objectweb.asm.Opcodes.ACC_PRIVATE | org.objectweb.asm.Opcodes.ACC_SYNTHETIC;
+        var visible =
+                new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9, writer) {
+                    @Override
+                    public org.objectweb.asm.FieldVisitor visitField(
+                            int access, String name, String descriptor, String signature, Object value) {
+                        return (access & hidden) != 0
+                                ? null
+                                : super.visitField(access, name, descriptor, signature, value);
+                    }
+
+                    @Override
+                    public org.objectweb.asm.MethodVisitor visitMethod(
+                            int access, String name, String descriptor, String signature, String[] exceptions) {
+                        return (access & hidden) != 0
+                                ? null
+                                : super.visitMethod(access, name, descriptor, signature, exceptions);
+                    }
+                };
+        new org.objectweb.asm.ClassReader(bytes)
+                .accept(
+                        visible,
+                        org.objectweb.asm.ClassReader.SKIP_CODE
+                                | org.objectweb.asm.ClassReader.SKIP_DEBUG
+                                | org.objectweb.asm.ClassReader.SKIP_FRAMES);
+        return writer.toByteArray();
+    }
+
+    /** A fallback reason that says nothing about the source: a later run compiles it again. */
+    static final String TRANSIENT = "compile_unavailable";
+
+    private static boolean transientFailure(JsonNode compiled) {
+        return !compiled.has("classes")
+                && Set.of("timeout", "worker_unavailable", "interrupted")
+                        .contains(compiled.path("status").asText());
     }
 
     /** Source sets a later one compiles against come first. */

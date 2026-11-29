@@ -153,6 +153,35 @@ class SourceOverlayTest {
         assertEquals(before, classHashes().path("demo.a.Other").asText());
     }
 
+    /**
+     * A module with no changed source still calls the old members of a changed module in its
+     * bytes on disk: when a signature changed, the modules compiled against it are compiled too.
+     */
+    @Test
+    void anUnchangedModuleCallingAChangedSignatureIsTakenFromTheCompile() throws Exception {
+        write(B, "package demo.b; public class B { long run() { return new demo.a.A().one(); } }");
+        build("a");
+        build("b");
+        update();
+        write(A, "package demo.a; public class A { public long one() { return 1; } }");
+        update();
+        assertEquals(0, count("SELECT count(*) FROM method_calls WHERE to_method = 'one' AND to_descriptor = '()I'"));
+        assertEquals(1, count("SELECT count(*) FROM method_calls WHERE to_method = 'one' AND to_descriptor = '()J'"));
+        assertEquals(List.of(B), Json.MAPPER.convertValue(overlay().path("dependents"), List.class));
+        Files.copy(ProjectIndexStore.findBestAvailableDb(root), snapshots.resolve("overlay.db"));
+        build("a");
+        build("b");
+        assertEqualToFresh();
+    }
+
+    /** A change that leaves every signature as it was compiles no other module. */
+    @Test
+    void aChangeInsideAMethodBodyCompilesNoOtherModule() throws Exception {
+        write(A, "package demo.a; public class A { public int one() { return 42; } }");
+        update();
+        assertEquals(List.of("a:main"), Json.MAPPER.convertValue(overlay().path("units"), List.class));
+    }
+
     @Test
     void dependentModuleCompilesAgainstTheOverlay() throws Exception {
         write(A, "package demo.a; public class A { public int one() { return 1; } public int newOne() { return 2; } }");
@@ -368,6 +397,44 @@ class SourceOverlayTest {
             release.countDown();
             holder.join();
         }
+    }
+
+    /** A worker that died or timed out once is asked again; a closed registry can kill it. */
+    @Test
+    void aWorkerThatFailsOnceIsAskedAgain() throws Exception {
+        var real = org.treblereel.mcp.mcp.semantic.JavaSemanticQueries.sourceCompiler();
+        int[] calls = {0};
+        SourceOverlay.use(new SourceOverlay.Compiler() {
+            public JsonNode request(Path root, Path anchor, java.util.Map<Path, Path> before) {
+                return real.request(root, anchor, before);
+            }
+            public JsonNode compile(Path root, Path anchor, Path output, java.util.Map<Path, Path> before) {
+                return calls[0]++ == 0
+                        ? Json.MAPPER.createObjectNode().put("status", "timeout")
+                        : real.compile(root, anchor, output, before);
+            }
+        });
+        write(A, "package demo.a; public class A { public int one() { return 2; } }");
+        update();
+        assertEquals(List.of(A), Json.MAPPER.convertValue(overlay().path("files"), List.class));
+    }
+
+    /** A compiler that stays unavailable is not a verdict on the source: a later run tries again. */
+    @Test
+    void anUnavailableCompilerLeavesTheSourcePending() throws Exception {
+        var real = org.treblereel.mcp.mcp.semantic.JavaSemanticQueries.sourceCompiler();
+        SourceOverlay.use(new SourceOverlay.Compiler() {
+            public JsonNode request(Path root, Path anchor, java.util.Map<Path, Path> before) {
+                return real.request(root, anchor, before);
+            }
+            public JsonNode compile(Path root, Path anchor, Path output, java.util.Map<Path, Path> before) {
+                return Json.MAPPER.createObjectNode().put("status", "worker_unavailable");
+            }
+        });
+        write(A, "package demo.a; public class A { public int one() { return 2; } }");
+        update();
+        assertEquals("compile_unavailable", overlay().path("fallback").path(A).path("reason").asText());
+        assertTrue(SourceOverlay.pending(root, metadataMap(), List.of(A)));
     }
 
     private void update() throws Exception {

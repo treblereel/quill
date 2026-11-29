@@ -72,7 +72,8 @@ public final class BuildStatusInspector {
         var discovery = ProjectLayout.discoverClassesDirs(root, false);
         // Share content validation only within this observation; later observations re-read every input.
         Map<Path, ObjectNode> observed = new java.util.HashMap<>();
-        var compiled = CompiledOutputInspector.capture(root, discovery, observed);
+        var compiled = CompiledOutputInspector.capture(root, discovery, observed)
+                .covering(SourceOverlay.coveredModules(root, metadata));
         var integration = BuildIntegrationInstaller.inspect(root);
         Map<Path, Long> times = new java.util.HashMap<>();
         for (Path output : discovery.classesDirectories()) {

@@ -71,6 +71,7 @@ public final class ToolResponseSupport {
             metaNode.put("stale_warning", false);
             metaNode.put("stale_scope", "current");
             metaNode.put("answer_confidence", "high");
+            appendSourceOverlay(reader, metaNode, targetSources, false);
             appendRecovery(reader, metaNode);
             return;
         }
@@ -95,6 +96,7 @@ public final class ToolResponseSupport {
         metaNode.put("structure_stale", meta.structureStale());
         metaNode.set("stale_reasons", JSON.valueToTree(meta.staleReasons()));
         metaNode.put("stale_warning", meta.staleWarning());
+        appendSourceOverlay(reader, metaNode, targetSources, true);
         String projectRoot = reader.index.getMetadata().get("project_root");
         if (unrelatedChanges(reader, root, metaNode, meta, projectRoot, targetSources)) {
             appendRecovery(reader, metaNode);
@@ -102,6 +104,38 @@ public final class ToolResponseSupport {
         }
         appendStaleScope(reader, metaNode, meta, projectRoot, targetSource, targetModule);
         appendRecovery(reader, metaNode);
+    }
+
+    /**
+     * What the generation took from sources nobody built in this checkout, and which of the
+     * answer's targets are among them: their facts come from classes Quill compiled itself. A
+     * current answer says so only when it is about such a target.
+     */
+    private static void appendSourceOverlay(
+            ReadQueryContext reader,
+            ObjectNode metaNode,
+            List<String> targetSources,
+            boolean always) {
+        String recorded =
+                reader.index.getMetadata().get(org.treblereel.mcp.index.SourceOverlay.METADATA);
+        if (recorded == null) return;
+        try {
+            var overlay = JSON.readTree(recorded);
+            java.util.Set<String> files = new java.util.HashSet<>();
+            overlay.path("files").forEach(file -> files.add(file.asText()));
+            var targets = JSON.createArrayNode();
+            for (String source : targetSources)
+                if (source != null && files.contains(normalize(source)))
+                    targets.add(normalize(source));
+            if (!always && targets.isEmpty()) return;
+            var node = metaNode.putObject("source_overlay");
+            node.put("classes", overlay.path("classes").size());
+            node.put("files", overlay.path("files").size());
+            node.put("fallback", overlay.path("fallback").size());
+            node.set("targets", targets);
+        } catch (java.io.IOException | RuntimeException unavailable) {
+            org.treblereel.mcp.diagnostics.QuillLog.swallowed(unavailable);
+        }
     }
 
     /**

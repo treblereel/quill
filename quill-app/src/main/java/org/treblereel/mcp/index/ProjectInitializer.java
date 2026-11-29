@@ -590,8 +590,12 @@ public class ProjectInitializer {
                 initialHead,
                 initialWorktree,
                 initialInputFingerprint,
-                staleTestOutputs);
+                staleTestOutputs,
+                new java.util.concurrent.atomic.AtomicReference<>());
     }
+
+    /** What the source overlay gave a run, and the fingerprint of the outputs as they are on disk. */
+    private record OverlayState(SourceOverlay.Result result, String diskFingerprint) {}
 
     /** What one preparation run works from: the request and the project layout it found. */
     private record Run(
@@ -617,7 +621,13 @@ public class ProjectInitializer {
             String initialHead,
             WorktreeInspector.Snapshot initialWorktree,
             String initialInputFingerprint,
-            java.util.concurrent.Future<List<Path>> staleTestOutputs) {
+            java.util.concurrent.Future<List<Path>> staleTestOutputs,
+            java.util.concurrent.atomic.AtomicReference<OverlayState> overlay) {
+
+        /** The source hashes a generation records: a source Quill could not compile keeps its old one. */
+        Map<String, String> recordedInputHashes() {
+            return overlay.get() == null ? inputHashes : overlay.get().result().inputHashes();
+        }
 
         InitializationResult failure(FailureReason reason, String message) {
             return InitializationResult.failure(reason, message, startedAtNanos);
@@ -648,7 +658,11 @@ public class ProjectInitializer {
                     dbPath.resolveSibling(
                             "." + dbPath.getFileName() + "." + UUID.randomUUID() + ".tmp"),
                     ProjectLayout.computeStateFingerprint(
-                            run.root(), run.classesDirs(), classFiles.fingerprint()));
+                            run.root(),
+                            run.classesDirs(),
+                            run.overlay().get() == null
+                                    ? classFiles.fingerprint()
+                                    : run.overlay().get().diskFingerprint()));
         }
     }
 
@@ -691,7 +705,11 @@ public class ProjectInitializer {
                 Integer.toString(worktree.structuralChanges().size()));
         metadata.put("compiled_before_index", Boolean.toString(run.compiledBeforeIndex()));
         metadata.put("java_source_hashes", toJson(run.javaSourceHashes()));
-        metadata.put("source_input_hashes", toJson(run.inputHashes()));
+        metadata.put("source_input_hashes", toJson(run.recordedInputHashes()));
+        OverlayState overlay = run.overlay().get();
+        if (overlay != null && overlay.result().metadata() != null)
+            metadata.put(SourceOverlay.METADATA, overlay.result().metadata());
+        else metadata.remove(SourceOverlay.METADATA);
         metadata.put("module_contexts", Integer.toString(run.moduleDirectories().size()));
         metadata.put(
                 "discovered_module_count",
@@ -775,26 +793,45 @@ public class ProjectInitializer {
                             indexWanted.join();
                             return DependencyIndexer.index(classpath);
                         })) {
-            ClassFileSnapshot classFiles = ClassFileSnapshot.capture(run.classesDirs());
+            ClassFileSnapshot diskClassFiles = ClassFileSnapshot.capture(run.classesDirs());
             timings.finish("class_snapshot");
+            DatabaseDelta.Base deltaBase = DatabaseDelta.read(incrementalBase);
+            timings.finish("delta_base_read");
+            // Sources nobody built here are compiled by Quill; their classes replace the stale
+            // ones for this run only. The outputs on disk stay the state the generation names.
+            SourceOverlay.Result overlay =
+                    SourceOverlay.apply(
+                            root,
+                            run.classesDiscovery(),
+                            diskClassFiles,
+                            run.inputHashes(),
+                            deltaBase == null ? null : deltaBase.metadata());
+            run.overlay().set(new OverlayState(overlay, diskClassFiles.fingerprint()));
+            if (overlay.metadata() != null) {
+                QuillLog.info("Source overlay: " + overlay.metadata());
+                var trace = org.treblereel.mcp.diagnostics.DebugTrace.start("source_overlay");
+                trace.event("source_overlay", SourceOverlay.summary(overlay.metadata()));
+                trace.close();
+            }
+            timings.finish("source_overlay");
+            ClassFileSnapshot classFiles = overlay.classFiles();
             if (commitOnly
                     && !ProjectUpdater.compiledInputsMatch(
                             root,
                             incrementalBase,
                             run.classesDirs(),
-                            classFiles.fingerprint(),
-                            run.inputHashes()))
+                            diskClassFiles.fingerprint(),
+                            run.recordedInputHashes()))
                 return run.failure(
                         FailureReason.WORKTREE_CHANGED,
                         "Compiled inputs changed during commit refresh; previous generation retained");
             SortedMap<String, String> classHashes = classFiles.classHashes();
             java.util.function.Supplier<DependencyIndexer.DependencyIndexResult> dependencies =
                     dependencyTask::await;
-            DatabaseDelta.Base deltaBase = DatabaseDelta.read(incrementalBase);
-            timings.finish("delta_base_read");
             if (deltaBase != null
                     && classHashes.equals(deltaBase.classHashes())
-                    && new TreeMap<>(run.inputHashes()).equals(deltaBase.sourceInputHashes())) {
+                    && new TreeMap<>(run.recordedInputHashes())
+                            .equals(deltaBase.sourceInputHashes())) {
                 DependencyIndexer.Classpath classpath =
                         awaitClasspath(classpathReady, dependencyTask);
                 Map<String, String> inputs =
@@ -1081,7 +1118,7 @@ public class ProjectInitializer {
                         scan.deltaBase(),
                         scan.classFiles(),
                         scan.classHashes(),
-                        run.inputHashes(),
+                        run.recordedInputHashes(),
                         scan.index(),
                         classIds);
         if (plan != null)

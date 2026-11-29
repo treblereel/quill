@@ -91,6 +91,8 @@ public class QuillTopCommand implements Callable<Integer> {
     boolean telemetry;
 
     public static void main(String[] args) {
+        org.treblereel.mcp.index.SourceOverlay.use(
+                org.treblereel.mcp.mcp.semantic.JavaSemanticQueries.sourceCompiler());
         CommandLine commandLine = new CommandLine(new QuillTopCommand());
         commandLine.setExecutionExceptionHandler(
                 (error, command, parseResult) -> {

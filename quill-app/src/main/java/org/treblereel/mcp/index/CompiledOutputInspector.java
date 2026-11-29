@@ -69,7 +69,7 @@ public final class CompiledOutputInspector {
         return inspect(root,modules,ProjectLayout.discoverClassesDirs(root,false));
     }
     static Report inspect(Path root,java.util.Collection<String> modules,ProjectLayout.ClassesDiscovery discovery) {
-        return capture(root, discovery).inspect(modules);
+        return capture(root, discovery).covering(SourceOverlay.coveredModules(root)).inspect(modules);
     }
 
     public record Module(long content, long buildInput, long output, boolean hasOutput,
@@ -86,6 +86,23 @@ public final class CompiledOutputInspector {
             this(modules, sharedBuildInput, metadataOnly, List.of());
         }
         public Snapshot { modules = Map.copyOf(modules); sourceSets = List.copyOf(sourceSets); }
+        /**
+         * This snapshot with the given modules counted as compiled: the index took their unbuilt
+         * sources from source, so their older build output is not what it rests on.
+         */
+        public Snapshot covering(java.util.Set<String> covered) {
+            if (covered.isEmpty()) return this;
+            Map<String, Module> result = new LinkedHashMap<>(modules);
+            for (String name : covered) {
+                Module module = result.get(name);
+                if (module == null || !module.hasOutput()) continue;
+                var evidence = org.treblereel.mcp.core.Json.MAPPER.createObjectNode()
+                        .put("status", "matching").put("basis", "source_overlay");
+                result.put(name, new Module(module.content(), module.buildInput(), module.output(),
+                        module.hasOutput(), evidence, module.requiresClasses()));
+            }
+            return new Snapshot(result, sharedBuildInput, metadataOnly, sourceSets);
+        }
         public Report inspect(java.util.Collection<String> selected) {
             if (metadataOnly) return new Report(State.NOT_APPLICABLE, List.of());
             var scoped = modules.entrySet().stream()

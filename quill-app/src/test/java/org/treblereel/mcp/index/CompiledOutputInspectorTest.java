@@ -178,4 +178,15 @@ class CompiledOutputInspectorTest {
         assertEquals(CompiledOutputInspector.State.STALE, stale.state());
         assertEquals(java.util.List.of("service"), stale.staleModules());
     }
+    @org.junit.jupiter.api.Test
+    void aModuleTheIndexTookFromSourceIsNotStale() {
+        var module = new CompiledOutputInspector.Module(200, 0, 100, true);
+        var snapshot = new CompiledOutputInspector.Snapshot(java.util.Map.of("a", module, "b", module), 0, false);
+        org.junit.jupiter.api.Assertions.assertEquals(java.util.List.of("a", "b"), snapshot.inspect(null).staleModules());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                java.util.List.of("b"), snapshot.covering(java.util.Set.of("a")).inspect(null).staleModules());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                CompiledOutputInspector.State.FRESH,
+                snapshot.covering(java.util.Set.of("a", "b")).inspect(null).state());
+    }
 }

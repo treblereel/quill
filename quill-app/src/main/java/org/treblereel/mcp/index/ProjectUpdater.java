@@ -65,9 +65,43 @@ public final class ProjectUpdater {
         }
     }
 
-    private static Map<String, String> metadata(Path database) {
+    static Map<String, String> metadata(Path database) {
         return QuillDatabase.open(database)
                 .withHandle(handle -> new IndexRepository(handle).getMetadata());
+    }
+
+    /**
+     * Called by background preparation when sources changed and nobody built them here: a run
+     * that compiles them itself. False when nothing new can be taken from sources.
+     */
+    public static boolean updateFromSources(Path root, List<String> changedSources) {
+        Path normalized = root.toAbsolutePath().normalize();
+        try {
+            return ProjectIndexLock.withLock(
+                    normalized,
+                    () -> {
+                        Path base = ProjectIndexStore.findBestAvailableDb(normalized);
+                        if (base == null) return false;
+                        Map<String, String> metadata = metadata(base);
+                        if (!SourceOverlay.pending(normalized, metadata, changedSources))
+                            return false;
+                        QuillLog.info(
+                                "Indexing sources nobody built in this checkout; no build is started.");
+                        var result =
+                                ProjectInitializer.initializeLockedDetailed(
+                                        normalized,
+                                        true,
+                                        Boolean.parseBoolean(metadata.get("compiled_before_index")),
+                                        base,
+                                        false);
+                        if (!result.successful())
+                            throw new IllegalStateException(result.diagnostic());
+                        return true;
+                    });
+        } catch (IOException failure) {
+            throw new IllegalStateException(
+                    "Could not lock source refresh for " + normalized, failure);
+        }
     }
 
     static boolean compiledInputsMatch(

@@ -1,0 +1,597 @@
+package org.treblereel.mcp.index;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import org.treblereel.mcp.core.ClassFileSnapshot;
+import org.treblereel.mcp.core.Json;
+import org.treblereel.mcp.diagnostics.QuillLog;
+import org.treblereel.mcp.model.IndexDrift;
+
+/**
+ * Classes of Java sources nobody built in this checkout, compiled by Quill itself. After a merge
+ * from a worktree the build outputs are older than the merged sources; the changed source sets
+ * are compiled into {@code .quill/source-overlay} with the captured compiler settings, and the
+ * classes of the changed files replace the stale ones in the snapshot an indexing run reads.
+ * Annotation processors and project code never run and nothing is written to a build directory.
+ * A source the overlay cannot compile faithfully keeps its previous hash in the index, so it
+ * stays among the changes since the index.
+ */
+public final class SourceOverlay {
+    /** Metadata key of what a generation took from sources. */
+    public static final String METADATA = "source_overlay";
+
+    private static final ObjectMapper JSON = Json.MAPPER;
+    private static final String DIRECTORY = ".quill/source-overlay";
+
+    /**
+     * Compiles a source set from its compiler capture. The implementation lives with the javac
+     * worker; without one no source is taken from sources.
+     */
+    public interface Compiler {
+        /** The validated request of the source set holding {@code anchor}, or a status object. */
+        JsonNode request(Path root, Path anchor, Map<Path, Path> overlayBefore);
+
+        JsonNode compile(Path root, Path anchor, Path output, Map<Path, Path> overlayBefore);
+    }
+
+    private static volatile Compiler compiler;
+
+    /** Registered once by the process that owns the javac worker. */
+    public static void use(Compiler implementation) {
+        compiler = implementation;
+    }
+
+    private SourceOverlay() {}
+
+    /**
+     * @param classFiles the snapshot to index
+     * @param inputHashes the source hashes the generation records
+     * @param metadata the {@link #METADATA} value, or null when no source was unbuilt
+     */
+    record Result(
+            ClassFileSnapshot classFiles,
+            Map<String, String> inputHashes,
+            String metadata,
+            long millis) {}
+
+    /** One source set with unbuilt sources and the compile request of its capture. */
+    private static final class Unit {
+        final String module;
+        final String sourceSet;
+        final JsonNode request;
+        /** The build's output directory: its real path, and as the snapshot names it. */
+        final Path output;
+        final Path snapshotDirectory;
+        final Path overlay;
+        final Set<String> sources = new LinkedHashSet<>();
+        final List<String> files = new ArrayList<>();
+        String key;
+        boolean compiled;
+
+        Unit(String module, String sourceSet, JsonNode request, Path output,
+                Path snapshotDirectory, Path overlay) {
+            this.snapshotDirectory = snapshotDirectory;
+            this.module = module;
+            this.sourceSet = sourceSet;
+            this.request = request;
+            this.output = output;
+            this.overlay = overlay;
+            request.path("sources").forEach(source -> sources.add(source.asText()));
+        }
+    }
+
+    static Result apply(
+            Path projectRoot,
+            ProjectLayout.ClassesDiscovery discovery,
+            ClassFileSnapshot disk,
+            Map<String, String> current,
+            Map<String, String> baseMetadata) {
+        long started = System.nanoTime();
+        Result identity = new Result(disk, current, null, 0);
+        Compiler javac = compiler;
+        if (baseMetadata == null || javac == null) return identity;
+        try {
+            Path root = projectRoot.toRealPath();
+            Map<String, String> base = strings(baseMetadata.get("source_input_hashes"));
+            if (base == null) return identity;
+            JsonNode previous = JSON.readTree(baseMetadata.getOrDefault(METADATA, "{}"));
+            // A class written before the index was taken cannot hold a change made since.
+            long indexedAt = java.time.Instant.parse(baseMetadata.get("indexed_at")).toEpochMilli();
+
+            Set<String> candidates = new TreeSet<>();
+            for (var entry : current.entrySet())
+                if (entry.getKey().endsWith(".java")
+                        && !entry.getKey().endsWith("/package-info.java")
+                        && !entry.getKey().endsWith("/module-info.java")
+                        && !entry.getValue().equals(base.get(entry.getKey())))
+                    candidates.add(entry.getKey());
+            previous.path("files").forEach(file -> candidates.add(file.asText()));
+            previous.path("fallback").fieldNames().forEachRemaining(candidates::add);
+            candidates.removeIf(path -> !current.containsKey(path));
+            Set<String> gone = new TreeSet<>();
+            for (String path : base.keySet())
+                if (path.endsWith(".java") && !current.containsKey(path)) gone.add(path);
+            previous.path("removed").forEach(file -> gone.add(file.asText()));
+            gone.removeIf(current::containsKey);
+            if (candidates.isEmpty() && gone.isEmpty()) return identity;
+
+            Map<String, String> fallback = new TreeMap<>();
+            Map<String, Unit> units = new LinkedHashMap<>();
+            Map<String, Unit> unitOf = new HashMap<>();
+            int unbuilt = 0;
+            for (String path : candidates) {
+                Path file = root.resolve(path);
+                Unit unit = null;
+                for (Unit known : units.values())
+                    if (known.sources.contains(file.toString())) unit = known;
+                if (unit == null) {
+                    JsonNode request = javac.request(root, file, Map.of());
+                    if (!request.has("sources")) {
+                        // Without a capture the usual layout says where the build writes the
+                        // class; a layout Quill cannot read is taken as built, as before.
+                        Path built = conventionalClassFile(root, discovery, path);
+                        if (built != null && !built(built, file, indexedAt, current, base, path)) {
+                            fallback.put(path, "capture_unavailable");
+                            unbuilt++;
+                        }
+                        continue;
+                    }
+                    String module = relative(root, Path.of(request.path("module").asText()));
+                    String set = request.path("source_set").asText();
+                    Path snapshotDirectory =
+                            output(discovery, Path.of(request.path("module").asText()), set);
+                    if (snapshotDirectory == null) {
+                        Path built = conventionalClassFile(root, discovery, path);
+                        if (built != null && !built(built, file, indexedAt, current, base, path)) {
+                            fallback.put(path, "capture_unavailable");
+                            unbuilt++;
+                        }
+                        continue;
+                    }
+                    unit =
+                            new Unit(
+                                    module,
+                                    set,
+                                    request,
+                                    snapshotDirectory.toRealPath(),
+                                    snapshotDirectory,
+                                    root.resolve(DIRECTORY)
+                                            .resolve(module.equals(".") ? "_root" : module)
+                                            .resolve(set)
+                                            .resolve("classes"));
+                    units.put(module + ":" + set, unit);
+                }
+                Path classFile = classFile(unit, file);
+                if (classFile != null && built(classFile, file, indexedAt, current, base, path))
+                    continue;
+                unit.files.add(path);
+                unitOf.put(path, unit);
+                unbuilt++;
+            }
+
+            // Classes of deleted sources stay in the output until a build removes them.
+            Map<Path, Set<String>> removedClasses = new HashMap<>();
+            List<String> removed = new ArrayList<>();
+            Set<String> diskClasses = disk.classHashes().keySet();
+            for (String path : gone) {
+                for (var output : discovery.outputs()) {
+                    String prefix = relative(root, output.moduleDirectory());
+                    String inside =
+                            (prefix.equals(".") ? "" : prefix + "/")
+                                    + "src/"
+                                    + output.sourceSet()
+                                    + "/java/";
+                    if (!path.startsWith(inside)) continue;
+                    String name =
+                            path.substring(inside.length(), path.length() - ".java".length());
+                    if (!Files.isRegularFile(output.directory().resolve(name + ".class"))) continue;
+                    String top = name.replace('/', '.');
+                    Set<String> names =
+                            removedClasses.computeIfAbsent(
+                                    output.directory().toAbsolutePath().normalize(),
+                                    ignored -> new TreeSet<>());
+                    for (String known : diskClasses)
+                        if (known.equals(top) || known.startsWith(top + "$")) names.add(known);
+                    removed.add(path);
+                }
+            }
+            if (unbuilt == 0 && removed.isEmpty()) return identity;
+
+            boolean limit = unbuilt > IndexDrift.MAX_FILES;
+            Map<String, Unit> done = new LinkedHashMap<>();
+            ClassFileSnapshot result = disk;
+            Set<String> classes = new TreeSet<>();
+            List<String> files = new ArrayList<>();
+            for (Unit unit : ordered(units.values())) {
+                if (unit.files.isEmpty()) continue;
+                String reason = limit ? "limit" : unitFallback(root, unit, current);
+                JsonNode compiled = null;
+                if (reason == null) {
+                    compiled = compile(javac, root, unit, done, disk.fingerprint());
+                    if (!compiled.has("classes")) reason = "capture_unavailable";
+                    else if (!compiled.path("status").asText().equals("ok"))
+                        reason = "compile_error";
+                }
+                if (reason != null) {
+                    for (String path : unit.files) fallback.put(path, reason);
+                    continue;
+                }
+                unit.compiled = true;
+                done.put(unit.module + ":" + unit.sourceSet, unit);
+                Set<String> annotated = new TreeSet<>();
+                if (!unit.request.path("proc").asText().equals("none"))
+                    compiled.path("annotated").forEach(file -> annotated.add(file.asText()));
+                Map<String, String> absolute = new HashMap<>();
+                for (String path : unit.files) {
+                    String file = root.resolve(path).toString();
+                    if (annotated.contains(file)) fallback.put(path, "processor_annotation");
+                    else absolute.put(file, path);
+                }
+                Map<String, byte[]> replaced = new HashMap<>();
+                for (JsonNode item : compiled.path("classes")) {
+                    if (!absolute.containsKey(item.path("source").asText())) continue;
+                    String name = item.path("name").asText();
+                    replaced.put(
+                            name,
+                            Files.readAllBytes(
+                                    unit.overlay.resolve(name.replace('.', '/') + ".class")));
+                }
+                // A nested class the new source no longer declares is still in the output.
+                Set<String> dropped =
+                        removedClasses.computeIfAbsent(
+                                unit.snapshotDirectory,
+                                ignored -> new TreeSet<>());
+                for (String path : absolute.values()) {
+                    Path classFile = classFile(unit, root.resolve(path));
+                    if (classFile == null) continue;
+                    String top =
+                            unit.output
+                                    .relativize(classFile)
+                                    .toString()
+                                    .replace('\\', '/')
+                                    .replaceAll("\\.class$", "")
+                                    .replace('/', '.');
+                    for (String known : diskClasses)
+                        if (known.startsWith(top + "$") && !replaced.containsKey(known))
+                            dropped.add(known);
+                    files.add(path);
+                }
+                classes.addAll(replaced.keySet());
+                result = result.overlay(unit.snapshotDirectory, replaced, dropped);
+                removedClasses.remove(unit.snapshotDirectory);
+            }
+            for (var entry : removedClasses.entrySet())
+                if (!entry.getValue().isEmpty())
+                    result = result.overlay(entry.getKey(), Map.of(), entry.getValue());
+
+            Map<String, String> recorded = new TreeMap<>(current);
+            ObjectNode metadata = JSON.createObjectNode();
+            var unitNames = metadata.putArray("units");
+            done.keySet().forEach(unitNames::add);
+            metadata.set("files", JSON.valueToTree(new TreeSet<>(files)));
+            metadata.set("classes", JSON.valueToTree(classes));
+            metadata.set("removed", JSON.valueToTree(removed));
+            ObjectNode failed = metadata.putObject("fallback");
+            for (var entry : fallback.entrySet()) {
+                String path = entry.getKey(), hash = current.get(path), known = base.get(path);
+                // The index keeps a hash the file does not have, so it stays a change since the
+                // index; a file indexed from its source before has no older hash to keep.
+                if (known == null) recorded.remove(path);
+                else recorded.put(path, known.equals(hash) ? sha256("quill:unbuilt:" + hash) : known);
+                failed.putObject(path).put("reason", entry.getValue()).put("sha256", hash);
+            }
+            long millis = (System.nanoTime() - started) / 1_000_000L;
+            metadata.put("overlay_ms", millis);
+            return new Result(result, recorded, metadata.toString(), millis);
+        } catch (IOException | RuntimeException unavailable) {
+            QuillLog.swallowed(unavailable);
+            return identity;
+        }
+    }
+
+    /**
+     * Whether an indexing run would take something new from sources: one of the Java sources
+     * changed since the index is not a recorded fallback at its present content.
+     */
+    public static boolean pending(Path root, Map<String, String> metadata, List<String> changed) {
+        Compiler javac = compiler;
+        if (changed == null || javac == null) return false;
+        try {
+            // Without a usable compiler capture a run could take nothing from sources.
+            boolean compilable = false;
+            for (String path : changed) {
+                if (!path.endsWith(".java") || !Files.isRegularFile(root.resolve(path))) continue;
+                if (javac.request(root.toRealPath(), root.toRealPath().resolve(path), Map.of())
+                        .has("sources")) {
+                    compilable = true;
+                    break;
+                }
+            }
+            if (!compilable) return false;
+            JsonNode fallback = JSON.readTree(metadata.getOrDefault(METADATA, "{}")).path("fallback");
+            for (String path : changed) {
+                if (!path.endsWith(".java")) continue;
+                Path file = root.resolve(path);
+                if (!Files.isRegularFile(file)) {
+                    if (!fallback.has(path)) return true;
+                    continue;
+                }
+                String hash = org.treblereel.mcp.core.SourceFileHashes.hash(file);
+                if (!hash.equals(fallback.path(path).path("sha256").asText())) return true;
+            }
+            return false;
+        } catch (Exception unavailable) {
+            QuillLog.swallowed(unavailable);
+            return false;
+        }
+    }
+
+    /**
+     * Modules, as project-relative paths with {@code .} for the root, whose main sources were
+     * taken from source without a fallback and have not changed since the index: their build
+     * output is older than their sources, and the index does not rest on it.
+     */
+    public static Set<String> coveredModules(Map<String, String> metadata, List<String> changed) {
+        Set<String> covered = new TreeSet<>();
+        if (changed == null) return covered;
+        try {
+            JsonNode overlay = JSON.readTree(metadata.getOrDefault(METADATA, "{}"));
+            for (JsonNode unit : overlay.path("units")) {
+                String name = unit.asText();
+                if (name.endsWith(":main")) covered.add(name.substring(0, name.length() - 5));
+            }
+            Set<String> open = new TreeSet<>(changed);
+            overlay.path("fallback").fieldNames().forEachRemaining(open::add);
+            covered.removeIf(
+                    module ->
+                            open.stream()
+                                    .anyMatch(
+                                            path ->
+                                                    module.equals(".")
+                                                            || path.startsWith(module + "/")));
+            return covered;
+        } catch (IOException | RuntimeException unavailable) {
+            QuillLog.swallowed(unavailable);
+            return Set.of();
+        }
+    }
+
+    /** Counts of a {@link #METADATA} value for telemetry: files, classes, fallbacks by reason. */
+    public static Map<String, Object> summary(String metadata) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        try {
+            JsonNode overlay = JSON.readTree(metadata == null ? "{}" : metadata);
+            Map<String, Integer> reasons = new TreeMap<>();
+            overlay.path("fallback")
+                    .forEach(item -> reasons.merge(item.path("reason").asText(), 1, Integer::sum));
+            result.put("files", overlay.path("files").size());
+            result.put("classes", overlay.path("classes").size());
+            result.put("removed", overlay.path("removed").size());
+            result.put("fallback", reasons);
+            result.put("overlay_ms", overlay.path("overlay_ms").asLong());
+        } catch (IOException | RuntimeException unavailable) {
+            QuillLog.swallowed(unavailable);
+        }
+        return result;
+    }
+
+    /** {@link #coveredModules(Map, List)} for the generation that serves {@code root} now. */
+    public static Set<String> coveredModules(Path root) {
+        try {
+            Path database = ProjectIndexStore.findBestAvailableDb(root);
+            if (database == null) return Set.of();
+            return coveredModules(root, ProjectUpdater.metadata(database));
+        } catch (RuntimeException unavailable) {
+            QuillLog.swallowed(unavailable);
+            return Set.of();
+        }
+    }
+
+    /** {@link #coveredModules(Map, List)} against the sources as they are now. */
+    public static Set<String> coveredModules(Path projectRoot, Map<String, String> metadata) {
+        if (!metadata.containsKey(METADATA)) return Set.of();
+        try {
+            Path root = projectRoot.toAbsolutePath().normalize();
+            Map<String, String> recorded = strings(metadata.get("source_input_hashes"));
+            List<String> rootNames =
+                    JSON.readValue(
+                            metadata.getOrDefault("source_input_roots", "null"),
+                            new TypeReference<List<String>>() {});
+            if (recorded == null || rootNames == null) return Set.of();
+            List<Path> roots = new ArrayList<>();
+            for (String name : rootNames) roots.add(root.resolve(name).normalize());
+            Map<String, String> present =
+                    org.treblereel.mcp.core.SourceFileHashes.captureInputsCached(root, roots);
+            List<String> changed = new ArrayList<>();
+            for (var entry : recorded.entrySet())
+                if (!entry.getValue().equals(present.get(entry.getKey()))) changed.add(entry.getKey());
+            for (String path : present.keySet()) if (!recorded.containsKey(path)) changed.add(path);
+            return coveredModules(metadata, changed);
+        } catch (IOException | RuntimeException unavailable) {
+            QuillLog.swallowed(unavailable);
+            return Set.of();
+        }
+    }
+
+    /** Why a whole source set cannot be compiled faithfully, or null. */
+    private static String unitFallback(Path root, Unit unit, Map<String, String> current)
+            throws IOException {
+        String prefix = unit.module.equals(".") ? "" : unit.module + "/";
+        for (String path : current.keySet())
+            if (path.endsWith(".kt") && path.startsWith(prefix + "src/" + unit.sourceSet + "/"))
+                return "kotlin_sources";
+        if (!unit.request.path("proc").asText().equals("none")
+                && unit.request.has("generated_sources")) {
+            Path generated = Path.of(unit.request.path("generated_sources").asText());
+            if (Files.isDirectory(generated)) {
+                try (var files = Files.walk(generated)) {
+                    if (files.anyMatch(file -> file.toString().endsWith(".java")))
+                        return "generated_classes";
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Compiles a source set, or reuses the classes an earlier run compiled from the same inputs. */
+    private static JsonNode compile(
+            Compiler javac, Path root, Unit unit, Map<String, Unit> done, String diskFingerprint)
+            throws IOException {
+        Map<Path, Path> before = new LinkedHashMap<>();
+        StringBuilder dependencies = new StringBuilder();
+        for (JsonNode entry : unit.request.path("classpath")) {
+            for (Unit earlier : done.values()) {
+                if (!earlier.output.equals(Path.of(entry.asText()))) continue;
+                before.put(earlier.output, earlier.overlay);
+                dependencies.append(earlier.key).append('\n');
+            }
+        }
+        Path anchor = root.resolve(unit.files.getFirst());
+        JsonNode request = javac.request(root, anchor, before);
+        if (!request.has("sources")) return request;
+        unit.key =
+                sha256(
+                        request.path("inputs_sha256").asText()
+                                + "\n"
+                                + diskFingerprint
+                                + "\n"
+                                + dependencies);
+        Path keyFile = unit.overlay.resolveSibling("key.sha256");
+        Path listing = unit.overlay.resolveSibling("compiled.json");
+        if (Files.isRegularFile(keyFile)
+                && Files.isRegularFile(listing)
+                && Files.readString(keyFile).equals(unit.key)) return JSON.readTree(listing.toFile());
+        Files.deleteIfExists(keyFile);
+        JsonNode compiled = javac.compile(root, anchor, unit.overlay, before);
+        if (compiled.has("classes") && compiled.path("status").asText().equals("ok")) {
+            ObjectNode kept = JSON.createObjectNode().put("status", "ok");
+            kept.set("classes", compiled.path("classes"));
+            kept.set("annotated", compiled.path("annotated"));
+            Files.writeString(listing, kept.toString());
+            Files.writeString(keyFile, unit.key);
+        }
+        return compiled;
+    }
+
+    /** Source sets a later one compiles against come first. */
+    private static List<Unit> ordered(java.util.Collection<Unit> units) {
+        List<Unit> pending = new ArrayList<>(units), result = new ArrayList<>();
+        while (!pending.isEmpty()) {
+            Unit next = null;
+            for (Unit unit : pending) {
+                boolean waits = false;
+                for (Unit other : pending) {
+                    if (other == unit) continue;
+                    for (JsonNode entry : unit.request.path("classpath"))
+                        if (other.output.equals(Path.of(entry.asText()))) waits = true;
+                }
+                if (!waits) {
+                    next = unit;
+                    break;
+                }
+            }
+            // A cycle between outputs cannot be ordered; take them as they come.
+            if (next == null) next = pending.getFirst();
+            pending.remove(next);
+            result.add(next);
+        }
+        return result;
+    }
+
+    /**
+     * Whether a build compiled the source as it is now: its class file is not older than the
+     * source and, for a source that changed since the index, was written after that index. A
+     * source edited with its modification time restored is therefore not taken as built.
+     */
+    private static boolean built(
+            Path classFile,
+            Path source,
+            long indexedAt,
+            Map<String, String> current,
+            Map<String, String> base,
+            String path)
+            throws IOException {
+        if (!Files.isRegularFile(classFile)) return false;
+        var written = Files.getLastModifiedTime(classFile);
+        if (written.compareTo(Files.getLastModifiedTime(source)) < 0) return false;
+        return current.get(path).equals(base.get(path)) || written.toMillis() > indexedAt;
+    }
+
+    /** The class file of a source under {@code src/<set>/java} of a module, or null. */
+    private static Path conventionalClassFile(
+            Path root, ProjectLayout.ClassesDiscovery discovery, String path) throws IOException {
+        Path found = null;
+        int width = -1;
+        for (var output : discovery.outputs()) {
+            String prefix = relative(root, output.moduleDirectory());
+            String inside =
+                    (prefix.equals(".") ? "" : prefix + "/") + "src/" + output.sourceSet() + "/java/";
+            if (!path.startsWith(inside) || inside.length() <= width) continue;
+            width = inside.length();
+            String name = path.substring(inside.length(), path.length() - ".java".length());
+            found = output.directory().resolve(name + ".class");
+        }
+        return found;
+    }
+
+    /** Where the build writes the class named after a source file. */
+    private static Path classFile(Unit unit, Path file) {
+        for (JsonNode sourceRoot : unit.request.path("java_roots")) {
+            Path directory = Path.of(sourceRoot.asText());
+            if (!file.startsWith(directory)) continue;
+            String name = directory.relativize(file).toString();
+            return unit.output.resolve(name.substring(0, name.length() - ".java".length()) + ".class");
+        }
+        return null;
+    }
+
+    private static Path output(ProjectLayout.ClassesDiscovery discovery, Path module, String set)
+            throws IOException {
+        List<Path> matching = new ArrayList<>();
+        for (var output : discovery.outputs())
+            if (output.sourceSet().equals(set)
+                    && Files.isDirectory(output.moduleDirectory())
+                    && output.moduleDirectory().toRealPath().equals(module))
+                matching.add(output.directory().toAbsolutePath().normalize());
+        return matching.size() == 1 ? matching.getFirst() : null;
+    }
+
+    private static String relative(Path root, Path module) throws IOException {
+        Path real = Files.exists(module) ? module.toRealPath() : module;
+        String value = root.relativize(real).toString().replace('\\', '/');
+        return value.isEmpty() ? "." : value;
+    }
+
+    private static Map<String, String> strings(String json) throws IOException {
+        if (json == null) return null;
+        return JSON.readValue(json, new TypeReference<TreeMap<String, String>>() {});
+    }
+
+    private static String sha256(String value) {
+        try {
+            return HexFormat.of()
+                    .formatHex(
+                            MessageDigest.getInstance("SHA-256")
+                                    .digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+}

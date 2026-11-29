@@ -200,6 +200,13 @@ public final class JavaSemanticQueries {
             return request;
         } catch (Exception unavailable) { QuillLog.swallowed(unavailable); return status("compiler_settings_unavailable"); }
     }
+    /** The compiler the source overlay of an indexing run uses. */
+    public static org.treblereel.mcp.index.SourceOverlay.Compiler sourceCompiler() {
+        return new org.treblereel.mcp.index.SourceOverlay.Compiler() {
+            @Override public JsonNode request(Path root, Path anchor, Map<Path, Path> overlayBefore) { return compileRequest(root, anchor, overlayBefore); }
+            @Override public JsonNode compile(Path root, Path anchor, Path output, Map<Path, Path> overlayBefore) { return JavaSemanticQueries.compile(root, anchor, output, overlayBefore); }
+        };
+    }
     /**
      * The validated compile request of the module that holds {@code anchorFile}, with a hash over
      * everything javac reads; no worker is called. {@code overlayBefore} maps a classpath entry

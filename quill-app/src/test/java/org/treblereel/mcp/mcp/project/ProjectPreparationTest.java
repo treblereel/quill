@@ -750,6 +750,110 @@ class ProjectPreparationTest {
         }
     }
 
+    /**
+     * caseflows (2026-11-28): agents build in worktrees and merge, so nobody builds the main
+     * checkout and every answer about a merged class was stale. Quill compiles such sources itself.
+     */
+    @Test
+    void sourceCommittedWithoutABuildAnswersCurrent() throws Exception {
+        fixture();
+        org.treblereel.mcp.mcp.JavaEvidenceFixture.writeCompilerSettings(root);
+        try (var registry = registry()) {
+            registry.prewarm();
+            available(registry);
+            Path marker = root.resolve("src/main/java/Marker.java");
+            Files.writeString(marker, "class Marker { String merged() { return \"merged\"; } }\n");
+            Files.setLastModifiedTime(
+                    marker,
+                    java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5_000));
+            commit("A change merged without a build");
+            var entry =
+                    await(
+                            () ->
+                                    registry.resolve().projects().stream()
+                                            .filter(
+                                                    p ->
+                                                            p.read(
+                                                                    reader ->
+                                                                            reader.index
+                                                                                    .getMetadata()
+                                                                                    .containsKey(
+                                                                                            "source_overlay")))
+                                            .filter(
+                                                    p ->
+                                                            p.observations()
+                                                                    .freshness()
+                                                                    .staleReasons()
+                                                                    .isEmpty())
+                                            .findFirst()
+                                            .orElse(null));
+            var meta = meta(entry, "Marker");
+            assertEquals("high", meta.path("answer_confidence").asText(), meta.toString());
+            assertFalse(meta.path("stale_warning").asBoolean(), meta.toString());
+            assertEquals(
+                    "src/main/java/Marker.java",
+                    meta.path("source_overlay").path("targets").path(0).asText(),
+                    meta.toString());
+            assertTrue(
+                    registry.resolve().issues().stream()
+                            .noneMatch(issue -> issue.code().equals("build_required")),
+                    registry.resolve().issues().toString());
+            assertEquals(
+                    1,
+                    (int)
+                            entry.read(
+                                    reader ->
+                                            reader.jdbi()
+                                                    .withHandle(
+                                                            h ->
+                                                                    h.createQuery(
+                                                                                    "SELECT count(*) FROM class_members WHERE name = 'merged'")
+                                                                            .mapTo(Integer.class)
+                                                                            .one())));
+        }
+    }
+
+    @Test
+    void aSourceThatDoesNotCompileKeepsTheStaleWarningAndStartsNoFurtherRun() throws Exception {
+        fixture();
+        org.treblereel.mcp.mcp.JavaEvidenceFixture.writeCompilerSettings(root);
+        try (var registry = registry()) {
+            registry.prewarm();
+            available(registry);
+            Path marker = root.resolve("src/main/java/Marker.java");
+            Files.writeString(marker, "class Marker { String merged() { return missing(); } }\n");
+            Files.setLastModifiedTime(
+                    marker,
+                    java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5_000));
+            commit("A change that does not compile");
+            var entry =
+                    await(
+                            () ->
+                                    registry.resolve().projects().stream()
+                                            .filter(
+                                                    p ->
+                                                            p.read(
+                                                                    reader ->
+                                                                            reader.index
+                                                                                    .getMetadata()
+                                                                                    .getOrDefault(
+                                                                                            "source_overlay",
+                                                                                            "")
+                                                                                    .contains(
+                                                                                            "compile_error")))
+                                            .findFirst()
+                                            .orElse(null));
+            var meta = meta(entry, "Marker");
+            assertNotEquals("high", meta.path("answer_confidence").asText(), meta.toString());
+            assertEquals(1, meta.path("source_overlay").path("fallback").asInt(), meta.toString());
+            String generation = entry.observations().freshness().indexId();
+            Thread.sleep(3_000);
+            assertEquals(
+                    generation,
+                    registry.resolve().projects().getFirst().observations().freshness().indexId());
+        }
+    }
+
     private static com.fasterxml.jackson.databind.JsonNode meta(
             ProjectRegistry.ProjectEntry entry, String className) {
         return entry.read(

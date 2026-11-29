@@ -178,6 +178,8 @@ final class ProjectPreparation implements AutoCloseable {
         this.registry = registry;
         this.scope = scope;
         this.watcherFactory = watcherFactory;
+        org.treblereel.mcp.index.SourceOverlay.use(
+                org.treblereel.mcp.mcp.semantic.JavaSemanticQueries.sourceCompiler());
     }
 
     void start() {
@@ -949,6 +951,21 @@ final class ProjectPreparation implements AutoCloseable {
                         stage = "refreshing_commit_index";
                         if (ProjectUpdater.updateAfterCommit(entry.root())) {
                             registry.invalidateReadiness(entry.root());
+                            result = registry.resolveUnprepared(project.name(), true);
+                        }
+                    }
+                    // A merge nobody built here: Quill compiles the changed sources itself.
+                    if (!result.projects().isEmpty()
+                            && !RunningBuilds.running(entry.root())) {
+                        var current = result.projects().getFirst();
+                        var changed =
+                                UsageCoverage.changedSources(
+                                        current.read(reader -> reader.index.getMetadata()));
+                        stage = "refreshing_source_overlay";
+                        if (changed != null
+                                && !changed.isEmpty()
+                                && ProjectUpdater.updateFromSources(current.root(), changed)) {
+                            registry.invalidateReadiness(current.root());
                             result = registry.resolveUnprepared(project.name(), true);
                         }
                     }

@@ -32,6 +32,10 @@ final class RouterTools {
         return tools.awaitPrepared(selector);
     }
 
+    java.util.List<java.nio.file.Path> projectRoots() {
+        return tools.projectRoots();
+    }
+
     java.util.List<String> waitStatus() {
         return tools.waitStatus();
     }

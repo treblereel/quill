@@ -48,6 +48,10 @@ public final class QuillTools {
         return registry.awaitPrepared(selector);
     }
 
+    public List<java.nio.file.Path> projectRoots() {
+        return registry.knownProjectRoots();
+    }
+
     public List<String> waitStatus() {
         return registry.waitStatus();
     }

@@ -204,12 +204,16 @@ public final class McpToolCatalog {
                             long started = System.nanoTime();
                             var waiting = new java.util.concurrent.atomic.AtomicBoolean();
                             var waited = new java.util.concurrent.atomic.AtomicLong();
+                            // A path from a linked worktree is answered from the indexed checkout.
+                            var caller =
+                                    org.treblereel.mcp.mcp.support.CallerCheckout.resolve(
+                                            projectRoots(tools), request.arguments());
                             return Mono.deferContextual(
                                             context ->
                                                     invokePrepared(
                                                             tools,
                                                             method,
-                                                            request.arguments(),
+                                                            caller.arguments(),
                                                             profile,
                                                             toolScheduler,
                                                             waiting,
@@ -256,6 +260,7 @@ public final class McpToolCatalog {
                                     // tryEmitNext calls may fail. Serialize completion signals
                                     // while keeping
                                     // the actual tool work parallel.
+                                    .map(result -> fromCaller(caller, result))
                                     .map(McpToolCatalog::withErrorText)
                                     .transformDeferredContextual(
                                             (answer, reactor) ->
@@ -283,12 +288,52 @@ public final class McpToolCatalog {
                                                                                                                 .CLIENT,
                                                                                                         null),
                                                                         modelOf(request.meta()),
-                                                                        waited.get() / 1_000_000L);
+                                                                        waited.get() / 1_000_000L,
+                                                                        caller.origin().label());
                                                                 return result;
                                                             }))
                                     .publishOn(responseScheduler);
                         })
                 .build();
+    }
+
+    private static List<java.nio.file.Path> projectRoots(Object tools) {
+        try {
+            return tools instanceof QuillTools quill
+                    ? quill.projectRoots()
+                    : tools instanceof RouterTools router ? router.projectRoots() : List.of();
+        } catch (RuntimeException unavailable) {
+            QuillLog.swallowed(unavailable);
+            return List.of();
+        }
+    }
+
+    /** Names the checkout that answered and whether the served files differ for the caller. */
+    private static McpSchema.CallToolResult fromCaller(
+            org.treblereel.mcp.mcp.support.CallerCheckout.Call caller,
+            McpSchema.CallToolResult result) {
+        if (caller.origin() != org.treblereel.mcp.mcp.support.CallerCheckout.Origin.WORKTREE
+                || Boolean.TRUE.equals(result.isError())
+                || result.structuredContent() == null) return result;
+        try {
+            if (!(JSON.valueToTree(result.structuredContent())
+                    instanceof com.fasterxml.jackson.databind.node.ObjectNode payload)) return result;
+            org.treblereel.mcp.mcp.support.CallerCheckout.annotate(
+                    caller, payload, firstText(payload, "indexed_commit"));
+            return McpSchema.CallToolResult.builder()
+                    .isError(false)
+                    .structuredContent(payload)
+                    .content(result.content())
+                    .build();
+        } catch (RuntimeException unavailable) {
+            QuillLog.swallowed(unavailable);
+            return result;
+        }
+    }
+
+    private static String firstText(com.fasterxml.jackson.databind.JsonNode node, String field) {
+        var found = node.findValue(field);
+        return found != null && found.isTextual() ? found.asText().substring(0, Math.min(12, found.asText().length())) : null;
     }
 
     /** A request gave up waiting: say which project is doing what, so the wait can be diagnosed. */

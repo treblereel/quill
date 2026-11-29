@@ -65,6 +65,16 @@ public final class UxTelemetry {
     /** @param waitMillis how long the call waited for project readiness before it ran */
     public static void record(String tool, String routedTool, long durationMillis,
             McpSchema.CallToolResult result, String client, String model, long waitMillis) {
+        record(tool, routedTool, durationMillis, result, client, model, waitMillis, "none");
+    }
+
+    /**
+     * @param pathOrigin where the call's path arguments lie: {@code main}, {@code worktree},
+     *     {@code outside} or {@code none}
+     */
+    public static void record(String tool, String routedTool, long durationMillis,
+            McpSchema.CallToolResult result, String client, String model, long waitMillis,
+            String pathOrigin) {
         Path destination = logFile;
         if (destination == null) return;
 
@@ -93,6 +103,14 @@ public final class UxTelemetry {
         var readiness = new java.util.TreeSet<String>();
         readiness(payload, readiness);
         if (!readiness.isEmpty()) event.set("readiness", JSON.valueToTree(readiness));
+        event.put("path_origin", pathOrigin);
+        JsonNode answered = payload.path("_meta");
+        if (answered.path("caller_differs").path("count").isInt())
+            event.put("caller_differs", answered.path("caller_differs").path("count").asInt());
+        if (answered.path("source_overlay").isObject()) {
+            event.put("overlay_classes", answered.path("source_overlay").path("classes").asInt());
+            event.put("overlay_fallback", answered.path("source_overlay").path("fallback").asInt());
+        }
         JsonNode meta = firstMeta(payload);
         if (meta != null) {
             copyText(meta, event, "freshness_basis");

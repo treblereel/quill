@@ -368,6 +368,14 @@ public class ProjectRegistry implements AutoCloseable {
         this.watcherFactory = Objects.requireNonNull(watcherFactory, "watcherFactory");
     }
 
+    /**
+     * The roots of the projects resolved so far. Read without the scope, whose snapshot may take
+     * as long as a workspace scan and must not hold up a request.
+     */
+    public List<Path> knownProjectRoots() {
+        return List.copyOf(projectRoots.keySet());
+    }
+
     public int configuredProjectCount() {
         return scope.snapshot().projects().size();
     }

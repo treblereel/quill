@@ -431,6 +431,33 @@ class McpToolCatalogTest {
         assertFalse(log.contains("SecretName"));
     }
 
+    /** Where a call's paths lie and what the source overlay supplied, to measure the worktree workflow. */
+    @Test
+    void uxTelemetryRecordsPathOriginAndOverlayCounts() throws Exception {
+        UxTelemetry.configure(true, tempDir, "claude");
+        var meta = new java.util.LinkedHashMap<String, Object>();
+        meta.put("source_overlay", Map.of("classes", 3, "files", 2, "fallback", 1, "targets", List.of()));
+        meta.put("caller_differs", Map.of("count", 2, "files", List.of("a/Secret.java", "b/Other.java")));
+        var content = new java.util.LinkedHashMap<String, Object>();
+        content.put("_meta", meta);
+        UxTelemetry.record("get_context", null, 10,
+                McpSchema.CallToolResult.builder().structuredContent(content).build(), null, null, 0, "worktree");
+        UxTelemetry.record("get_context", null, 10,
+                McpSchema.CallToolResult.builder().structuredContent(Map.of("_meta", Map.of())).build());
+
+        var lines = Files.readString(UxTelemetry.logFile()).strip().lines().toList();
+        JsonNode first = new com.fasterxml.jackson.databind.ObjectMapper().readTree(lines.get(lines.size() - 2));
+        JsonNode second = new com.fasterxml.jackson.databind.ObjectMapper().readTree(lines.getLast());
+        assertEquals("worktree", first.path("path_origin").asText(), first.toString());
+        assertEquals(3, first.path("overlay_classes").asInt());
+        assertEquals(1, first.path("overlay_fallback").asInt());
+        assertEquals(2, first.path("caller_differs").asInt());
+        assertFalse(lines.get(lines.size() - 2).contains("Secret"));
+        assertEquals("none", second.path("path_origin").asText());
+        assertFalse(second.has("overlay_classes"));
+        assertFalse(second.has("caller_differs"));
+    }
+
     @Test
     void specializedOutputSchemasAdvertiseTheirCompleteTopLevelContracts() {
         Set<String> errorEnvelope = Set.of(

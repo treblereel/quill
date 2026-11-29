@@ -23,7 +23,7 @@ public final class JavaWorker {
     public static void main(String[] args) throws Exception {
         var models = new LinkedHashMap<String, JavaPositionResolver>(4, 0.75f, true);
         try (var reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
-            System.out.println("QUILL_JAVA_6");
+            System.out.println("QUILL_JAVA_7");
             for (String line; (line = reader.readLine()) != null;) {
                 try {
                     var parts = line.split("\t", -1);
@@ -44,6 +44,25 @@ public final class JavaWorker {
                     }
                     Path file = Path.of(decode(parts[2]));
                     int offset = Integer.parseInt(parts[3]);
+                    if (offset == -4) {
+                        if (parts.length != 5) throw new IllegalArgumentException("Output directory required");
+                        Properties settings = new Properties();
+                        settings.load(new StringReader(decode(parts[1])));
+                        var result = model.compile(Path.of(decode(parts[4])),
+                                settings.containsKey("arguments.count") ? strings(settings, "arguments") : List.of());
+                        Properties values = new Properties();
+                        values.setProperty("status", result.status());
+                        values.setProperty("class.count", Integer.toString(result.classes().size()));
+                        for (int i = 0; i < result.classes().size(); i++)
+                            values.setProperty("class." + i, result.classes().get(i).binaryName() + "\t" + result.classes().get(i).sourceFile());
+                        values.setProperty("error.count", Integer.toString(result.errorFiles().size()));
+                        for (int i = 0; i < result.errorFiles().size(); i++) values.setProperty("error." + i, result.errorFiles().get(i));
+                        values.setProperty("annotated.count", Integer.toString(result.processorAnnotated().size()));
+                        for (int i = 0; i < result.processorAnnotated().size(); i++) values.setProperty("annotated." + i, result.processorAnnotated().get(i));
+                        var serialized = new StringWriter(); values.store(serialized, "compiled");
+                        System.out.println("COMPILED\t" + encode(serialized.toString()));
+                        continue;
+                    }
                     if (offset == -2) {
                         var result = model.references(file);
                         Properties values = new Properties();

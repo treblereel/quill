@@ -369,4 +369,84 @@ class JavaPositionResolverTest {
         }
     }
 
+    @TempDir Path compiled;
+    @TempDir Path libraries;
+    @Test void compilesModuleAndReportsEachClassWithItsSource() throws Exception {
+        Path a=Files.writeString(root.resolve("A.java"),"package p; public class A { class B {} Runnable r = () -> {}; }");
+        Path c=Files.writeString(root.resolve("C.java"),"package p; class C { A a; }");
+        Path output=compiled.resolve("classes");
+        try(var r=resolver()) {
+            var result=r.compile(output,List.of());
+            assertEquals("ok",result.status());
+            assertTrue(result.classes().contains(new JavaPositionResolver.CompiledClass("p.A",a.toString())));
+            assertTrue(result.classes().contains(new JavaPositionResolver.CompiledClass("p.A$B",a.toString())));
+            assertTrue(result.classes().contains(new JavaPositionResolver.CompiledClass("p.C",c.toString())));
+            assertTrue(Files.exists(output.resolve("p/A$B.class")));
+            assertEquals(List.of(),result.errorFiles());
+            assertEquals(List.of(),result.processorAnnotated());
+        }
+    }
+    @Test void anErrorYieldsNoClassesAndNamesTheFile() throws Exception {
+        Path a=Files.writeString(root.resolve("A.java"),"package p; class A { int f() { return missing(); } }");
+        Files.writeString(root.resolve("C.java"),"package p; class C {}");
+        Path output=compiled.resolve("classes");
+        try(var r=resolver()) {
+            var result=r.compile(output,List.of());
+            assertEquals("errors",result.status());
+            assertEquals(List.of(),result.classes());
+            assertEquals(List.of(a.toString()),result.errorFiles());
+            try(var files=Files.walk(output)) { assertTrue(files.noneMatch(f->f.toString().endsWith(".class"))); }
+        }
+    }
+    @Test void reportsFilesAnnotatedFromAProcessorJar() throws Exception {
+        Path processing=annotationJar("processing","q","Gen",true), plain=annotationJar("plain","z","Plain",false);
+        Path a=Files.writeString(root.resolve("A.java"),"package p; class A { @q.Gen int field; }");
+        Files.writeString(root.resolve("C.java"),"package p; @z.Plain class C {}");
+        try(var r=new JavaPositionResolver(List.of(root),List.of(processing,plain),"17")) {
+            var result=r.compile(compiled.resolve("classes"),List.of());
+            assertEquals("ok",result.status());
+            assertEquals(List.of(a.toString()),result.processorAnnotated());
+        }
+    }
+    @Test void passesParametersArgument() throws Exception {
+        Files.writeString(root.resolve("A.java"),"package p; class A { void f(int named) {} }");
+        Path output=compiled.resolve("classes");
+        try(var r=resolver()) {
+            r.compile(output,List.of());
+            assertFalse(new String(Files.readAllBytes(output.resolve("p/A.class")),java.nio.charset.StandardCharsets.ISO_8859_1).contains("MethodParameters"));
+            r.compile(output,List.of("-parameters"));
+            assertTrue(new String(Files.readAllBytes(output.resolve("p/A.class")),java.nio.charset.StandardCharsets.ISO_8859_1).contains("MethodParameters"));
+        }
+    }
+    @Test void rejectsArgumentsOtherThanParametersAndDebug() throws Exception {
+        Files.writeString(root.resolve("A.java"),"package p; class A {}");
+        try(var r=resolver()) {
+            assertThrows(IllegalArgumentException.class,()->r.compile(compiled.resolve("classes"),List.of("-Xplugin:x")));
+            assertEquals("ok",r.compile(compiled.resolve("classes"),List.of("-g","-g:lines,vars")).status());
+        }
+    }
+    @Test void compilingLeavesNavigationWorking() throws Exception {
+        Path file=write("package p; class Example { static int pick(int x){return x;} void run(){pick(1);} }");
+        try(var r=resolver()) {
+            assertEquals("resolved",query(r,file,"pick(1)","pick").status());
+            assertEquals("ok",r.compile(compiled.resolve("classes"),List.of()).status());
+            assertEquals("resolved",query(r,file,"pick(1)","pick").status());
+        }
+    }
+    /** A jar holding one SOURCE-retention annotation, with or without a processor service entry. */
+    Path annotationJar(String name,String pkg,String type,boolean processor) throws Exception {
+        Path sources=Files.createDirectories(libraries.resolve(name+"-src/"+pkg)), classes=Files.createDirectories(libraries.resolve(name+"-classes"));
+        Path source=Files.writeString(sources.resolve(type+".java"),"package "+pkg+"; @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.SOURCE) public @interface "+type+" {}");
+        assertEquals(0,javax.tools.ToolProvider.getSystemJavaCompiler().run(null,null,null,"-d",classes.toString(),source.toString()));
+        Path jar=libraries.resolve(name+".jar");
+        try(var out=new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) {
+            out.putNextEntry(new java.util.jar.JarEntry(pkg+"/"+type+".class"));
+            out.write(Files.readAllBytes(classes.resolve(pkg+"/"+type+".class"))); out.closeEntry();
+            if(processor) {
+                out.putNextEntry(new java.util.jar.JarEntry("META-INF/services/javax.annotation.processing.Processor"));
+                out.write("q.Processor\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)); out.closeEntry();
+            }
+        }
+        return jar;
+    }
 }

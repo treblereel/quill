@@ -275,7 +275,7 @@ public final class SourceOverlay {
                     if (!current.containsKey(path) || fallback.containsKey(path)) continue;
                     Path built = unit.output.resolve(name.replace('.', '/') + ".class");
                     if (!Files.isRegularFile(built)
-                            || java.util.Arrays.equals(bytes, Files.readAllBytes(built))) continue;
+                            || sameCode(bytes, Files.readAllBytes(built))) continue;
                     replaced.put(name, bytes);
                     dependents.add(path);
                     if (unit.request.path("settings_stale").asBoolean()) staleSettings.add(path);
@@ -333,9 +333,32 @@ public final class SourceOverlay {
             metadata.put("overlay_ms", millis);
             return new Result(result, recorded, metadata.toString(), millis);
         } catch (IOException | RuntimeException unavailable) {
+            // Said aloud: a run that gives up here indexes the stale classes as they are.
+            QuillLog.info("Source overlay skipped: " + unavailable);
             QuillLog.swallowed(unavailable);
             return identity;
         }
+    }
+
+    /**
+     * Whether two class files hold the same declarations and code. Debug tables are left out: a
+     * build writes them by its own settings, which the compiler capture does not record.
+     */
+    static boolean sameCode(byte[] first, byte[] second) {
+        if (java.util.Arrays.equals(first, second)) return true;
+        try {
+            return java.util.Arrays.equals(withoutDebug(first), withoutDebug(second));
+        } catch (RuntimeException unreadable) {
+            QuillLog.swallowed(unreadable);
+            return false;
+        }
+    }
+
+    private static byte[] withoutDebug(byte[] bytes) {
+        var writer = new org.objectweb.asm.ClassWriter(0);
+        new org.objectweb.asm.ClassReader(bytes)
+                .accept(writer, org.objectweb.asm.ClassReader.SKIP_DEBUG);
+        return writer.toByteArray();
     }
 
     /**

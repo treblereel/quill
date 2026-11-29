@@ -136,6 +136,23 @@ class SourceOverlayTest {
         assertEqualToFresh();
     }
 
+    /**
+     * caseflows (2026-11-29): Maven compiles with debug tables the capture does not record, so
+     * 191 unchanged classes differed from the compile in nothing but those tables.
+     */
+    @Test
+    void anUnchangedClassThatDiffersOnlyInDebugTablesKeepsTheBuildsBytes() throws Exception {
+        Properties settings = settings("a");
+        settings.setProperty("argument.count", "0");
+        settings.remove("argument.0");
+        store("a", settings);
+        String before = classHashes().path("demo.a.Other").asText();
+        write(A, "package demo.a; public class A { public int one() { return 3; } }");
+        update();
+        assertEquals(List.of(), Json.MAPPER.convertValue(overlay().path("dependents"), List.class));
+        assertEquals(before, classHashes().path("demo.a.Other").asText());
+    }
+
     @Test
     void dependentModuleCompilesAgainstTheOverlay() throws Exception {
         write(A, "package demo.a; public class A { public int one() { return 1; } public int newOne() { return 2; } }");

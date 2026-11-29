@@ -75,6 +75,20 @@ class JavaSemanticQueriesTest {
         JavaSemanticQueries.close();
     }
 
+    /** A position lookup holding its worker must not keep a module compile waiting, nor the reverse. */
+    @Test
+    void aCompileDoesNotWaitForThePositionWorker() throws Exception {
+        Path output = root.resolve("overlay-out");
+        synchronized (JavaSemanticQueries.positionWorker()) {
+            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                    java.time.Duration.ofSeconds(60),
+                    () -> {
+                        var compiled = JavaSemanticQueries.compile(root, file, output, java.util.Map.of());
+                        assertTrue(compiled.has("classes"), compiled.toString());
+                    });
+        }
+    }
+
     @Test
     void exactDeclarationSelectorTraversesRealWorkerAndRejectsAnotherOverload() throws Exception {
         var query =

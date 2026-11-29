@@ -20,13 +20,16 @@ import org.treblereel.mcp.diagnostics.QuillLog;
 public final class JavaSemanticQueries {
     private static final ObjectMapper JSON = Json.MAPPER;
     private static final JavaWorkerClient WORKER = new JavaWorkerClient();
+    // Module compiles take their own worker: a compile of minutes must not hold navigation.
+    private static final JavaWorkerClient COMPILER = new JavaWorkerClient();
+    static JavaWorkerClient positionWorker() { return WORKER; }
     private static KotlinWarmupCoordinator coordinator;
     static { org.treblereel.mcp.diagnostics.ShutdownHooks.add(JavaSemanticQueries::close, "quill-java-shutdown"); }
     private static synchronized KotlinWarmupCoordinator coordinator() {
         if (coordinator == null) coordinator = new KotlinWarmupCoordinator(JavaSemanticQueries::queryWorker, Duration.ofMillis(150));
         return coordinator;
     }
-    public static synchronized void close() { if (coordinator != null) { coordinator.close(); coordinator = null; } WORKER.close(); }
+    public static synchronized void close() { if (coordinator != null) { coordinator.close(); coordinator = null; } WORKER.close(); COMPILER.close(); }
     public static Runnable startWarmup(ProjectRegistry registry) {
         var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
         Thread thread = new Thread(() -> {
@@ -251,7 +254,7 @@ public final class JavaSemanticQueries {
         if (!request.has("sources")) return request;
         ObjectNode sent = request.deepCopy();
         sent.put("output", output.toAbsolutePath().normalize().toString());
-        JsonNode result = WORKER.query(sent);
+        JsonNode result = COMPILER.query(sent);
         if (!result.has("classes")) return result;
         if (!compileRequest(root, anchorFile, overlayBefore).equals(request)) return status("inputs_changed");
         ObjectNode answer = (ObjectNode) result;

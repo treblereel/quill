@@ -167,6 +167,12 @@ public final class JavaSemanticQueries {
                 Path input = canonical(Path.of(required(settings, "buildInput.path." + i))); watched.add(input.toString());
                 if (!hash(input).equals(required(settings, "buildInput.sha256." + i))) return status("compiler_settings_stale");
             }
+            var compilerArguments = request.putArray("compiler_arguments");
+            if (Boolean.parseBoolean(settings.getProperty("parameters", "false")) || arguments.contains("-parameters")) compilerArguments.add("-parameters");
+            for (String argument : arguments) if (argument.matches("-g(?::[a-z,]+)?")) compilerArguments.add(argument);
+            request.put("proc", settings.getProperty("proc", ""));
+            if (settings.containsKey("generatedSourcesDirectory"))
+                request.put("generated_sources", canonical(module.resolve(settings.getProperty("generatedSourcesDirectory"))).toString());
             var roots = new LinkedHashSet<>(paths(settings, "sourceRoot", module));
             if (settings.containsKey("generatedSourcesDirectory")) roots.add(canonical(module.resolve(settings.getProperty("generatedSourcesDirectory"))));
             var sources = request.putArray("sources"); var javaRoots = request.putArray("java_roots");
@@ -193,6 +199,51 @@ public final class JavaSemanticQueries {
             }
             return request;
         } catch (Exception unavailable) { QuillLog.swallowed(unavailable); return status("compiler_settings_unavailable"); }
+    }
+    /**
+     * The validated compile request of the module that holds {@code anchorFile}, with a hash over
+     * everything javac reads; no worker is called. {@code overlayBefore} maps a classpath entry
+     * to a directory placed immediately before it.
+     */
+    public static JsonNode compileRequest(Path root, Path anchorFile, Map<Path, Path> overlayBefore) {
+        JsonNode prepared = prepare(root, anchorFile, -4);
+        if (!prepared.has("sources")) return prepared;
+        try {
+            ObjectNode request = (ObjectNode) prepared;
+            var classpath = JSON.createArrayNode();
+            for (JsonNode entry : request.path("classpath")) {
+                Path before = overlayBefore.get(Path.of(entry.asText()));
+                if (before != null) classpath.add(before.toString());
+                classpath.add(entry.asText());
+            }
+            request.set("classpath", classpath);
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            for (JsonNode source : request.path("sources")) {
+                digest.update((source.asText() + "\0" + hash(Path.of(source.asText())) + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            for (String field : List.of("classpath", "compiler_arguments", "settings_sha256", "release", "source", "target", "add_exports"))
+                digest.update((field + "=" + request.path(field) + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            request.put("inputs_sha256", HexFormat.of().formatHex(digest.digest()));
+            return request;
+        } catch (Exception unavailable) { QuillLog.swallowed(unavailable); return status("compiler_settings_unavailable"); }
+    }
+    /**
+     * Compiles the main sources of the module that holds {@code anchorFile} into {@code output}
+     * with the captured compiler settings. No annotation processor or project code runs, and
+     * nothing is written outside {@code output}.
+     */
+    public static JsonNode compile(Path root, Path anchorFile, Path output, Map<Path, Path> overlayBefore) {
+        JsonNode request = compileRequest(root, anchorFile, overlayBefore);
+        if (!request.has("sources")) return request;
+        ObjectNode sent = request.deepCopy();
+        sent.put("output", output.toAbsolutePath().normalize().toString());
+        JsonNode result = WORKER.query(sent);
+        if (!result.has("classes")) return result;
+        if (!compileRequest(root, anchorFile, overlayBefore).equals(request)) return status("inputs_changed");
+        ObjectNode answer = (ObjectNode) result;
+        for (String field : List.of("module", "source_set", "inputs_sha256", "proc", "generated_sources", "sources"))
+            if (request.has(field)) answer.set(field, request.get(field));
+        return answer;
     }
     private static boolean hasCapture(Path module) throws IOException {
         Path output = module.resolve("build");

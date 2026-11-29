@@ -14,6 +14,7 @@ import org.treblereel.mcp.diagnostics.QuillLog;
 /** One bounded child JVM with a two-module compiler-model cache. */
 final class JavaWorkerClient implements AutoCloseable {
     private static final ObjectMapper JSON = Json.MAPPER;
+    private static final long COMPILE_TIMEOUT_MILLIS = Duration.ofSeconds(120).toMillis();
     private final long timeoutMillis;
     private final String workerMain;
     private Process process;
@@ -42,15 +43,20 @@ final class JavaWorkerClient implements AutoCloseable {
                 if (request.has(property)) settings.setProperty(property, request.path(property).asText());
             copy(settings, "roots", request.path("java_roots")); copy(settings, "classpath", request.path("classpath"));
             copy(settings, "addExports", request.path("add_exports"));
+            if (request.path("offset").asInt() == -4) copy(settings, "arguments", request.path("compiler_arguments"));
             var serialized = new StringWriter(); settings.store(serialized, "Quill Java inputs");
             input.write(encode(key)); input.write('\t'); input.write(encode(serialized.toString())); input.write('\t');
             input.write(encode(request.path("file").asText()));
             input.write('\t'); input.write(Integer.toString(request.path("offset").asInt()));
+            boolean compile = request.path("offset").asInt() == -4;
+            if (compile) { input.write('\t'); input.write(encode(request.path("output").asText())); }
             if (request.has("declaration_selector")) {input.write('\t');input.write(encode(request.path("declaration_selector").asText()));}
             input.newLine(); input.flush();
-            String line = read();
+            // A whole module is compiled, which takes longer than a position lookup.
+            String line = read(compile ? Math.max(timeoutMillis, COMPILE_TIMEOUT_MILLIS) : timeoutMillis);
             if (line == null) throw new EOFException();
             String[] parts = line.split("\t", -1);
+            if (compile) return compiled(parts);
             if (request.path("offset").asInt() == -2) return references(parts);
             if (parts.length != 12) throw new IOException("Invalid worker response");
             var result = JSON.createObjectNode().put("status", parts[0]).put("backend", "javac");
@@ -87,7 +93,25 @@ final class JavaWorkerClient implements AutoCloseable {
         input = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
         output = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
         reader = Executors.newSingleThreadExecutor(task -> { var t = new Thread(task, "quill-java-worker-read"); t.setDaemon(true); return t; });
-        if (!"QUILL_JAVA_6".equals(read())) throw new IOException("Worker protocol mismatch");
+        if (!"QUILL_JAVA_7".equals(read(timeoutMillis))) throw new IOException("Worker protocol mismatch");
+    }
+    private static JsonNode compiled(String[] parts) throws IOException {
+        if (parts.length != 2 || !parts[0].equals("COMPILED")) throw new IOException("Invalid compile response");
+        Properties values = new Properties();
+        values.load(new StringReader(new String(Base64.getDecoder().decode(parts[1]), StandardCharsets.UTF_8)));
+        if (!Set.of("ok", "errors").contains(values.getProperty("status", ""))) throw new IOException("Invalid compile status");
+        var result = JSON.createObjectNode().put("status", values.getProperty("status")).put("backend", "javac");
+        var classes = result.putArray("classes");
+        for (int i = 0; i < Integer.parseInt(values.getProperty("class.count")); i++) {
+            String[] entry = values.getProperty("class." + i).split("\t", -1);
+            if (entry.length != 2) throw new IOException("Invalid compiled class");
+            classes.addObject().put("name", entry[0]).put("source", entry[1]);
+        }
+        var errors = result.putArray("error_files");
+        for (int i = 0; i < Integer.parseInt(values.getProperty("error.count")); i++) errors.add(values.getProperty("error." + i));
+        var annotated = result.putArray("annotated");
+        for (int i = 0; i < Integer.parseInt(values.getProperty("annotated.count")); i++) annotated.add(values.getProperty("annotated." + i));
+        return result;
     }
     private static JsonNode references(String[] parts) throws IOException {
         if (parts.length != 2 || !parts[0].equals("REFERENCES")) throw new IOException("Invalid references response");
@@ -123,7 +147,7 @@ final class JavaWorkerClient implements AutoCloseable {
         settings.setProperty(prefix + ".count", Integer.toString(values.size()));
         for (int i = 0; i < values.size(); i++) settings.setProperty(prefix + "." + i, values.get(i).asText());
     }
-    private String read() throws Exception {
+    private String read(long timeoutMillis) throws Exception {
         BufferedReader current = output;
         response = reader.submit(current::readLine);
         try { return response.get(timeoutMillis, TimeUnit.MILLISECONDS); }

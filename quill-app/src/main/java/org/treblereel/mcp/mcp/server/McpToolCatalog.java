@@ -299,9 +299,9 @@ public final class McpToolCatalog {
 
     private static List<java.nio.file.Path> projectRoots(Object tools) {
         try {
-            return tools instanceof QuillTools quill
-                    ? quill.projectRoots()
-                    : tools instanceof RouterTools router ? router.projectRoots() : List.of();
+            return tools instanceof org.treblereel.mcp.mcp.support.ProjectRootsSource source
+                    ? source.projectRoots()
+                    : List.of();
         } catch (RuntimeException unavailable) {
             QuillLog.swallowed(unavailable);
             return List.of();

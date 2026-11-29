@@ -1170,6 +1170,62 @@ class McpToolCatalogTest {
         }
     }
 
+    /** A path from a linked worktree reaches the tool as the indexed checkout's path, and the answer says so. */
+    @Test
+    void aWorktreePathReachesTheToolAsTheIndexedCheckoutsPath(@org.junit.jupiter.api.io.TempDir java.nio.file.Path temp)
+            throws Exception {
+        var main = java.nio.file.Files.createDirectories(temp.resolve("main")).toRealPath();
+        java.nio.file.Files.createDirectories(main.resolve("src/demo"));
+        java.nio.file.Files.writeString(main.resolve("src/demo/A.java"), "package demo; class A {}\n");
+        git(main, "init", "-q");
+        git(main, "add", ".");
+        git(main, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-q", "-m", "first");
+        var worktree = temp.resolve("scratch/task");
+        java.nio.file.Files.createDirectories(worktree.getParent());
+        git(main, "worktree", "add", "-q", "--detach", worktree.toString());
+        worktree = worktree.toRealPath();
+
+        var specification = McpToolCatalog.create(
+                        new WorktreeTools(main), WorktreeTools.class, workers, responses, Duration.ofSeconds(5))
+                .stream().filter(candidate -> candidate.tool().name().equals("echo_target"))
+                .findFirst().orElseThrow();
+        var result = specification.callHandler()
+                .apply(null, new McpSchema.CallToolRequest(
+                        "echo_target", Map.of("target", worktree.resolve("src/demo/A.java").toString()), Map.of()))
+                .block(Duration.ofSeconds(10));
+
+        JsonNode answer = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(result.structuredContent());
+        assertEquals(main.resolve("src/demo/A.java").toString(), answer.path("target").asText(), answer.toString());
+        assertEquals(main.toString(), answer.path("_meta").path("served_checkout").asText(), answer.toString());
+        assertEquals(worktree.toString(), answer.path("_meta").path("caller_checkout").asText(), answer.toString());
+    }
+
+    private static void git(java.nio.file.Path directory, String... arguments) throws Exception {
+        var command = new java.util.ArrayList<String>(List.of("git"));
+        command.addAll(List.of(arguments));
+        Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes());
+        assertEquals(0, process.waitFor(), output);
+    }
+
+    static final class WorktreeTools implements org.treblereel.mcp.mcp.support.ProjectRootsSource {
+        private final java.nio.file.Path root;
+
+        WorktreeTools(java.nio.file.Path root) {
+            this.root = root;
+        }
+
+        @Override
+        public List<java.nio.file.Path> projectRoots() {
+            return List.of(root);
+        }
+
+        @Tool(description = "Returns the target it was given", structured = true)
+        public String echo_target(@ToolArg(description = "Required target") String target) {
+            return "{\"target\":\"" + target + "\",\"_meta\":{\"indexed_commit\":\"abc\"}}";
+        }
+    }
+
     static final class StructuredTools {
         @Tool(description = "Returns structured data", structured = true)
         public String structured(@ToolArg(description = "Required target") String target) {

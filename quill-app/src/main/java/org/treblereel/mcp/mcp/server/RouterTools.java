@@ -19,7 +19,7 @@ import org.treblereel.mcp.mcp.tools.Tool;
 import org.treblereel.mcp.mcp.tools.ToolArg;
 
 /** Compact MCP entry point that discovers and invokes the full catalog on demand. */
-final class RouterTools {
+final class RouterTools implements org.treblereel.mcp.mcp.support.ProjectRootsSource {
 
     private static final ObjectMapper JSON = Json.MAPPER;
     private final QuillTools tools;
@@ -32,7 +32,8 @@ final class RouterTools {
         return tools.awaitPrepared(selector);
     }
 
-    java.util.List<java.nio.file.Path> projectRoots() {
+    @Override
+    public java.util.List<java.nio.file.Path> projectRoots() {
         return tools.projectRoots();
     }
 

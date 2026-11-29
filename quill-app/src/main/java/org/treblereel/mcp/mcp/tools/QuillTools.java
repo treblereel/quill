@@ -24,7 +24,7 @@ import org.treblereel.mcp.mcp.support.ProjectAvailabilityResponses;
 import org.treblereel.mcp.mcp.support.ToolResult;
 
 /** MCP-facing facade that routes requests and delegates query construction. */
-public final class QuillTools {
+public final class QuillTools implements org.treblereel.mcp.mcp.support.ProjectRootsSource {
 
     private static final ObjectMapper JSON = Json.MAPPER;
 
@@ -48,6 +48,7 @@ public final class QuillTools {
         return registry.awaitPrepared(selector);
     }
 
+    @Override
     public List<java.nio.file.Path> projectRoots() {
         return registry.knownProjectRoots();
     }

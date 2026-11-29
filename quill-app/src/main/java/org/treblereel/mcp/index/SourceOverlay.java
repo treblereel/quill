@@ -133,6 +133,9 @@ public final class SourceOverlay {
             if (candidates.isEmpty() && gone.isEmpty()) return identity;
 
             Map<String, String> fallback = new TreeMap<>();
+            // What the compiler capture said for a fallback, to tell a stale capture from a
+            // missing jar when reading telemetry.
+            Map<String, String> details = new TreeMap<>();
             Map<String, Unit> units = new LinkedHashMap<>();
             Map<String, Unit> unitOf = new HashMap<>();
             int unbuilt = 0;
@@ -149,6 +152,7 @@ public final class SourceOverlay {
                         Path built = conventionalClassFile(root, discovery, path);
                         if (built != null && !built(built, file, indexedAt, current, base, path)) {
                             fallback.put(path, "capture_unavailable");
+                            details.put(path, request.path("status").asText());
                             unbuilt++;
                         }
                         continue;
@@ -161,6 +165,7 @@ public final class SourceOverlay {
                         Path built = conventionalClassFile(root, discovery, path);
                         if (built != null && !built(built, file, indexedAt, current, base, path)) {
                             fallback.put(path, "capture_unavailable");
+                            details.put(path, "output_unknown");
                             unbuilt++;
                         }
                         continue;
@@ -225,7 +230,11 @@ public final class SourceOverlay {
                 JsonNode compiled = null;
                 if (reason == null) {
                     compiled = compile(javac, root, unit, done, disk.fingerprint());
-                    if (!compiled.has("classes")) reason = "capture_unavailable";
+                    if (!compiled.has("classes")) {
+                        reason = "capture_unavailable";
+                        for (String path : unit.files)
+                            details.put(path, compiled.path("status").asText());
+                    }
                     else if (!compiled.path("status").asText().equals("ok"))
                         reason = "compile_error";
                 }
@@ -295,7 +304,9 @@ public final class SourceOverlay {
                 // index; a file indexed from its source before has no older hash to keep.
                 if (known == null) recorded.remove(path);
                 else recorded.put(path, known.equals(hash) ? sha256("quill:unbuilt:" + hash) : known);
-                failed.putObject(path).put("reason", entry.getValue()).put("sha256", hash);
+                ObjectNode item =
+                        failed.putObject(path).put("reason", entry.getValue()).put("sha256", hash);
+                if (details.containsKey(path)) item.put("detail", details.get(path));
             }
             long millis = (System.nanoTime() - started) / 1_000_000L;
             metadata.put("overlay_ms", millis);

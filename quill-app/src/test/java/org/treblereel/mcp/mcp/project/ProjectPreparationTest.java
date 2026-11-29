@@ -813,7 +813,8 @@ class ProjectPreparationTest {
                     java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5_000));
             commit("A change merged without a build");
             var entry =
-                    await(
+                    awaitOrDescribe(
+                            registry,
                             () ->
                                     registry.resolve().projects().stream()
                                             .filter(
@@ -2364,6 +2365,36 @@ class ProjectPreparationTest {
                                                         .contains("previous_generation"))
                                 .findFirst()
                                 .orElse(null));
+    }
+
+    /**
+     * Like {@link #await}, and a timeout says what the preparation reached: this wait failed once
+     * in a full suite run and never alone.
+     */
+    private static <T> T awaitOrDescribe(ProjectRegistry registry, java.util.function.Supplier<T> check)
+            throws Exception {
+        try {
+            return await(check);
+        } catch (AssertionError timeout) {
+            var state = new StringBuilder(timeout.getMessage());
+            var resolution = registry.resolve();
+            state.append("; issues=").append(resolution.issues());
+            for (var project : resolution.projects())
+                state.append("; generation=")
+                        .append(project.generation())
+                        .append(" stale_reasons=")
+                        .append(project.observations().freshness().staleReasons())
+                        .append(" metadata=")
+                        .append(
+                                (String) project.read(
+                                        reader -> {
+                                            var metadata = reader.index.getMetadata();
+                                            return "last_commit=" + metadata.get("last_commit")
+                                                    + " source_overlay=" + metadata.get("source_overlay")
+                                                    + " source_input_hashes=" + metadata.get("source_input_hashes");
+                                        }));
+            throw new AssertionError(state.toString(), timeout);
+        }
     }
 
     private static <T> T await(java.util.function.Supplier<T> check) throws Exception {

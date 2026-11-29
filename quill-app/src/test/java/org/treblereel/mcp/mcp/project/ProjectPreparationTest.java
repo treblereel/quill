@@ -751,6 +751,51 @@ class ProjectPreparationTest {
     }
 
     /**
+     * A merged change that also changed a build file is compiled with the settings captured before
+     * it: the module still asks for a build, and an answer about such a class is not a high one.
+     */
+    @Test
+    void sourceCompiledWithEarlierSettingsStillAsksForABuild() throws Exception {
+        fixture();
+        org.treblereel.mcp.mcp.JavaEvidenceFixture.writeCompilerSettings(root);
+        try (var registry = registry()) {
+            registry.prewarm();
+            available(registry);
+            Path marker = root.resolve("src/main/java/Marker.java");
+            Files.writeString(marker, "class Marker { String merged() { return \"merged\"; } }\n");
+            Files.setLastModifiedTime(
+                    marker,
+                    java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5_000));
+            Files.writeString(root.resolve("pom.xml"), Files.readString(root.resolve("pom.xml")) + "\n");
+            commit("A change merged with its build file and without a build");
+            var entry =
+                    await(
+                            () ->
+                                    registry.resolve().projects().stream()
+                                            .filter(
+                                                    p ->
+                                                            p.read(
+                                                                    reader ->
+                                                                            reader.index
+                                                                                    .getMetadata()
+                                                                                    .getOrDefault("source_overlay", "")
+                                                                                    .contains("\"stale_settings\":[\"src/main/java/Marker.java\"]")))
+                                            .findFirst()
+                                            .orElse(null));
+            var meta = meta(entry, "Marker");
+            assertEquals(
+                    "src/main/java/Marker.java",
+                    meta.path("source_overlay").path("targets_built_with_earlier_settings").path(0).asText(),
+                    meta.toString());
+            assertNotEquals("high", meta.path("answer_confidence").asText(), meta.toString());
+            assertTrue(
+                    registry.resolve().issues().stream()
+                            .anyMatch(issue -> issue.code().equals("build_required")),
+                    registry.resolve().issues().toString());
+        }
+    }
+
+    /**
      * caseflows (2026-11-28): agents build in worktrees and merge, so nobody builds the main
      * checkout and every answer about a merged class was stale. Quill compiles such sources itself.
      */

@@ -76,6 +76,12 @@ public final class ProjectUpdater {
      */
     public static boolean updateFromSources(Path root, List<String> changedSources) {
         Path normalized = root.toAbsolutePath().normalize();
+        // Asked before the lock: a drift nothing can be taken from must not wait for a run
+        // that holds it. The answer is asked again under the lock, against the base it reads.
+        Path published = ProjectIndexStore.findBestAvailableDb(normalized);
+        if (published == null
+                || !SourceOverlay.pending(normalized, metadata(published), changedSources))
+            return false;
         try {
             return ProjectIndexLock.withLock(
                     normalized,

@@ -32,6 +32,15 @@ class CallerCheckoutTest {
         git(main, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-q", "-m", "first");
     }
 
+    /** change_session(checkout=...) names the checkout holding the edits; mapping it would drop them. */
+    @Test
+    void theCheckoutArgumentIsNotMapped() throws Exception {
+        Path worktree = worktree(temp.resolve("scratch/edits"));
+        var call = CallerCheckout.resolve(List.of(main), Map.of("checkout", worktree.toString(), "change", "edit A"));
+        assertEquals(worktree.toString(), call.arguments().get("checkout"));
+        assertEquals(CallerCheckout.Origin.NONE, call.origin());
+    }
+
     @Test
     void worktreePathMapsToTheIndexedCheckout() throws Exception {
         Path outside = worktree(temp.resolve("scratch/task"));

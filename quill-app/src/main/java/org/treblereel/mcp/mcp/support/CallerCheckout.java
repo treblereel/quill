@@ -66,6 +66,8 @@ public final class CallerCheckout {
         boolean[] seen = {false, false}; // an absolute path; one under a project
         for (var entry : arguments.entrySet()) {
             Object value = entry.getValue();
+            // The checkout holding the edits is named on purpose; it is not a place to look up.
+            if (entry.getKey().equals("checkout")) continue;
             if (value instanceof String text) {
                 result.put(entry.getKey(), map(projectRoots, text, used, seen));
             } else if (value instanceof List<?> items) {

@@ -374,6 +374,9 @@ public final class SourceOverlay {
             }
             Set<String> open = new TreeSet<>(changed);
             overlay.path("fallback").fieldNames().forEachRemaining(open::add);
+            // Compiled with settings captured before a build file changed: nobody built the
+            // module with the present ones, so it still asks for a build.
+            overlay.path("stale_settings").forEach(file -> open.add(file.asText()));
             covered.removeIf(
                     module ->
                             open.stream()

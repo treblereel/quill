@@ -72,6 +72,7 @@ public final class ToolResponseSupport {
             metaNode.put("stale_scope", "current");
             metaNode.put("answer_confidence", "high");
             appendSourceOverlay(reader, metaNode, targetSources, false);
+            capEarlierSettings(metaNode);
             appendRecovery(reader, metaNode);
             return;
         }
@@ -99,11 +100,24 @@ public final class ToolResponseSupport {
         appendSourceOverlay(reader, metaNode, targetSources, true);
         String projectRoot = reader.index.getMetadata().get("project_root");
         if (unrelatedChanges(reader, root, metaNode, meta, projectRoot, targetSources)) {
+            capEarlierSettings(metaNode);
             appendRecovery(reader, metaNode);
             return;
         }
         appendStaleScope(reader, metaNode, meta, projectRoot, targetSource, targetModule);
+        capEarlierSettings(metaNode);
         appendRecovery(reader, metaNode);
+    }
+
+    /**
+     * A target compiled with settings captured before a build file changed is not a high answer:
+     * a changed dependency or language level can alter what its references resolve to.
+     */
+    private static void capEarlierSettings(ObjectNode metaNode) {
+        if (metaNode.path("source_overlay").path("targets_built_with_earlier_settings").isEmpty())
+            return;
+        if (metaNode.path("answer_confidence").asText().equals("high"))
+            metaNode.put("answer_confidence", "medium");
     }
 
     /**

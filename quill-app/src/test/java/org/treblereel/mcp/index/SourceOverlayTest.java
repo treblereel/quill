@@ -293,6 +293,42 @@ class SourceOverlayTest {
         assertEquals(java.util.Set.of("a"), SourceOverlay.coveredModules(metadataMap(), List.of(B)));
     }
 
+    /** Nobody built the module with its changed build file, so it still asks for a build. */
+    @Test
+    void aModuleCompiledWithEarlierSettingsIsNotCovered() throws Exception {
+        Files.writeString(root.resolve("a/pom.xml"), Files.readString(root.resolve("a/pom.xml")) + "\n");
+        write(A, "package demo.a; public class A { public int one() { return 2; } }");
+        write(B, "package demo.b; public class B { int run() { return 4; } }");
+        update();
+        assertEquals(java.util.Set.of("b"), SourceOverlay.coveredModules(metadataMap(), List.of()));
+    }
+
+    /** A drift nothing can be taken from must not wait for an index run that holds the lock. */
+    @Test
+    void aDriftWithNothingToCompileDoesNotWaitForTheIndexLock() throws Exception {
+        var held = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            try {
+                ProjectIndexLock.withLock(root, () -> {
+                    held.countDown();
+                    try { release.await(); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                    return null;
+                });
+            } catch (java.io.IOException failure) { throw new java.io.UncheckedIOException(failure); }
+        });
+        holder.start();
+        try {
+            assertTrue(held.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                    java.time.Duration.ofSeconds(5),
+                    () -> assertFalse(ProjectUpdater.updateFromSources(root, List.of("README.md"))));
+        } finally {
+            release.countDown();
+            holder.join();
+        }
+    }
+
     private void update() throws Exception {
         Path base = ProjectIndexStore.findBestAvailableDb(root);
         var result = ProjectInitializer.initializeLockedDetailed(root, true, false, base);

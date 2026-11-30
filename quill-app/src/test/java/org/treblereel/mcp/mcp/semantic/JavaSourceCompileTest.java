@@ -44,6 +44,32 @@ class JavaSourceCompileTest {
         assertEquals(64, result.path("inputs_sha256").asText().length());
     }
 
+    /**
+     * caseflows (2026-11-29): Maven and Gradle compile with -g by default and the capture does not
+     * say so; without local variable tables an anonymous constructor read differently.
+     */
+    @Test
+    void compilesWithFullDebugTablesWhenTheCaptureNamesNone() throws Exception {
+        Files.writeString(source, "package demo; public class A { int one(int value) { int doubled = value * 2; return doubled; } }");
+        JsonNode result = JavaSemanticQueries.compile(root, source, output, Map.of());
+        assertEquals("ok", result.path("status").asText(), result.toString());
+        String[] found = {null};
+        new org.objectweb.asm.ClassReader(Files.readAllBytes(output.resolve("demo/A.class"))).accept(
+                new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                    @Override
+                    public org.objectweb.asm.MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+                        return new org.objectweb.asm.MethodVisitor(org.objectweb.asm.Opcodes.ASM9) {
+                            @Override
+                            public void visitLocalVariable(String local, String type, String generic,
+                                    org.objectweb.asm.Label start, org.objectweb.asm.Label end, int index) {
+                                if (local.equals("doubled")) found[0] = local;
+                            }
+                        };
+                    }
+                }, 0);
+        assertEquals("doubled", found[0]);
+    }
+
     @Test
     void reportsErrorsWithoutClasses() throws Exception {
         Files.writeString(source, "package demo; public class A { int one() { return missing(); } }");

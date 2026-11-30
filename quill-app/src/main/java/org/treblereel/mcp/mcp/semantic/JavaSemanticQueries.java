@@ -180,6 +180,10 @@ public final class JavaSemanticQueries {
             var compilerArguments = request.putArray("compiler_arguments");
             if (Boolean.parseBoolean(settings.getProperty("parameters", "false")) || arguments.contains("-parameters")) compilerArguments.add("-parameters");
             for (String argument : arguments) if (argument.matches("-g(?::[a-z,]+)?")) compilerArguments.add(argument);
+            // Maven's and Gradle's default is full debug tables, which the capture does not record.
+            boolean debug = false;
+            for (var argument : compilerArguments) if (argument.asText().startsWith("-g")) debug = true;
+            if (!debug) compilerArguments.add("-g");
             request.put("proc", settings.getProperty("proc", ""));
             if (settings.containsKey("generatedSourcesDirectory"))
                 request.put("generated_sources", canonical(module.resolve(settings.getProperty("generatedSourcesDirectory"))).toString());

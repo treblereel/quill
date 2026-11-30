@@ -1087,6 +1087,83 @@ class WorkspaceToolQueriesTest {
         assertEquals("EXTERNAL_FIELD", usage.path("usages").get(0).path("indexed_kind").asText());
     }
 
+    /**
+     * A class no workspace repository builds, such as a library type, is still a workspace usage
+     * question: which repositories use it (casehub, 2026-11: com.networknt.schema.JsonSchema).
+     */
+    @Test
+    void findsLibraryClassUsagesInEveryRepositoryThatReferencesIt() throws Exception {
+        referenceExternalType("platform", "io.casehub.platform.SchemaCheck");
+        referenceExternalType("engine", "io.casehub.engine.SchemaGate");
+
+        JsonNode result =
+                tools.find_workspace_usages(
+                        "com.networknt.schema.JsonSchema",
+                        Optional.empty(),
+                        Optional.empty(),
+                        Optional.empty(),
+                        Optional.empty(),
+                        Optional.empty());
+
+        assertFalse(result.has("error"), result.toString());
+        assertEquals("library", result.path("target_kind").asText(), result.toString());
+        assertTrue(result.path("provider").isNull(), result.toString());
+        assertEquals(2, result.path("candidate_consumer_count").asInt());
+        assertEquals(2, result.path("total").asInt());
+        assertEquals("engine", result.path("consumers").get(0).path("repository").asText());
+        JsonNode usage = result.path("consumers").get(1).path("usage");
+        assertEquals("platform", result.path("consumers").get(1).path("repository").asText());
+        assertEquals(
+                "io.casehub.platform.SchemaCheck",
+                usage.path("usages").get(0).path("class").asText());
+        assertEquals("type_reference", usage.path("usages").get(0).path("usage_kind").asText());
+        assertTrue(result.path("complete").asBoolean(), result.toString());
+        assertTrue(
+                result.path("limitations").toString().contains("inside a method body"),
+                "Body-only uses are not indexed for library types; the answer must say so");
+    }
+
+    @Test
+    void aClassNoRepositoryBuildsOrReferencesIsNotFound() throws Exception {
+        JsonNode result =
+                tools.find_workspace_usages(
+                        "com.example.Missing",
+                        Optional.empty(),
+                        Optional.empty(),
+                        Optional.empty(),
+                        Optional.empty(),
+                        Optional.empty());
+
+        assertTrue(
+                result.path("message").asText().contains("com.example.Missing"),
+                result.toString());
+        assertTrue(result.path("error_code").asText().contains("NOT_FOUND"), result.toString());
+    }
+
+    private void referenceExternalType(String repository, String userClass) {
+        var index =
+                QuillDatabase.openWritable(
+                        workspace.resolve(repository + "/.quill/" + repository + "-index.db"));
+        index.useHandle(
+                handle -> {
+                    handle.execute(
+                            """
+                    INSERT INTO classes(class_name, kind, source_file, is_bean, origin,
+                                        module, source_set)
+                    VALUES (?, 'CLASS', ?, 0, 'source', '.', 'main')
+                    """,
+                            userClass,
+                            "src/main/java/" + userClass.replace('.', '/') + ".java");
+                    handle.execute(
+                            """
+                    INSERT INTO class_external_deps(class_id, external_type, usage_kind)
+                    SELECT id, 'com.networknt.schema.JsonSchema', 'FIELD'
+                    FROM classes WHERE class_name = ?
+                    """,
+                            userClass);
+                });
+    }
+
     @Test
     void assessesProviderAndDownstreamRisk() throws Exception {
         JsonNode result =

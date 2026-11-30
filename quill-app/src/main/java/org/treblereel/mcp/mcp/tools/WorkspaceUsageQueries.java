@@ -125,6 +125,9 @@ final class WorkspaceUsageQueries {
                     && !providerAvailability.issues().isEmpty()) {
                 return ProjectAvailabilityResponses.errorNode(providerAvailability.issues());
             }
+            if (providerAvailability == null) {
+                return findLibraryUsages(target, usageKind, limit, consumerLimit, offset, nested);
+            }
             return error("Workspace class not found: " + target);
         }
         if (providers.size() > 1) {
@@ -285,6 +288,135 @@ final class WorkspaceUsageQueries {
         }
         root.putArray("limitations")
                 .add("Only repositories declaring the provider artifact are queried");
+        return root;
+    }
+
+    /**
+     * Usages of a class no workspace repository builds, such as a library type: with no provider
+     * artifact to narrow the candidates, every available repository's index is searched for it.
+     */
+    private ObjectNode findLibraryUsages(
+            String target,
+            String usageKind,
+            int limit,
+            int consumerLimit,
+            int offset,
+            boolean nested) {
+        ProjectRegistry.Resolution resolution = registry.resolve();
+        List<String> diagnostics = new ArrayList<>(resolution.errors());
+        UsageToolQueries usageQueries = new UsageToolQueries();
+        List<ProjectQueryExecutor.QueryResult> queryResults =
+                new ProjectQueryExecutor(registry)
+                        .executeProjects(
+                                resolution.projects(),
+                                (consumer, context) ->
+                                        consumerUsages(
+                                                usageQueries,
+                                                context,
+                                                target,
+                                                usageKind,
+                                                consumerLimit,
+                                                null),
+                                nested);
+        List<ConsumerUsage> usages = new ArrayList<>();
+        List<ConsumerResolutionFailure> unresolvedConsumers = new ArrayList<>();
+        int failedConsumers = 0;
+        int truncatedConsumers = 0;
+        int resolvedConsumers = 0;
+        for (ProjectQueryExecutor.QueryResult result : queryResults) {
+            if (!result.successful()) {
+                failedConsumers++;
+                diagnostics.add(
+                        "Repository '" + result.project() + "' query failed: " + result.error());
+                continue;
+            }
+            JsonNode data = result.json();
+            if (hasToolError(data)) {
+                // No class evidence: the repository does not use the class.
+                if (!"artifact_dependency_only".equals(data.path("target_resolution").asText()))
+                    unresolvedConsumers.add(new ConsumerResolutionFailure(result.project(), data));
+                continue;
+            }
+            resolvedConsumers++;
+            if (data.path("usage_group_count").asInt() > 0) {
+                if (data.path("truncated").asBoolean()) truncatedConsumers++;
+                usages.add(new ConsumerUsage(result.project(), null, data));
+            }
+        }
+        // Issues of queried repositories are warnings about the index they answered from.
+        Set<String> queried =
+                resolution.projects().stream()
+                        .map(ProjectRegistry.ProjectEntry::name)
+                        .collect(java.util.stream.Collectors.toSet());
+        List<ProjectRegistry.ProjectIssue> unavailable =
+                resolution.issues().stream()
+                        .filter(issue -> !queried.contains(issue.project()))
+                        .toList();
+        int unavailableConsumers = unavailable.size();
+        if (usages.isEmpty()
+                && unresolvedConsumers.isEmpty()
+                && failedConsumers == 0
+                && unavailableConsumers == 0) {
+            return ToolResponseSupport.errorNode(
+                    "CLASS_NOT_FOUND",
+                    "Class not found in any workspace repository or its indexed dependencies: "
+                            + target);
+        }
+        usages.sort(java.util.Comparator.comparing(ConsumerUsage::repository));
+        int total = usages.size();
+        int from = Math.min(offset, total);
+        int to = Math.min(from + limit, total);
+        ObjectNode root = JSON.createObjectNode();
+        root.put("target", target);
+        root.put("target_kind", "library");
+        root.putNull("provider");
+        ArrayNode values = root.putArray("consumers");
+        for (ConsumerUsage usage : usages.subList(from, to)) {
+            ObjectNode node = values.addObject();
+            node.put("repository", usage.repository());
+            node.set("usage", usage.data());
+        }
+        ToolResponseSupport.appendPage(root, to - from, total, limit, offset);
+        root.put("candidate_consumer_count", resolution.projects().size() + unavailableConsumers);
+        root.put("queried_consumer_count", resolution.projects().size());
+        root.put("resolved_consumer_count", resolvedConsumers);
+        root.put("unresolved_consumer_count", unresolvedConsumers.size());
+        root.put("unavailable_consumer_count", unavailableConsumers);
+        root.put("failed_consumer_count", failedConsumers);
+        root.put("truncated_consumer_count", truncatedConsumers);
+        root.put("consumer_usage_limit", consumerLimit);
+        root.put(
+                "complete",
+                unavailableConsumers == 0
+                        && failedConsumers == 0
+                        && unresolvedConsumers.isEmpty()
+                        && truncatedConsumers == 0);
+        ArrayNode unresolved = root.putArray("unresolved_consumers");
+        unresolvedConsumers.stream()
+                .limit(20)
+                .forEach(
+                        value ->
+                                unresolved
+                                        .addObject()
+                                        .put("repository", value.repository())
+                                        .put("status", errorCode(value.data(), "UNKNOWN_ERROR"))
+                                        .put(
+                                                "message",
+                                                errorMessage(value.data(), "unknown error")));
+        root.put("unresolved_consumers_truncated", unresolvedConsumers.size() > 20);
+        appendDiagnostics(root, diagnostics);
+        if (!unavailable.isEmpty()) {
+            ProjectAvailabilityResponses.append(root, "unavailable_projects", unavailable);
+        }
+        root.putArray("limitations")
+                .add(
+                        "No workspace repository builds this class; each available repository was"
+                                + " searched for it as a dependency type")
+                .add(
+                        "Library types are indexed where they appear in signatures (fields, method"
+                                + " parameters and returns, supertypes, annotations); a use only"
+                                + " inside a method body, such as a local variable or a call, is"
+                                + " not found");
         return root;
     }
 

@@ -965,6 +965,7 @@ final class ProjectPreparation implements AutoCloseable {
                             entry.read(reader -> reader.index.getMetadata().get("last_commit"));
                     String head = GitAnalyzer.resolveHead(entry.root());
                     if (head != null && !head.equals(indexed)) {
+                        offerPublished(entry);
                         stage = "refreshing_commit_index";
                         if (ProjectUpdater.updateAfterCommit(entry.root())) {
                             registry.invalidateReadiness(entry.root());
@@ -978,6 +979,7 @@ final class ProjectPreparation implements AutoCloseable {
                         var changed =
                                 UsageCoverage.changedSources(
                                         current.read(reader -> reader.index.getMetadata()));
+                        if (changed != null && !changed.isEmpty()) offerPublished(current);
                         stage = "refreshing_source_overlay";
                         if (changed != null
                                 && !changed.isEmpty()
@@ -1147,6 +1149,24 @@ final class ProjectPreparation implements AutoCloseable {
                         retryAt = Long.MAX_VALUE;
                 }
                 if (!stopped && lastPrepared != null) registry.retireSuperseded(lastPrepared);
+            }
+        }
+
+        /**
+         * Before a refresh that may take minutes, a server with nothing prepared yet serves the
+         * published index in hand as the previous generation, so requests answer after the grace
+         * instead of waiting out the refresh.
+         */
+        private void offerPublished(ProjectRegistry.ProjectEntry entry) {
+            if (lastPrepared != null) return;
+            stage = "capturing_input_evidence";
+            var observations = capture(entry, null, events.active() || !leading);
+            synchronized (this) {
+                if (!stopped && lastPrepared == null)
+                    lastPrepared =
+                            new ProjectRegistry.ProjectEntry(
+                                    entry.name(), entry.root(), entry.generation(), observations);
+                notifyAll();
             }
         }
 

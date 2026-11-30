@@ -1075,6 +1075,64 @@ class ProjectPreparationTest {
     }
 
     /**
+     * caseflows (2026-11-30): a server started on a published index whose sources had changed spent
+     * its first preparation compiling them, and every request timed out after 29 s although the
+     * published index was on disk. After the grace it answers from that index, marked previous.
+     */
+    @Test
+    void aStartingServerAnswersFromThePublishedIndexWhileItCompilesSources() throws Exception {
+        fixture();
+        org.treblereel.mcp.mcp.JavaEvidenceFixture.writeCompilerSettings(root);
+        Path marker = root.resolve("src/main/java/Marker.java");
+        Files.writeString(marker, "class Marker { String value() { return \"four\"; } }\n");
+        Files.setLastModifiedTime(
+                marker,
+                java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5_000));
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var output = System.err;
+        System.setErr(
+                new java.io.PrintStream(output) {
+                    @Override
+                    public void println(String message) {
+                        super.println(message);
+                        if (message.startsWith("[quill] Indexing sources nobody built")) {
+                            entered.countDown();
+                            try {
+                                release.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                            } catch (InterruptedException failure) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
+                    }
+                });
+        try (var registry = registry()) {
+            // As an MCP server starts: the first preparation runs in the background.
+            registry.prewarmAsync();
+            assertTrue(entered.await(30, java.util.concurrent.TimeUnit.SECONDS));
+            registry.awaitPrepared(null).get(10, java.util.concurrent.TimeUnit.SECONDS);
+            var answered = registry.resolve();
+            assertEquals(1, answered.projects().size(), answered.toString());
+            assertTrue(
+                    answered.projects()
+                            .getFirst()
+                            .observations()
+                            .freshness()
+                            .staleReasons()
+                            .contains("previous_generation"),
+                    answered.toString());
+            assertTrue(
+                    answered.issues().stream().anyMatch(i -> i.code().equals("refresh_pending")),
+                    answered.toString());
+            release.countDown();
+            available(registry);
+        } finally {
+            release.countDown();
+            System.setErr(output);
+        }
+    }
+
+    /**
      * caseflows (2026-11-30): a preparation's own publication rewrote refs.json, the server took it
      * for an outside change, marked the preparation superseded and ran another one; on caseflows the
      * first answer waited 43 s plus 6 s for nothing.

@@ -144,6 +144,32 @@ class DatabaseDeltaTest {
         assertEqualToFresh();
     }
 
+    /**
+     * A type outside the index used only inside a method body is still a reference of the class:
+     * casehub-pages used com.networknt.schema.JsonSchema as a local variable and no index said so.
+     */
+    @Test
+    void aTypeOutsideTheIndexUsedInAMethodBodyIsAnExternalReference() {
+        assertEquals(1, lateCodeReferences());
+    }
+
+    @Test
+    void bodyReferencesOfUnchangedClassesSurviveAClassDelta() throws Exception {
+        compile(
+                "b/Callee.java",
+                "package b; public class Callee { public int value() { return 2; } }");
+        assertEquals("class_delta", update());
+        assertEquals(1, lateCodeReferences());
+        assertEqualToFresh();
+    }
+
+    private long lateCodeReferences() {
+        return count(
+                "SELECT COUNT(*) FROM class_external_deps e JOIN classes c ON c.id = e.class_id"
+                        + " WHERE c.class_name = 'a.Caller' AND e.external_type = 'x.Late'"
+                        + " AND e.usage_kind = 'CODE'");
+    }
+
     @Test
     void aChangedMethodBodyRewritesOnlyThatClass() throws Exception {
         compile(

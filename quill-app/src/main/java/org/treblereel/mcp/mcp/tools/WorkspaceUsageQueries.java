@@ -28,6 +28,7 @@ import org.treblereel.mcp.mcp.support.ProjectAvailabilityResponses;
 import org.treblereel.mcp.mcp.support.ToolResponseSupport;
 import org.treblereel.mcp.model.ClassMemberRecord;
 import org.treblereel.mcp.model.ClassRecord;
+import org.treblereel.mcp.model.ExternalDepRecord;
 import org.treblereel.mcp.workspace.WorkspaceCoordinateCatalog;
 import org.treblereel.mcp.workspace.WorkspaceDependencyGraph;
 import org.treblereel.mcp.workspace.WorkspaceProjectScope;
@@ -411,12 +412,7 @@ final class WorkspaceUsageQueries {
         root.putArray("limitations")
                 .add(
                         "No workspace repository builds this class; each available repository was"
-                                + " searched for it as a dependency type")
-                .add(
-                        "Library types are indexed where they appear in signatures (fields, method"
-                                + " parameters and returns, supertypes, annotations); a use only"
-                                + " inside a method body, such as a local variable or a call, is"
-                                + " not found");
+                                + " searched for it as a dependency type");
         return root;
     }
 
@@ -1019,8 +1015,11 @@ final class WorkspaceUsageQueries {
                                 else node.put("source_set", caller.sourceSet());
                                 node.put(
                                         "reason",
-                                        "The consumer bytecode signature references the workspace "
-                                                + "provider type");
+                                        ExternalDepRecord.CODE.equals(reference.usageKind())
+                                                ? "A method body in the consumer bytecode uses"
+                                                        + " the type"
+                                                : "The consumer bytecode signature references"
+                                                        + " the type");
                             });
             ToolResponseSupport.appendPage(root, usages.size(), total, limit, 0);
             Map<String, String> metadata = reader.index.getMetadata();

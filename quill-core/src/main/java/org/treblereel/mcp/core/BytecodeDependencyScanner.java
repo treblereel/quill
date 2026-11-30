@@ -65,10 +65,15 @@ public final class BytecodeDependencyScanner {
             List<Integer> instructionOrdinals) {
     }
 
+    /** A type outside the application classes that a method body of {@code fromClass} uses. */
+    public record ExternalReference(String fromClass, String toClass) {
+    }
+
     public record ScanResult(
             List<StaticDependency> dependencies,
             List<StaticMethodCall> methodCalls,
-            List<StaticFieldAccess> fieldAccesses) {
+            List<StaticFieldAccess> fieldAccesses,
+            List<ExternalReference> externalReferences) {
     }
 
     private record Edge(String fromClass, String toClass, String kind) {
@@ -125,10 +130,13 @@ public final class BytecodeDependencyScanner {
         Map<CallEdge, EdgeEvidence> calls = new LinkedHashMap<>();
         Map<FieldEdge, EdgeEvidence> fields = new LinkedHashMap<>();
         Map<MethodKey, ControlFlowEvidence> controlFlow = new LinkedHashMap<>();
+        Set<ExternalReference> externals = new java.util.TreeSet<>(
+                Comparator.comparing(ExternalReference::fromClass)
+                        .thenComparing(ExternalReference::toClass));
         for (ClassFileSnapshot.Entry entry : entries) {
             new ClassReader(entry.bytecode()).accept(
                     new DependencyClassVisitor(applicationClasses, edges, calls, fields,
-                            controlFlow),
+                            controlFlow, externals),
                     ClassReader.SKIP_FRAMES);
         }
 
@@ -188,7 +196,7 @@ public final class BytecodeDependencyScanner {
                         .thenComparing(StaticFieldAccess::fieldDescriptor)
                         .thenComparing(StaticFieldAccess::accessKind))
                 .toList();
-        return new ScanResult(dependencies, methodCalls, fieldAccesses);
+        return new ScanResult(dependencies, methodCalls, fieldAccesses, List.copyOf(externals));
     }
 
     private static final class DependencyClassVisitor extends ClassVisitor {
@@ -197,13 +205,16 @@ public final class BytecodeDependencyScanner {
         private final Map<CallEdge, EdgeEvidence> calls;
         private final Map<FieldEdge, EdgeEvidence> fields;
         private final Map<MethodKey, ControlFlowEvidence> controlFlow;
+        private final Set<ExternalReference> externals;
         private String owner;
 
         private DependencyClassVisitor(
                 Set<String> applicationClasses, Map<Edge, EdgeEvidence> edges,
                 Map<CallEdge, EdgeEvidence> calls, Map<FieldEdge, EdgeEvidence> fields,
-                Map<MethodKey, ControlFlowEvidence> controlFlow) {
+                Map<MethodKey, ControlFlowEvidence> controlFlow,
+                Set<ExternalReference> externals) {
             super(Opcodes.ASM9);
+            this.externals = externals;
             this.applicationClasses = applicationClasses;
             this.edges = edges;
             this.calls = calls;
@@ -456,7 +467,13 @@ public final class BytecodeDependencyScanner {
                 private void add(String internalName, String kind) {
                     if (internalName == null) return;
                     String target = className(internalName);
-                    if (owner.equals(target) || !applicationClasses.contains(target)) return;
+                    if (owner.equals(target)) return;
+                    if (!applicationClasses.contains(target)) {
+                        // JDK types stay out, as they do for signature references.
+                        if (!target.startsWith("java.") && !target.startsWith("javax."))
+                            externals.add(new ExternalReference(owner, target));
+                        return;
+                    }
                     edges.computeIfAbsent(new Edge(owner, target, kind), ignored -> new EdgeEvidence())
                             .add(currentLine);
                 }

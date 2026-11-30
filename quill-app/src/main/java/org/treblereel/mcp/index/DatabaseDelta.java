@@ -37,6 +37,7 @@ import org.treblereel.mcp.model.ClassOccurrenceRecord;
 import org.treblereel.mcp.model.ClassRecord;
 import org.treblereel.mcp.model.DependencyRecord;
 import org.treblereel.mcp.model.ExternalBeanRecord;
+import org.treblereel.mcp.model.ExternalDepRecord;
 import org.treblereel.mcp.model.FrameworkEndpointRecord;
 import org.treblereel.mcp.model.ModuleClasspathRecord;
 
@@ -621,6 +622,19 @@ final class DatabaseDelta {
                                 null,
                                 rs.getInt(4),
                                 json(rs.getString(5), new TypeReference<List<Integer>>() {})));
+    }
+
+    /** Method-body references to types outside the index, of the classes the delta keeps. */
+    static List<ExternalDepRecord> keptCodeReferences(Plan plan, Set<Integer> owners) {
+        return query(
+                plan.base(),
+                owners,
+                "SELECT class_id, external_type, usage_kind FROM class_external_deps"
+                        + " WHERE usage_kind = '"
+                        + ExternalDepRecord.CODE
+                        + "'",
+                "class_id",
+                (rs, ctx) -> new ExternalDepRecord(rs.getInt(1), rs.getString(2), rs.getString(3)));
     }
 
     static boolean bytecodeKind(String kind) {

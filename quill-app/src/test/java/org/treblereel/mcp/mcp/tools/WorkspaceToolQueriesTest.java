@@ -1093,8 +1093,8 @@ class WorkspaceToolQueriesTest {
      */
     @Test
     void findsLibraryClassUsagesInEveryRepositoryThatReferencesIt() throws Exception {
-        referenceExternalType("platform", "io.casehub.platform.SchemaCheck");
-        referenceExternalType("engine", "io.casehub.engine.SchemaGate");
+        referenceExternalType("platform", "io.casehub.platform.SchemaCheck", "FIELD");
+        referenceExternalType("engine", "io.casehub.engine.SchemaGate", "CODE");
 
         JsonNode result =
                 tools.find_workspace_usages(
@@ -1118,9 +1118,10 @@ class WorkspaceToolQueriesTest {
                 usage.path("usages").get(0).path("class").asText());
         assertEquals("type_reference", usage.path("usages").get(0).path("usage_kind").asText());
         assertTrue(result.path("complete").asBoolean(), result.toString());
-        assertTrue(
-                result.path("limitations").toString().contains("inside a method body"),
-                "Body-only uses are not indexed for library types; the answer must say so");
+        JsonNode body = result.path("consumers").get(0).path("usage").path("usages").get(0);
+        assertEquals("io.casehub.engine.SchemaGate", body.path("class").asText());
+        assertEquals("EXTERNAL_CODE", body.path("indexed_kind").asText());
+        assertTrue(body.path("reason").asText().contains("method body"), body.toString());
     }
 
     @Test
@@ -1140,7 +1141,7 @@ class WorkspaceToolQueriesTest {
         assertTrue(result.path("error_code").asText().contains("NOT_FOUND"), result.toString());
     }
 
-    private void referenceExternalType(String repository, String userClass) {
+    private void referenceExternalType(String repository, String userClass, String kind) {
         var index =
                 QuillDatabase.openWritable(
                         workspace.resolve(repository + "/.quill/" + repository + "-index.db"));
@@ -1157,9 +1158,10 @@ class WorkspaceToolQueriesTest {
                     handle.execute(
                             """
                     INSERT INTO class_external_deps(class_id, external_type, usage_kind)
-                    SELECT id, 'com.networknt.schema.JsonSchema', 'FIELD'
+                    SELECT id, 'com.networknt.schema.JsonSchema', ?
                     FROM classes WHERE class_name = ?
                     """,
+                            kind,
                             userClass);
                 });
     }

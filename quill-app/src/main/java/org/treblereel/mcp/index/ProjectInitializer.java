@@ -997,7 +997,12 @@ public class ProjectInitializer {
         classes = inventory.classes();
         if (deltaPlan != null)
             refreshEligibilityChanges(
-                    deltaPlan, classes, scan.classFiles(), classIds, remappedDeps);
+                    deltaPlan,
+                    classes,
+                    scan.classFiles(),
+                    classIds,
+                    remappedDeps,
+                    code.externalDependencies());
         ConfigurationScanner.ScanResult references =
                 ConfigurationScanner.scan(
                         root,
@@ -1342,6 +1347,7 @@ public class ProjectInitializer {
         List<ExternalDepRecord> externalDeps;
         ServiceProviderScanner.Result services;
         List<ExternalDepRecord> bytecodeServiceExternalDeps = new ArrayList<>();
+        List<ExternalDepRecord> codeReferences = new ArrayList<>();
         List<MethodCallRecord> methodCalls = new ArrayList<>();
         List<FieldAccessRecord> fieldAccesses = new ArrayList<>();
         GitAnalyzer.GitAnalysisResult gitResult;
@@ -1354,11 +1360,15 @@ public class ProjectInitializer {
                     classIds,
                     remappedDeps,
                     bytecodeServiceExternalDeps,
+                    codeReferences,
                     methodCalls,
                     fieldAccesses);
-            if (deltaPlan != null)
+            if (deltaPlan != null) {
                 remappedDeps.addAll(
                         DatabaseDelta.keptBytecodeDependencies(deltaPlan, deltaPlan.owners()));
+                codeReferences.addAll(
+                        DatabaseDelta.keptCodeReferences(deltaPlan, deltaPlan.owners()));
+            }
             timings.finish("bytecode_analysis");
 
             services = ServiceProviderScanner.scan(root, run.moduleDirectories());
@@ -1371,6 +1381,7 @@ public class ProjectInitializer {
                     new ArrayList<>(JandexScanner.extractExternalDeps(scan.index(), classIds));
             externalDeps.addAll(bytecodeServiceExternalDeps);
             externalDeps.addAll(serviceDependencies.external());
+            addCodeReferences(externalDeps, codeReferences);
             timings.finish("external_dependency_analysis");
 
             gitResult = gitTask.await();
@@ -1684,7 +1695,8 @@ public class ProjectInitializer {
             List<ClassRecord> classes,
             ClassFileSnapshot classFiles,
             Map<String, Integer> classIds,
-            List<DependencyRecord> dependencies) {
+            List<DependencyRecord> dependencies,
+            List<ExternalDepRecord> externalDependencies) {
         Set<String> changed = DatabaseDelta.eligibilityChanged(plan.base(), classes);
         if (changed.isEmpty()) return;
         Set<String> extra = new java.util.TreeSet<>(changed);
@@ -1699,16 +1711,24 @@ public class ProjectInitializer {
                         dependency.injectionPointId() == null
                                 && DatabaseDelta.bytecodeKind(dependency.kind())
                                 && extraIds.contains(dependency.fromClassId()));
+        // Which types are outside the index changed for them too.
+        externalDependencies.removeIf(
+                dependency ->
+                        ExternalDepRecord.CODE.equals(dependency.usageKind())
+                                && extraIds.contains(dependency.classId()));
         List<DependencyRecord> rebuilt = new ArrayList<>();
+        List<ExternalDepRecord> codeReferences = new ArrayList<>();
         remapBytecode(
                 BytecodeDependencyScanner.analyze(classFiles.restrictTo(extra), classIds.keySet()),
                 classIds,
                 rebuilt,
                 new ArrayList<>(),
+                codeReferences,
                 new ArrayList<>(),
                 new ArrayList<>());
         rebuilt.removeIf(dependency -> !DatabaseDelta.bytecodeKind(dependency.kind()));
         dependencies.addAll(rebuilt);
+        addCodeReferences(externalDependencies, codeReferences);
     }
 
     /**
@@ -1834,8 +1854,17 @@ public class ProjectInitializer {
             Map<String, Integer> classIds,
             List<DependencyRecord> dependencies,
             List<ExternalDepRecord> serviceExternalDependencies,
+            List<ExternalDepRecord> codeReferences,
             List<MethodCallRecord> methodCalls,
             List<FieldAccessRecord> fieldAccesses) {
+        for (BytecodeDependencyScanner.ExternalReference reference :
+                bytecode.externalReferences()) {
+            Integer from = classIds.get(reference.fromClass());
+            if (from != null)
+                codeReferences.add(
+                        new ExternalDepRecord(
+                                from, reference.toClass(), ExternalDepRecord.CODE));
+        }
         for (BytecodeDependencyScanner.StaticDependency dependency : bytecode.dependencies()) {
             Integer from = classIds.get(dependency.fromClass());
             Integer to = classIds.get(dependency.toClass());
@@ -1894,6 +1923,21 @@ public class ProjectInitializer {
                                 access.instructionOrdinals()));
             }
         }
+    }
+
+    /**
+     * Adds the types outside the index that method bodies use, for the classes whose signatures do
+     * not already reference them: a library type held only in a local variable or called is a
+     * reference too.
+     */
+    private static void addCodeReferences(
+            List<ExternalDepRecord> externalDeps, List<ExternalDepRecord> codeReferences) {
+        Set<String> referenced = new HashSet<>();
+        for (ExternalDepRecord dep : externalDeps)
+            referenced.add(dep.classId() + ":" + dep.externalType());
+        for (ExternalDepRecord reference : codeReferences)
+            if (referenced.add(reference.classId() + ":" + reference.externalType()))
+                externalDeps.add(reference);
     }
 
     /** Sets each class's bean flag from the resolved beans. */

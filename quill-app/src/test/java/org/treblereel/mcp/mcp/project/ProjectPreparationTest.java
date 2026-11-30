@@ -1075,6 +1075,44 @@ class ProjectPreparationTest {
     }
 
     /**
+     * caseflows (2026-11-30): a preparation's own publication rewrote refs.json, the server took it
+     * for an outside change, marked the preparation superseded and ran another one; on caseflows the
+     * first answer waited 43 s plus 6 s for nothing.
+     */
+    @Test
+    void aPreparationsOwnPublicationDoesNotStartAnother() throws Exception {
+        fixture();
+        org.treblereel.mcp.mcp.JavaEvidenceFixture.writeCompilerSettings(root);
+        try (var registry = registry()) {
+            registry.prewarm();
+            available(registry);
+            Thread.sleep(1000);
+            long before = registry.preparations(root);
+            String published = Files.readString(root.resolve(".quill/refs.json"));
+            // An unbuilt source is compiled by the server itself, which then publishes.
+            Path marker = root.resolve("src/main/java/Marker.java");
+            Files.writeString(marker, "class Marker { String value() { return \"three\"; } }\n");
+            Files.setLastModifiedTime(
+                    marker,
+                    java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5_000));
+            await(
+                    () -> {
+                        try {
+                            return !Files.readString(root.resolve(".quill/refs.json"))
+                                            .equals(published)
+                                    ? Boolean.TRUE
+                                    : null;
+                        } catch (java.io.IOException notYet) {
+                            return null;
+                        }
+                    });
+            registry.awaitPrepared(null).get(30, java.util.concurrent.TimeUnit.SECONDS);
+            Thread.sleep(3000);
+            assertEquals(before + 1, registry.preparations(root));
+        }
+    }
+
+    /**
      * casehub (2026-11-21): eight repositories without a build file were prepared again every 30 s,
      * forever, by every workspace server. Only a build file appearing can change their answer.
      */

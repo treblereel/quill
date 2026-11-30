@@ -262,6 +262,42 @@ public final class ProjectIndexStore {
     }
 
     /** Writes {@code refs} unless the file already holds them; true when the file changed. */
+    /** The file this process last wrote at each refs.json, as {@link #fileStamp} saw it. */
+    private static final ConcurrentMap<Path, Object> WRITTEN_REFS = new ConcurrentHashMap<>();
+
+    /**
+     * Whether refs.json at {@code refsPath} is still the file this process last wrote. A server
+     * watches refs.json for publications by other processes; its own must not count as one.
+     */
+    public static boolean refsWrittenHere(Path refsPath) {
+        Object written = WRITTEN_REFS.get(writtenKey(refsPath));
+        return written != null && written.equals(fileStamp(refsPath));
+    }
+
+    /** The same refs.json reached through a symbolic link is one key. */
+    private static Path writtenKey(Path refsPath) {
+        Path absolute = refsPath.toAbsolutePath().normalize();
+        try {
+            return absolute.getParent().toRealPath().resolve(absolute.getFileName());
+        } catch (IOException | RuntimeException unresolved) {
+            return absolute;
+        }
+    }
+
+    private static Object fileStamp(Path file) {
+        try {
+            var attributes =
+                    Files.readAttributes(
+                            file, java.nio.file.attribute.BasicFileAttributes.class);
+            return List.of(
+                    String.valueOf(attributes.fileKey()),
+                    attributes.size(),
+                    attributes.lastModifiedTime());
+        } catch (IOException | RuntimeException absent) {
+            return null;
+        }
+    }
+
     private static boolean writeRefs(Path refsPath, Map<String, String> refs) {
         try {
             return writeRefsOrThrow(refsPath, refs);
@@ -283,6 +319,8 @@ public final class ProjectIndexStore {
             Files.createDirectories(refsPath.toAbsolutePath().normalize().getParent());
             MAPPER.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), refs);
             atomicMoveWithRetry(temp, refsPath);
+            Object stamp = fileStamp(refsPath);
+            if (stamp != null) WRITTEN_REFS.put(writtenKey(refsPath), stamp);
             return true;
         } catch (IOException e) {
             throw new RuntimeException("Could not write " + refsPath, e);

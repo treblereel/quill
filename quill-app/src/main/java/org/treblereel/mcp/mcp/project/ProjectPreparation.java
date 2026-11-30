@@ -625,7 +625,14 @@ final class ProjectPreparation implements AutoCloseable {
                     return;
                 }
             }
+            if (ownPublication(path)) return;
             changed();
+        }
+
+        /** This server's own publication rewrote refs.json; it is no change to prepare for. */
+        private boolean ownPublication(Path path) {
+            return path.endsWith(Path.of(".quill", "refs.json"))
+                    && org.treblereel.mcp.index.ProjectIndexStore.refsWrittenHere(path);
         }
 
         /** Called with this state's lock held, on every change the snapshot may not reflect. */
@@ -694,8 +701,18 @@ final class ProjectPreparation implements AutoCloseable {
         void checkControls() {
             Map<Path, Object> next = controls(project.root(), git, !leading);
             if (!next.equals(controls)) {
+                Path refs = project.root().resolve(".quill/refs.json");
+                boolean onlyOwnPublication =
+                        controls != null
+                                && next.keySet().stream()
+                                        .filter(
+                                                file ->
+                                                        !Objects.equals(
+                                                                next.get(file), controls.get(file)))
+                                        .allMatch(file -> file.equals(refs))
+                                && ownPublication(refs);
                 controls = next;
-                changed();
+                if (!onlyOwnPublication) changed();
             }
             ProjectRegistry.ProjectEntry active;
             synchronized (this) {

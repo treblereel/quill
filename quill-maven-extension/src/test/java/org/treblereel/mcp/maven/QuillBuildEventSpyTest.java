@@ -63,6 +63,21 @@ class QuillBuildEventSpyTest {
         spy.onEvent(event(org.apache.maven.execution.ExecutionEvent.Type.SessionEnded, session));
     }
 
+    /** mvn -Dquill.skip=true: the extension is loaded and does nothing at all. */
+    @Test
+    void quillSkipLeavesNoTraceOfTheBuild() throws Exception {
+        Files.createDirectories(tempDir.resolve(".quill"));
+        var spy = new QuillBuildEventSpy();
+        var session = session(false);
+        session.getUserProperties().setProperty("quill.skip", "true");
+        spy.onEvent(event(org.apache.maven.execution.ExecutionEvent.Type.SessionStarted, session));
+        spy.onEvent(event(org.apache.maven.execution.ExecutionEvent.Type.ProjectStarted, session));
+        spy.onEvent(event(org.apache.maven.execution.ExecutionEvent.Type.SessionEnded, session));
+        try (var files = Files.list(tempDir.resolve(".quill"))) {
+            assertEquals(java.util.List.of(), files.toList());
+        }
+    }
+
     private org.apache.maven.execution.MavenSession session(boolean internal) {
         var model = new org.apache.maven.model.Model();
         model.setGroupId("t"); model.setArtifactId("app"); model.setVersion("1");

@@ -30,6 +30,7 @@ public final class QuillBuildEventSpy extends AbstractEventSpy {
 
     @Override
     public void onEvent(Object event) {
+        if (event instanceof ExecutionEvent any && skipped(any.getSession())) return;
         if (event instanceof ExecutionEvent execution) {
             try {
                 if (execution.getType() == ExecutionEvent.Type.MojoStarted) CompilationCapture.started(execution);
@@ -132,6 +133,21 @@ public final class QuillBuildEventSpy extends AbstractEventSpy {
         } finally {
             Files.deleteIfExists(temporary);
         }
+    }
+
+    /**
+     * {@code -Dquill.skip=true} or {@code QUILL_SKIP=1}: the extension stays loaded and does
+     * nothing, no capture, marker or build event.
+     */
+    static boolean skipped(MavenSession session) {
+        String environment = System.getenv("QUILL_SKIP");
+        if (environment != null && (environment.equals("1") || Boolean.parseBoolean(environment)))
+            return true;
+        if (session == null) return false;
+        for (Properties properties : new Properties[] {session.getUserProperties(), session.getSystemProperties()})
+            if (properties != null && Boolean.parseBoolean(properties.getProperty("quill.skip")))
+                return true;
+        return false;
     }
 
     static boolean isInternal(Properties userProperties) {

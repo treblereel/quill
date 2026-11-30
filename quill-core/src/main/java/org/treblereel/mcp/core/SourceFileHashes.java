@@ -20,7 +20,10 @@ public final class SourceFileHashes {
         return capture(project, roots, true, true, false);
     }
     public static Map<String,String> captureInputsCached(Path project, List<Path> roots) {
-        return capture(project, roots, true, true, true);
+        // Asked by the build status, the drift and the source overlay alike in one preparation.
+        return ContentHashes.oncePerPreparation(
+                "inputs\n" + project.toAbsolutePath().normalize() + "\n" + roots,
+                () -> capture(project, roots, true, true, true));
     }
     private static Map<String, String> captureJava(Path project, List<Path> roots,boolean reuseContent) {
         return capture(project, roots, reuseContent, false, false);

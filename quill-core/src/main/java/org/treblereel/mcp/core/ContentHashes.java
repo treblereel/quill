@@ -95,6 +95,23 @@ public final class ContentHashes {
     /** Tree hashes already taken by the preparation running on this thread. */
     private static final ThreadLocal<Map<Path, String>> PREPARATION = new ThreadLocal<>();
 
+    /** Other observations the preparation running on this thread already took, by key. */
+    private static final ThreadLocal<Map<String, Object>> TAKEN = new ThreadLocal<>();
+
+    /**
+     * {@code observation} once per preparation for {@code key}; outside a preparation, every time.
+     */
+    @SuppressWarnings("unchecked")
+    public static <T> T oncePerPreparation(String key, java.util.function.Supplier<T> observation) {
+        Map<String, Object> taken = TAKEN.get();
+        if (taken == null) return observation.get();
+        Object known = taken.get(key);
+        if (known != null) return (T) known;
+        T value = observation.get();
+        if (value != null) taken.put(key, value);
+        return value;
+    }
+
     @FunctionalInterface
     public interface Work<T> {
         T run() throws Exception;
@@ -108,10 +125,12 @@ public final class ContentHashes {
     public static <T> T withinPreparation(Work<T> work) throws Exception {
         if (PREPARATION.get() != null) return work.run();
         PREPARATION.set(new ConcurrentHashMap<>());
+        TAKEN.set(new ConcurrentHashMap<>());
         try {
             return work.run();
         } finally {
             PREPARATION.remove();
+            TAKEN.remove();
         }
     }
 
@@ -122,10 +141,12 @@ public final class ContentHashes {
             return;
         }
         PREPARATION.set(new ConcurrentHashMap<>());
+        TAKEN.set(new ConcurrentHashMap<>());
         try {
             work.run();
         } finally {
             PREPARATION.remove();
+            TAKEN.remove();
         }
     }
 
@@ -136,15 +157,20 @@ public final class ContentHashes {
     public static <T> java.util.concurrent.Callable<T> inThisPreparation(
             java.util.concurrent.Callable<T> work) {
         Map<Path, String> memo = PREPARATION.get();
+        Map<String, Object> taken = TAKEN.get();
         if (memo == null) return work;
         return () -> {
             Map<Path, String> previous = PREPARATION.get();
+            Map<String, Object> previousTaken = TAKEN.get();
             PREPARATION.set(memo);
+            if (taken != null) TAKEN.set(taken);
             try {
                 return work.call();
             } finally {
                 if (previous == null) PREPARATION.remove();
                 else PREPARATION.set(previous);
+                if (previousTaken == null) TAKEN.remove();
+                else TAKEN.set(previousTaken);
             }
         };
     }

@@ -90,7 +90,11 @@ public class QuillTopCommand implements Callable<Integer> {
             description = "Record local, content-free MCP UX metrics in .quill/telemetry")
     boolean telemetry;
 
+    /** The arguments this process was started with, to start a newer build the same way. */
+    private static List<String> launchArguments = List.of();
+
     public static void main(String[] args) {
+        launchArguments = List.of(args);
         org.treblereel.mcp.index.SourceOverlay.use(
                 org.treblereel.mcp.mcp.semantic.JavaSemanticQueries.sourceCompiler());
         CommandLine commandLine = new CommandLine(new QuillTopCommand());
@@ -276,7 +280,9 @@ public class QuillTopCommand implements Callable<Integer> {
                             System.out,
                             timeout,
                             () -> becomeMaster(key.get()),
-                            this::standaloneSession);
+                            this::standaloneSession,
+                            org.treblereel.mcp.daemon.Successor.of(
+                                    key.get(), this::installedKey, this::successorCommand));
             if (outcome == org.treblereel.mcp.daemon.DaemonProxy.Outcome.SERVED) {
                 retireMaster();
                 return true;
@@ -292,6 +298,29 @@ public class QuillTopCommand implements Callable<Integer> {
                             + "); serving standalone.");
         }
         return false;
+    }
+
+    /** The key of the Quill build installed where this one was started from, read now. */
+    private java.util.Optional<org.treblereel.mcp.daemon.DaemonKey> installedKey() {
+        try {
+            return org.treblereel.mcp.daemon.DaemonKey.of(
+                    workspace,
+                    projects,
+                    org.treblereel.mcp.daemon.DaemonKey.selfIdentity(),
+                    version());
+        } catch (RuntimeException unreadable) {
+            return java.util.Optional.empty();
+        }
+    }
+
+    /** This process's own command line, for the native executable only; null otherwise. */
+    private List<String> successorCommand() {
+        String executable = QuillLauncher.detect();
+        if (executable == null) return null;
+        var command = new java.util.ArrayList<String>();
+        command.add(executable);
+        command.addAll(launchArguments);
+        return command;
     }
 
     /**

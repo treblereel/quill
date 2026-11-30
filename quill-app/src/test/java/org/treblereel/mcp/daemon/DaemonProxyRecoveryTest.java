@@ -123,6 +123,14 @@ class DaemonProxyRecoveryTest {
 
         Client(DaemonProxy.Starter starter, Supplier<DaemonProxy.StandaloneSession> standalone)
                 throws Exception {
+            this(starter, standalone, null);
+        }
+
+        Client(
+                DaemonProxy.Starter starter,
+                Supplier<DaemonProxy.StandaloneSession> standalone,
+                Supplier<DaemonProxy.StandaloneSession> successor)
+                throws Exception {
             var proxyIn = new PipedInputStream(toProxy, 65536);
             var fromProxy = new PipedInputStream(65536);
             var proxyOut = new PipedOutputStream(fromProxy);
@@ -139,7 +147,8 @@ class DaemonProxyRecoveryTest {
                                             proxyOut,
                                             Duration.ofSeconds(2),
                                             starter,
-                                            standalone));
+                                            standalone,
+                                            successor));
         }
 
         void send(String line) throws Exception {
@@ -249,6 +258,95 @@ class DaemonProxyRecoveryTest {
         assertEquals(2, starts.get(), "A third server was started");
         assertEquals(0, standalones.get(), "The last resort was not needed");
         client.finish();
+    }
+
+    /**
+     * A rebuilt Quill replaced this one's executable while the session ran: when its daemon goes,
+     * the old process must not become the next daemon with its old code. The session moves to the
+     * new build instead (casehub, 2026-11-30: a killed daemon was taken over by an older session).
+     */
+    @Test
+    void afterARebuildALostDaemonHandsTheSessionToTheNewBuild() throws Exception {
+        var doomed = new DoomedDaemon();
+        var starts = new AtomicInteger();
+        var successors = new AtomicInteger();
+        var client =
+                new Client(
+                        () -> starts.incrementAndGet(),
+                        null,
+                        () -> {
+                            successors.incrementAndGet();
+                            return inProcessServer();
+                        });
+        client.send(INITIALIZE);
+        client.read();
+        client.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+        eventually(() -> doomed.received.size() == 2);
+        doomed.lose();
+        eventually(() -> successors.get() == 1);
+
+        client.send("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{}}");
+        JsonNode listed = client.read();
+        assertEquals(7, listed.path("id").asInt(), listed.toString());
+        assertFalse(names(listed).isEmpty(), listed.toString());
+        assertEquals(0, starts.get(), "The outdated process became the daemon");
+        assertEquals(1, successors.get());
+        client.finish();
+    }
+
+    /** While the build on disk is the one running, a lost daemon is replaced as before. */
+    @Test
+    void withoutARebuildALostDaemonIsReplacedAsBefore() throws Exception {
+        var doomed = new DoomedDaemon();
+        var starts = new AtomicInteger();
+        var client =
+                new Client(
+                        () -> {
+                            starts.incrementAndGet();
+                            DaemonServer.open(key, registry, "test", Duration.ofSeconds(30))
+                                    .ifPresent(daemons::add);
+                        },
+                        null,
+                        () -> null);
+        client.send(INITIALIZE);
+        client.read();
+        client.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+        eventually(() -> doomed.received.size() == 2);
+        doomed.lose();
+        eventually(() -> starts.get() == 1);
+        client.send("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\",\"params\":{}}");
+        assertFalse(names(client.read()).isEmpty());
+        client.finish();
+    }
+
+    private DaemonProxy.StandaloneSession inProcessServer() {
+        try {
+            var toServer = new PipedOutputStream();
+            var serverIn = new PipedInputStream(toServer, 65536);
+            var fromServer = new PipedInputStream(65536);
+            var serverOut = new PipedOutputStream(fromServer);
+            Thread.startVirtualThread(
+                    () ->
+                            McpStdioServer.serve(
+                                    registry,
+                                    serverIn,
+                                    serverOut,
+                                    McpToolProfile.parse("router"),
+                                    new SessionDiagnostics(false, null, Map.of())));
+            return new DaemonProxy.StandaloneSession() {
+                @Override
+                public OutputStream toServer() {
+                    return toServer;
+                }
+
+                @Override
+                public InputStream fromServer() {
+                    return fromServer;
+                }
+            };
+        } catch (IOException failed) {
+            throw new java.io.UncheckedIOException(failed);
+        }
     }
 
     @Test

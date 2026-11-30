@@ -118,9 +118,28 @@ public final class DaemonProxy {
             Duration startTimeout,
             Starter starter,
             Supplier<StandaloneSession> standalone) {
+        return run(key, hello, in, out, startTimeout, starter, standalone, null);
+    }
+
+    /**
+     * As {@link #run(DaemonKey, DaemonHello, InputStream, OutputStream, Duration, Starter,
+     * Supplier)}, and before looking for the next daemon after a loss, asks {@code successor} for
+     * a newer Quill build to finish the session in: it answers null while this build is still the
+     * installed one.
+     */
+    public static Outcome run(
+            DaemonKey key,
+            DaemonHello hello,
+            InputStream in,
+            OutputStream out,
+            Duration startTimeout,
+            Starter starter,
+            Supplier<StandaloneSession> standalone,
+            Supplier<StandaloneSession> successor) {
         Socket socket = reach(key, hello, startTimeout, starter);
         if (socket == null) return Outcome.UNAVAILABLE;
-        new Session(key, hello, in, out, startTimeout, starter, standalone).serve(socket);
+        new Session(key, hello, in, out, startTimeout, starter, standalone, successor)
+                .serve(socket);
         return Outcome.SERVED;
     }
 
@@ -205,6 +224,7 @@ public final class DaemonProxy {
         private final Duration startTimeout;
         private final Starter starter;
         private final Supplier<StandaloneSession> standalone;
+        private final Supplier<StandaloneSession> successor;
 
         /** Guards the server streams, the pending requests and writes to either side. */
         private final Object link = new Object();
@@ -226,7 +246,8 @@ public final class DaemonProxy {
                 OutputStream out,
                 Duration startTimeout,
                 Starter starter,
-                Supplier<StandaloneSession> standalone) {
+                Supplier<StandaloneSession> standalone,
+                Supplier<StandaloneSession> successor) {
             this.key = key;
             this.hello = hello;
             this.in = in;
@@ -234,6 +255,7 @@ public final class DaemonProxy {
             this.startTimeout = startTimeout;
             this.starter = starter;
             this.standalone = standalone;
+            this.successor = successor;
         }
 
         void serve(Socket first) {
@@ -257,9 +279,21 @@ public final class DaemonProxy {
                     failPending();
                 }
                 // Whoever serves may be lost again; each time the session looks for, or becomes,
-                // the next.
-                Socket next = standaloneOnly ? null : reach(key, hello, startTimeout, starter);
+                // the next. After a rebuild it moves to the new build instead: this process would
+                // otherwise become the next daemon with its old code.
+                StandaloneSession newer =
+                        standaloneOnly || successor == null ? null : successor.get();
+                Socket next =
+                        standaloneOnly || newer != null
+                                ? null
+                                : reach(key, hello, startTimeout, starter);
                 try {
+                    if (newer != null) {
+                        fromServer = new BufferedInputStream(newer.fromServer());
+                        switchTo(newer.toServer());
+                        standaloneOnly = true;
+                        continue;
+                    }
                     if (next != null) {
                         fromServer = new BufferedInputStream(next.getInputStream());
                         switchTo(next.getOutputStream());

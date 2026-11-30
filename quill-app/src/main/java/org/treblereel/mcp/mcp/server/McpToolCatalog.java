@@ -470,25 +470,18 @@ public final class McpToolCatalog {
     }
 
     /**
-     * Whether a request whose answer still reports a pending refresh waits for it again. An answer
-     * from the previous generation is returned once the request has waited the grace: the agent
-     * gets the facts in hand, marked as previous, instead of a timeout after the deadline.
+     * Whether a request whose answer still reports a pending refresh waits for it again. Once the
+     * request has waited the grace, any answer is returned: the agent gets the facts in hand, with
+     * their own pending status, instead of a timeout after the deadline. Only an error, which
+     * carries no facts, keeps waiting. A marker inside the answer cannot decide this: summaries and
+     * repeated calls leave it out.
      */
     static boolean keepWaiting(com.fasterxml.jackson.databind.JsonNode value, long waitedNanos) {
         if (!refreshPending(value)) return false;
         return waitedNanos
                         < org.treblereel.mcp.mcp.project.ProjectRegistry
                                 .PREVIOUS_GENERATION_GRACE_NANOS
-                || !answeredFromPreviousGeneration(value);
-    }
-
-    private static boolean answeredFromPreviousGeneration(
-            com.fasterxml.jackson.databind.JsonNode value) {
-        if (value == null || !value.isContainerNode()) return false;
-        if ("previous_prepared_generation".equals(value.path("freshness_basis").asText()))
-            return true;
-        for (var child : value) if (answeredFromPreviousGeneration(child)) return true;
-        return false;
+                || value.hasNonNull("error_code");
     }
 
     private static boolean refreshPending(com.fasterxml.jackson.databind.JsonNode value) {

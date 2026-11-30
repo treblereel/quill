@@ -81,6 +81,32 @@ class McpToolCatalogTest {
         assertFalse(McpToolCatalog.keepWaiting(fresh, 0));
     }
 
+    /**
+     * caseflows (2026-11-30, issue 18): change_session answered during a refresh in about a second,
+     * but its summary keeps no freshness_basis and a repeated call drops _meta altogether, so the
+     * request was asked again until the deadline and ended in INDEX_REFRESH_TIMEOUT.
+     */
+    @Test
+    void aSummaryAnswerWithoutTheGenerationMarkerEndsTheWaitAfterTheGrace() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        JsonNode first =
+                mapper.readTree(
+                        "{\"phase\":\"verification_required\",\"verification\":{\"blockers\":"
+                                + "[{\"code\":\"INDEX_REFRESH_PENDING\"}],\"build\":{\"status\":"
+                                + "\"refresh_pending\",\"freshness\":{\"stale_reasons\":"
+                                + "[\"previous_generation\",\"refresh_pending\"]}}},"
+                                + "\"_meta\":{\"answer_confidence\":\"low\"}}");
+        JsonNode repeated =
+                mapper.readTree(
+                        "{\"phase\":\"verification_required\",\"verification\":{\"build\":"
+                                + "{\"status\":\"refresh_pending\"}}}");
+        long grace = TimeUnit.SECONDS.toNanos(3);
+
+        assertTrue(McpToolCatalog.keepWaiting(first, grace - 1));
+        assertFalse(McpToolCatalog.keepWaiting(first, grace));
+        assertFalse(McpToolCatalog.keepWaiting(repeated, grace));
+    }
+
     @Test
     void queryCatalogAdvertisesExplicitSafetyHintsAcrossProfiles() {
         for (String profile : List.of("full", "core", "code", "di", "git", "router")) {

@@ -833,7 +833,14 @@ final class ProjectPreparation implements AutoCloseable {
                                 try {
                                     // Each tree is walked once per preparation.
                                     org.treblereel.mcp.core.ContentHashes.withinPreparation(
-                                            () -> prepare(version, worktreeVersion, inputsChanged));
+                                            () ->
+                                                    org.treblereel.mcp.index.ProjectIndexStore
+                                                            .publishingAsServer(
+                                                                    () ->
+                                                                            prepare(
+                                                                                    version,
+                                                                                    worktreeVersion,
+                                                                                    inputsChanged)));
                                     if (trace.enabled())
                                         trace.event("preparation_outcome", outcome(version));
                                     completion.complete(null);

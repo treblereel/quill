@@ -262,12 +262,29 @@ public final class ProjectIndexStore {
     }
 
     /** Writes {@code refs} unless the file already holds them; true when the file changed. */
-    /** The file this process last wrote at each refs.json, as {@link #fileStamp} saw it. */
+    /** The file a server preparation last wrote at each refs.json, as {@link #fileStamp} saw it. */
     private static final ConcurrentMap<Path, Object> WRITTEN_REFS = new ConcurrentHashMap<>();
 
+    private static final ThreadLocal<Boolean> SERVER_PUBLICATION = new ThreadLocal<>();
+
     /**
-     * Whether refs.json at {@code refsPath} is still the file this process last wrote. A server
-     * watches refs.json for publications by other processes; its own must not count as one.
+     * Runs a server's own preparation: refs.json files it writes are remembered as its own. A build
+     * refresh or a command in the same process publishes for others to see and is not run here.
+     */
+    public static void publishingAsServer(Runnable preparation) {
+        Boolean outer = SERVER_PUBLICATION.get();
+        SERVER_PUBLICATION.set(Boolean.TRUE);
+        try {
+            preparation.run();
+        } finally {
+            if (outer == null) SERVER_PUBLICATION.remove();
+            else SERVER_PUBLICATION.set(outer);
+        }
+    }
+
+    /**
+     * Whether refs.json at {@code refsPath} is still the file a server preparation in this process
+     * last wrote. A server watches refs.json for other publications; its own must not count as one.
      */
     public static boolean refsWrittenHere(Path refsPath) {
         Object written = WRITTEN_REFS.get(writtenKey(refsPath));
@@ -319,8 +336,10 @@ public final class ProjectIndexStore {
             Files.createDirectories(refsPath.toAbsolutePath().normalize().getParent());
             MAPPER.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), refs);
             atomicMoveWithRetry(temp, refsPath);
-            Object stamp = fileStamp(refsPath);
+            Object stamp =
+                    Boolean.TRUE.equals(SERVER_PUBLICATION.get()) ? fileStamp(refsPath) : null;
             if (stamp != null) WRITTEN_REFS.put(writtenKey(refsPath), stamp);
+            else WRITTEN_REFS.remove(writtenKey(refsPath));
             return true;
         } catch (IOException e) {
             throw new RuntimeException("Could not write " + refsPath, e);

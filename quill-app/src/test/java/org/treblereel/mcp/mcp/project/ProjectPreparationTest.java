@@ -1075,6 +1075,16 @@ class ProjectPreparationTest {
     }
 
     /**
+     * A publication in the same process but outside a server preparation, by a build refresh or a
+     * command, is one the server must pick up; only its own preparations' writes are ignored.
+     */
+    @Test
+    void aPublicationOutsideAServerPreparationIsNotTheServersOwn() throws Exception {
+        fixture();
+        assertFalse(ProjectIndexStore.refsWrittenHere(root.resolve(".quill/refs.json")));
+    }
+
+    /**
      * caseflows (2026-11-30): a server started on a published index whose sources had changed spent
      * its first preparation compiling them, and every request timed out after 29 s although the
      * published index was on disk. After the grace it answers from that index, marked previous.

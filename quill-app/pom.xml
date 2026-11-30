@@ -325,7 +325,10 @@
                                 <enabled>false</enabled>
                             </metadataRepository>
                             <buildArgs>
-                                <buildArg>-Os</buildArg>
+                                <!-- -O2, not -Os: preparation is single-threaded Java code, and on
+                                     a caseflows clone -Os took the first answer from 14.6 s to
+                                     19.2 s (jar 14.4 s) to save 16 MB (2026-11-29). -->
+                                <buildArg>-O2</buildArg>
                                 <buildArg>-H:+UnlockExperimentalVMOptions</buildArg>
                                 <buildArg>-H:+AddAllCharsets</buildArg>
                                 <buildArg>-H:+ReportExceptionStackTraces</buildArg>

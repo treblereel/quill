@@ -23,6 +23,22 @@ class ProjectAvailabilityResponsesTest {
     @TempDir Path root;
 
     @Test
+    void aSummaryKeepsUnavailableProjectsAlreadyCompactedToLines() throws Exception {
+        var root =
+                (com.fasterxml.jackson.databind.node.ObjectNode)
+                        JSON.readTree(
+                                """
+                                {"projects":[{"project":"alpha","data":{"total":1}}],
+                                 "unavailable_projects":[{"project":"beta","status":"build_required","reason":"classes_missing"}]}
+                                """);
+        ProjectAvailabilityResponses.compactUnrelatedWarnings(root);
+
+        ToolResponseSupport.queryEvidence(root, "search_classes", Map.of(), false, 0);
+
+        assertEquals("beta: classes_missing", root.path("unavailable_projects").path(0).asText());
+    }
+
+    @Test
     void missingClassesRecommendOnlyTheModuleThatNeedsCompilation() throws Exception {
         mavenModules();
         try (var registry = registry()) {

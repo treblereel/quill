@@ -733,9 +733,13 @@ public final class ToolResponseSupport {
                     var warnings = JSON.createArrayNode();
                     entry.getValue()
                             .forEach(
+                                    // A workspace answer may already hold them as lines.
                                     warning ->
                                             warnings.add(
-                                                    ProjectAvailabilityResponses.summary(warning)));
+                                                    warning.isObject()
+                                                            ? ProjectAvailabilityResponses.summary(
+                                                                    warning)
+                                                            : warning));
                     object.set(field, warnings);
                 } else {
                     presentQueryEvidence(entry.getValue(), tool, arguments, full, offset);

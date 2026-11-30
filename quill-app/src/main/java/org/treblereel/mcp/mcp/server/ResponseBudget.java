@@ -16,8 +16,12 @@ import org.treblereel.mcp.diagnostics.QuillLog;
 /** Enforces a final safety budget across every successful MCP JSON response. */
 public final class ResponseBudget {
 
-    /** About 16k tokens per response; QUILL_MCP_MAX_RESPONSE_BYTES overrides it. */
-    static final int DEFAULT_MAX_BYTES = 64 * 1024;
+    /**
+     * Below Claude Code's limit on an MCP result, about 25k tokens: it took Quill answers of up to
+     * 49,865 characters and refused 57,515 and up, the 64 KiB budget included (casehub, caseflows,
+     * 2026-11). QUILL_MCP_MAX_RESPONSE_BYTES overrides it.
+     */
+    static final int DEFAULT_MAX_BYTES = 48 * 1024;
 
     private static final ObjectMapper JSON = Json.MAPPER;
 

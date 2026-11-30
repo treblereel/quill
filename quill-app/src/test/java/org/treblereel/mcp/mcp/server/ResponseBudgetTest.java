@@ -13,6 +13,24 @@ class ResponseBudgetTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    /**
+     * Claude Code refuses an MCP result past about 25k tokens: across recorded sessions it took
+     * Quill answers of up to 49,865 characters and refused every one from 57,515 up.
+     */
+    @Test
+    void theDefaultBudgetFitsAnAnswerClaudeCodeAccepts() throws Exception {
+        ObjectNode root = JSON.createObjectNode();
+        var items = root.putArray("items");
+        for (int i = 0; i < 520; i++) {
+            items.addObject().put("id", i).put("payload", "x".repeat(100));
+        }
+        assertTrue(root.toString().length() > 57_000);
+
+        String result = ResponseBudget.apply(root.toString());
+
+        assertTrue(result.getBytes(StandardCharsets.UTF_8).length < 49_865);
+    }
+
     @Test
     void leavesResponsesWithinBudgetUntouched() {
         String json = "{\"items\":[1,2,3]}";

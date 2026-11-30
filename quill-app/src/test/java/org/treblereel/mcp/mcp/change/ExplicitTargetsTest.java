@@ -60,6 +60,42 @@ class ExplicitTargetsTest {
                 });
     }
 
+    /**
+     * caseflows (2026-11-30): a test only a Maven profile compiles was reported only as a target
+     * absent from the evidence; the blocker now names the source the indexed build skipped.
+     */
+    @Test
+    void anUnresolvedTargetWithAnUncompiledSourceIsNamedInTheBlocker() throws Exception {
+        var db = fixture();
+        db.useHandle(
+                handle ->
+                        handle.execute(
+                                "INSERT INTO files (project_path, repository_path, kind, origin,"
+                                        + " lifecycle, module, source_set) VALUES (?, ?, 'java',"
+                                        + " 'source', 'current', '.', 'integration-test')",
+                                "src/integration-test/java/acme/JournalIT.java",
+                                "src/integration-test/java/acme/JournalIT.java"));
+        var targets = List.of("acme.Target1", "acme.JournalIT");
+        var verification =
+                ReadQueryContext.readWithGraph(
+                        db,
+                        reader ->
+                                new ChangeVerificationQueries()
+                                        .verifyChange(reader, root, targets, 40));
+        var blocker =
+                java.util.stream.StreamSupport.stream(
+                                verification.path("blockers").spliterator(), false)
+                        .filter(b -> b.path("code").asText().equals("UNRESOLVED_TARGETS"))
+                        .findFirst()
+                        .orElseThrow();
+        assertEquals(
+                "src/integration-test/java/acme/JournalIT.java",
+                blocker.path("uncompiled_sources").path(0).asText(),
+                blocker.toString());
+        assertTrue(
+                blocker.path("message").asText().contains("did not compile"), blocker.toString());
+    }
+
     @Test
     void unresolvedTailTargetBlocksVerificationInsteadOfBeingDropped() throws Exception {
         var db = fixture();

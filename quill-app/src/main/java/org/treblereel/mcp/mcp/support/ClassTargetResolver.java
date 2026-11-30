@@ -152,6 +152,34 @@ public final class ClassTargetResolver {
             ToolResponseSupport.appendRetryWith(root, "target",
                     "Use one candidate's project path or symbol_id");
         }
+        appendUncompiledSource(root, lookup, target);
         return root;
+    }
+
+    /**
+     * A class whose own source file is indexed but which has no compiled class: the build Quill
+     * indexed skipped that source set, for example one only a Maven profile adds. Saying so spares
+     * a search for a misspelled name.
+     */
+    private static void appendUncompiledSource(ObjectNode root, Lookup lookup, String target) {
+        if (!"CLASS_NOT_FOUND".equals(lookup.errorCode()) || target == null
+                || target.contains("/") || target.contains("#")) return;
+        String path = target.replace('.', '/');
+        for (FileRecord file : lookup.fileCandidates()) {
+            String repositoryPath = file.repositoryPath();
+            if (repositoryPath == null
+                    || !(repositoryPath.endsWith("/" + path + ".java")
+                            || repositoryPath.endsWith("/" + path + ".kt"))) continue;
+            ObjectNode source = root.putObject("uncompiled_source");
+            source.put("file", repositoryPath);
+            if (file.module() != null) source.put("module", file.module());
+            if (file.sourceSet() != null) source.put("source_set", file.sourceSet());
+            root.put("reason", "Its source is indexed, but the build Quill indexed did not compile "
+                    + (file.sourceSet() == null ? "it" : "source set " + file.sourceSet())
+                    + (file.module() == null ? "" : " of module " + file.module())
+                    + "; build that source set (for example with the Maven profile that adds it) "
+                    + "to index the class");
+            return;
+        }
     }
 }

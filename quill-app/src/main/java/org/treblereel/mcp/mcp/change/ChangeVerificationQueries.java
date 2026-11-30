@@ -479,9 +479,24 @@ public final class ChangeVerificationQueries {
             verificationCommand(actions, runnerAvailable, "BUILD_EVIDENCE_REQUIRED");
         }
         if (context.path("unresolved_target_count").asInt() > 0) {
-            blockers.addObject()
-                    .put("code", "UNRESOLVED_TARGETS")
-                    .put("message", "Some requested targets are absent from the evidence");
+            ObjectNode unresolved =
+                    blockers.addObject()
+                            .put("code", "UNRESOLVED_TARGETS")
+                            .put("message", "Some requested targets are absent from the evidence");
+            // A source only a profile or another build compiles: say which, not just "absent".
+            ArrayNode uncompiled = JSON.createArrayNode();
+            for (JsonNode item : context.path("unresolved_targets")) {
+                String file = item.path("resolution").path("uncompiled_source").path("file").asText();
+                if (!file.isBlank()) uncompiled.add(file);
+            }
+            if (!uncompiled.isEmpty()) {
+                unresolved.put(
+                        "message",
+                        "Some requested targets are absent from the evidence; the build Quill indexed"
+                                + " did not compile the sources in uncompiled_sources, so build their"
+                                + " source sets to verify them");
+                unresolved.set("uncompiled_sources", uncompiled);
+            }
             action(actions, "resolve_targets", "UNRESOLVED_TARGETS")
                     .put("evidence", "unresolved_targets");
         }

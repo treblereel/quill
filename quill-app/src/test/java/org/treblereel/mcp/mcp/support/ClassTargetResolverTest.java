@@ -56,6 +56,40 @@ class ClassTargetResolverTest {
         assertEquals("io.acme.Credential$Listener", member.cls() == null ? member.errorCode() : member.cls().className());
     }
 
+    /**
+     * caseflows (2026-11-30): a test under src/integration-test/java, which only a Maven profile
+     * adds, was reported as no such class in its package. Its source is indexed; what is missing
+     * is a build of that source set.
+     */
+    @Test
+    void aSourceTheIndexedBuildDidNotCompileIsNamedAsSuch() {
+        var source = new org.treblereel.mcp.model.FileRecord(1,
+                "jpa/src/integration-test/java/io/acme/jpa/JournalIT.java",
+                "jpa/src/integration-test/java/io/acme/jpa/JournalIT.java",
+                "java", "source", "current", null, "jpa", "integration-test");
+        var sameName = new org.treblereel.mcp.model.FileRecord(2,
+                "other/src/test/java/io/acme/other/JournalIT.java",
+                "other/src/test/java/io/acme/other/JournalIT.java",
+                "java", "source", "current", null, "other", "test");
+
+        var named = ClassTargetResolver.errorResponse(new com.fasterxml.jackson.databind.ObjectMapper(),
+                ClassTargetResolver.Lookup.error("CLASS_NOT_FOUND", "Class not found",
+                        List.of(), List.of(sameName, source)),
+                "io.acme.jpa.JournalIT");
+        var unrelated = ClassTargetResolver.errorResponse(new com.fasterxml.jackson.databind.ObjectMapper(),
+                ClassTargetResolver.Lookup.error("CLASS_NOT_FOUND", "Class not found",
+                        List.of(), List.of(sameName)),
+                "io.acme.jpa.JournalIT");
+
+        assertEquals("CLASS_NOT_FOUND", named.path("error_code").asText(), named.toString());
+        assertEquals("jpa/src/integration-test/java/io/acme/jpa/JournalIT.java",
+                named.path("uncompiled_source").path("file").asText(), named.toString());
+        assertEquals("integration-test",
+                named.path("uncompiled_source").path("source_set").asText(), named.toString());
+        assertTrue(named.path("reason").asText().contains("did not compile"), named.toString());
+        assertTrue(unrelated.path("uncompiled_source").isMissingNode(), unrelated.toString());
+    }
+
     @Test
     void reportsAmbiguousTargetWhenMultipleCurrentClassesHaveSameShortName() {
         Jdbi jdbi = database(List.of(

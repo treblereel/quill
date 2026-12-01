@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -124,6 +125,28 @@ class CallerCheckoutTest {
         assertEquals(
                 "Facts describe " + main + " at abc1234; 1 file(s) this response serves differ in " + worktree + ".",
                 meta.path("caller_note").asText());
+    }
+
+    /**
+     * get_context names its files in {@code source}, at times with a line after a colon; an edit in
+     * the worktree went unreported (caseflows clone, 2026-11-30).
+     */
+    @Test
+    void anEditedFileNamedAsASourceYieldsCallerDiffers() throws Exception {
+        Path worktree = worktree(temp.resolve("scratch/source"));
+        Files.writeString(worktree.resolve(A), "package demo; class A { int edited; }\n");
+        for (String named : List.of(A, A + ":12")) {
+            ObjectNode payload = Json.MAPPER.createObjectNode();
+            payload.putArray("contexts")
+                    .addObject()
+                    .putObject("resolution")
+                    .put("source", named);
+            payload.putObject("_meta");
+            CallerCheckout.annotate(call(worktree), payload, "abc1234");
+            JsonNode differs = payload.path("_meta").path("caller_differs");
+            assertEquals(1, differs.path("count").asInt(), named + " " + payload);
+            assertEquals(A, differs.path("files").get(0).asText());
+        }
     }
 
     @Test

@@ -220,7 +220,8 @@ public final class CallerCheckout {
             while (fields.hasNext()) {
                 var field = fields.next();
                 if (field.getValue().isTextual()
-                        && Set.of("source_file", "file", "path").contains(field.getKey())) {
+                        && Set.of("source_file", "source", "file", "path")
+                                .contains(field.getKey())) {
                     String file = relative(field.getValue().asText(), call);
                     if (file != null) {
                         files.add(file);
@@ -238,7 +239,8 @@ public final class CallerCheckout {
     private static String relative(String value, Call call) {
         try {
             if (value.isBlank() || value.length() > 4096) return null;
-            Path path = Path.of(value);
+            // Usages name a source with its line: path/A.java:12.
+            Path path = Path.of(value.replaceFirst(":\\d+$", ""));
             if (path.isAbsolute()) {
                 if (!path.normalize().startsWith(call.served())) return null;
                 path = call.served().relativize(path.normalize());

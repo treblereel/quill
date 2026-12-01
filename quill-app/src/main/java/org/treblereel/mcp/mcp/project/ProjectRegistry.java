@@ -642,6 +642,28 @@ public class ProjectRegistry implements AutoCloseable {
                 project.root(), () -> buildRequiredIssueUncached(project, buildSystem));
     }
 
+    /**
+     * Whether the input a build saw change lies in a module the published overlay compiled with
+     * the build's settings, as the sources are now: Quill compiled what the build did not.
+     */
+    private static boolean overlaid(Path root, String changedInput) {
+        if (changedInput.isBlank()) return false;
+        Path input = root.resolve(changedInput).normalize();
+        Set<String> covered = org.treblereel.mcp.index.SourceOverlay.coveredModules(root);
+        return org.treblereel.mcp.index.ProjectLayout.discoverClassesDirs(root, false)
+                .moduleDirectories()
+                .stream()
+                .filter(input::startsWith)
+                .max(java.util.Comparator.comparingInt(Path::getNameCount))
+                .map(
+                        module ->
+                                module.equals(root)
+                                        ? "."
+                                        : root.relativize(module).toString().replace('\\', '/'))
+                .filter(covered::contains)
+                .isPresent();
+    }
+
     private static ProjectIssue buildRequiredIssueUncached(
             ProjectScope.Project project, BuildSystem buildSystem) {
         Path root = project.root().toAbsolutePath().normalize();
@@ -671,7 +693,8 @@ public class ProjectRegistry implements AutoCloseable {
                 state != null
                         && state.path("indexRefreshReason")
                                 .asText()
-                                .equals("inputs_changed_after_build");
+                                .equals("inputs_changed_after_build")
+                        && !overlaid(root, state.path("changedInput").asText());
         if (compiled.state() == CompiledOutputInspector.State.FRESH && !failed && !newerInputs)
             return null;
         String action =

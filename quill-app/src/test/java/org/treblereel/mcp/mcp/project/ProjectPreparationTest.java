@@ -875,6 +875,12 @@ class ProjectPreparationTest {
             Files.setLastModifiedTime(
                     marker,
                     java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5_000));
+            // As the Maven extension records it once a build sees the edit.
+            Files.writeString(
+                    root.resolve(".quill/build-state.json"),
+                    "{\"version\":3,\"buildTool\":\"maven\",\"successful\":true,"
+                            + "\"indexRefreshReason\":\"inputs_changed_after_build\","
+                            + "\"changedInput\":\"src/main/java/Marker.java\"}");
             var entry =
                     awaitOrDescribe(
                             registry,
@@ -902,6 +908,13 @@ class ProjectPreparationTest {
                     "src/main/java/Marker.java",
                     meta.path("source_overlay").path("targets").path(0).asText(),
                     meta.toString());
+            awaitOrDescribe(
+                    registry,
+                    () ->
+                            registry.resolve().issues().stream()
+                                            .noneMatch(issue -> issue.code().equals("build_required"))
+                                    ? registry.resolve().projects().getFirst()
+                                    : null);
         }
     }
 

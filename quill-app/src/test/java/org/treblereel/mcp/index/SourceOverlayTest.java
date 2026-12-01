@@ -193,6 +193,37 @@ class SourceOverlayTest {
                 count("SELECT count(*) FROM method_calls WHERE to_method = 'newOne'"));
     }
 
+    /**
+     * From package on, Maven hands a reactor module's jar to the modules after it, not its classes
+     * directory (caseflows, 2026-11-30: eidos/model/langchain4j against model-runtime-1.0.jar).
+     */
+    @Test
+    void dependentModuleCompilesAgainstTheOverlayOfAPackagedModule() throws Exception {
+        Path jar = root.resolve("a/target/a-1.jar");
+        Path classes = root.resolve("a/target/classes");
+        try (var out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar));
+                var files = Files.walk(classes)) {
+            for (Path file : files.filter(Files::isRegularFile).toList()) {
+                out.putNextEntry(
+                        new java.util.jar.JarEntry(classes.relativize(file).toString()));
+                out.write(Files.readAllBytes(file));
+                out.closeEntry();
+            }
+        }
+        Properties settings = settings("b");
+        settings.setProperty("compileClasspath.0", jar.toString());
+        store("b", settings);
+
+        write(A, "package demo.a; public class A { public int one() { return 1; } public int newOne() { return 2; } }");
+        write(B, "package demo.b; public class B { int run() { return new demo.a.A().newOne(); } }");
+        update();
+        assertEquals(
+                List.of("a:main", "b:main"),
+                Json.MAPPER.convertValue(overlay().path("units"), List.class),
+                overlay().toString());
+        assertEquals(1, count("SELECT count(*) FROM method_calls WHERE to_method = 'newOne'"));
+    }
+
     @Test
     void compileErrorFallsBackForTheSourceSet() throws Exception {
         String indexed = hashes().path(A).asText();

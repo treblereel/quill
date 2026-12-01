@@ -244,7 +244,7 @@ public final class SourceOverlay {
                 String reason = limit ? "limit" : unitFallback(root, unit, current);
                 if (reason == null) {
                     for (JsonNode entry : unit.request.path("classpath"))
-                        if (fellBack.contains(Path.of(entry.asText()))) reason = "upstream_fallback";
+                        if (fellBack.contains(outputOf(entry))) reason = "upstream_fallback";
                 }
                 if (reason == null && !safeOverlay(root, unit)) reason = "unsafe_output";
                 JsonNode compiled = null;
@@ -681,8 +681,8 @@ public final class SourceOverlay {
         StringBuilder dependencies = new StringBuilder();
         for (JsonNode entry : unit.request.path("classpath")) {
             for (Unit earlier : done.values()) {
-                if (!earlier.output.equals(Path.of(entry.asText()))) continue;
-                before.put(earlier.output, earlier.overlay);
+                if (!earlier.output.equals(outputOf(entry))) continue;
+                before.put(Path.of(entry.asText()), earlier.overlay);
                 dependencies.append(earlier.key).append('\n');
             }
         }
@@ -768,7 +768,7 @@ public final class SourceOverlay {
             if (!request.has("sources")) continue;
             boolean compilesAgainst = false;
             for (JsonNode entry : request.path("classpath"))
-                if (changed.contains(Path.of(entry.asText()))) compilesAgainst = true;
+                if (changed.contains(outputOf(entry))) compilesAgainst = true;
             if (!compilesAgainst) continue;
             Path snapshotDirectory =
                     output(discovery, Path.of(request.path("module").asText()), set);
@@ -844,6 +844,28 @@ public final class SourceOverlay {
     }
 
     /** Source sets a later one compiles against come first. */
+    /**
+     * The build output a classpath entry holds. From package on, a build hands a module's jar to
+     * the modules compiled after it instead of its classes directory: Maven's {@code target/x.jar}
+     * stands for {@code target/classes} ({@code -tests.jar} for {@code target/test-classes}),
+     * Gradle's {@code build/libs/x.jar} for {@code build/classes/java/main}.
+     */
+    static Path outputOf(JsonNode entry) {
+        Path path = Path.of(entry.asText());
+        String name = path.getFileName() == null ? "" : path.getFileName().toString();
+        Path directory = path.getParent();
+        if (!name.endsWith(".jar") || directory == null || !Files.isRegularFile(path)) return path;
+        if (name.endsWith("-sources.jar") || name.endsWith("-javadoc.jar")) return path;
+        boolean tests = name.endsWith("-tests.jar");
+        Path classes =
+                directory.getFileName() != null
+                                && directory.getFileName().toString().equals("libs")
+                                && directory.getParent() != null
+                        ? directory.getParent().resolve(tests ? "classes/java/test" : "classes/java/main")
+                        : directory.resolve(tests ? "test-classes" : "classes");
+        return Files.isDirectory(classes) ? classes : path;
+    }
+
     private static List<Unit> ordered(java.util.Collection<Unit> units) {
         List<Unit> pending = new ArrayList<>(units), result = new ArrayList<>();
         while (!pending.isEmpty()) {
@@ -853,7 +875,7 @@ public final class SourceOverlay {
                 for (Unit other : pending) {
                     if (other == unit) continue;
                     for (JsonNode entry : unit.request.path("classpath"))
-                        if (other.output.equals(Path.of(entry.asText()))) waits = true;
+                        if (other.output.equals(outputOf(entry))) waits = true;
                 }
                 if (!waits) {
                     next = unit;

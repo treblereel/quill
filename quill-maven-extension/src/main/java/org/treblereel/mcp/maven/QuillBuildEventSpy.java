@@ -30,6 +30,13 @@ public final class QuillBuildEventSpy extends AbstractEventSpy {
 
     @Override
     public void onEvent(Object event) {
+        if (event instanceof ExecutionEvent any && skipped(any.getSession())) return;
+        if (event instanceof ExecutionEvent execution) {
+            try {
+                if (execution.getType() == ExecutionEvent.Type.MojoStarted) CompilationCapture.started(execution);
+                if (execution.getType() == ExecutionEvent.Type.MojoFailed || execution.getType() == ExecutionEvent.Type.MojoSkipped) CompilationCapture.failed(execution);
+            } catch (Exception error) { System.err.println("[quill] Could not capture compiler inputs: " + error.getMessage()); }
+        }
         if (event instanceof ExecutionEvent kotlinEvent && kotlinEvent.getType() == ExecutionEvent.Type.MojoSucceeded) {
             try { KotlinCompilerCapture.capture(kotlinEvent); }
             catch (Exception error) { System.err.println("[quill] Could not capture Kotlin compiler settings: " + error.getMessage()); }
@@ -38,20 +45,38 @@ public final class QuillBuildEventSpy extends AbstractEventSpy {
             try { JavaCompilerCapture.capture(javaEvent); }
             catch (Exception error) { System.err.println("[quill] Could not capture Java compiler settings: " + error.getMessage()); }
         }
+        if (event instanceof ExecutionEvent step && (step.getType() == ExecutionEvent.Type.ProjectStarted
+                || step.getType() == ExecutionEvent.Type.MojoStarted)) {
+            BuildMarker.progress(step.getSession());
+        }
+        if (event instanceof ExecutionEvent started && started.getType() == ExecutionEvent.Type.SessionStarted
+                && started.getSession() != null && !isInternal(started.getSession().getUserProperties())) {
+            BuildMarker.start(started.getSession(), root(started.getSession()));
+        }
         if (!(event instanceof ExecutionEvent execution)
                 || execution.getType() != ExecutionEvent.Type.SessionEnded) {
             return;
         }
-        MavenSession session = execution.getSession();
-        if (session == null || session.getResult() == null
-                || isInternal(session.getUserProperties())) {
-            return;
-        }
-        Path reactorRoot = session.getRequest().getMultiModuleProjectDirectory() == null
+        // The marker goes only after the build-result event is written, so Quill wakes to a complete result.
+        try { sessionEnded(execution); }
+        finally { BuildMarker.finish(execution.getSession()); }
+    }
+
+    private static Path root(MavenSession session) {
+        Path reactorRoot = session.getRequest() == null || session.getRequest().getMultiModuleProjectDirectory() == null
                 ? null : session.getRequest().getMultiModuleProjectDirectory().toPath();
         Path topLevelRoot = session.getTopLevelProject() == null
                 ? null : session.getTopLevelProject().getBasedir().toPath();
-        Path root = eventRoot(reactorRoot, topLevelRoot);
+        return eventRoot(reactorRoot, topLevelRoot);
+    }
+
+    private static void sessionEnded(ExecutionEvent execution) {
+        MavenSession session = execution.getSession();
+        if (session == null || session.getResult() == null) { CompilationCapture.clear(); return; }
+        try { CompilationCapture.complete(!session.getResult().hasExceptions()); }
+        catch (Exception failure) { System.err.println("[quill] Could not confirm compilation inputs: " + failure.getMessage()); }
+        if (isInternal(session.getUserProperties())) return;
+        Path root = root(session);
         if (root == null) return;
         try { BuildIntegrationProtocol.write(root); }
         catch (Exception error) { System.err.println("[quill] Could not capture integration capabilities: " + error.getMessage()); }
@@ -110,13 +135,62 @@ public final class QuillBuildEventSpy extends AbstractEventSpy {
         }
     }
 
+    /**
+     * {@code -Dquill.skip=true} or {@code QUILL_SKIP=1}: the extension stays loaded and does
+     * nothing, no capture, marker or build event.
+     */
+    static boolean skipped(MavenSession session) {
+        String environment = System.getenv("QUILL_SKIP");
+        if (environment != null && (environment.equals("1") || Boolean.parseBoolean(environment)))
+            return true;
+        if (session == null) return false;
+        for (Properties properties : new Properties[] {session.getUserProperties(), session.getSystemProperties()})
+            if (properties != null && Boolean.parseBoolean(properties.getProperty("quill.skip")))
+                return true;
+        return false;
+    }
+
     static boolean isInternal(Properties userProperties) {
         return userProperties != null
                 && Boolean.parseBoolean(userProperties.getProperty("quill.internal"));
     }
 
+    /**
+     * The checkout a build belongs to. Maven takes the reactor root from the nearest .mvn above the
+     * build, which for a checkout without one, such as a worktree under the project, is the
+     * project's own: the build then belongs to that inner checkout, and to nobody when Quill is
+     * not set up there.
+     */
     static Path eventRoot(Path reactorRoot, Path topLevelRoot) {
-        return reactorRoot != null ? reactorRoot : topLevelRoot;
+        if (reactorRoot == null) return topLevelRoot;
+        Path inner = innerCheckout(reactorRoot, topLevelRoot);
+        if (inner == null) return reactorRoot;
+        return Files.isDirectory(inner.resolve(".quill")) ? inner : null;
+    }
+
+    /**
+     * The root of another checkout between {@code outer} and {@code project}: a linked worktree or
+     * a separate clone. A Git submodule is part of the checkout that contains it.
+     */
+    private static Path innerCheckout(Path outer, Path project) {
+        if (project == null) return null;
+        Path stop = outer.toAbsolutePath().normalize();
+        Path at = project.toAbsolutePath().normalize();
+        if (!at.startsWith(stop)) return null;
+        for (; at != null && !at.equals(stop); at = at.getParent()) {
+            Path git = at.resolve(".git");
+            if (Files.isDirectory(git)) return at;
+            if (Files.isRegularFile(git)) {
+                try {
+                    if (Files.readString(git, StandardCharsets.UTF_8)
+                            .replace('\\', '/')
+                            .contains("/worktrees/")) return at;
+                } catch (IOException | RuntimeException unreadable) {
+                    // An unreadable marker cannot name another checkout.
+                }
+            }
+        }
+        return null;
     }
 
     static void writeEvent(Path root) throws IOException {
@@ -200,6 +274,8 @@ public final class QuillBuildEventSpy extends AbstractEventSpy {
             if (message == null) continue;
             message.lines().map(String::strip)
                     .filter(line -> line.matches("(?i).+\\.(java|kt|groovy)(?::|:\\[).*"))
+                    // A stack frame names a source line too; a failed test run printed 102 of them in V22.
+                    .filter(line -> !line.matches("at [\\w$.<>/]+\\(.*\\)"))
                     .limit(200 - diagnostics.size()).forEach(diagnostics::add);
             if (diagnostics.size() >= 200) break;
         }

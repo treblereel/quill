@@ -60,7 +60,12 @@ public final class WorkspaceCoordinateCatalog {
     private WorkspaceCoordinateCatalog() {}
 
     public static Result discover(WorkspaceManifest manifest) {
-        WorkspaceDiscovery.Result repositories = WorkspaceDiscovery.discover(manifest);
+        return discover(manifest, WorkspaceDiscovery.discover(manifest));
+    }
+
+    /** For callers that already hold the workspace's repositories, sparing another walk. */
+    public static Result discover(
+            WorkspaceManifest manifest, WorkspaceDiscovery.Result repositories) {
         java.nio.file.Path root = manifest.root().toAbsolutePath().normalize();
         CacheEntry cached = CACHE.get(root);
         if (cached != null) {

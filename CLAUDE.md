@@ -1,3 +1,7 @@
+## Project Type
+
+**Type:** java
+
 ## Quill — Codebase Intelligence (MCP)
 
 This project is indexed by Quill. **Always prefer Quill MCP tools over grep/find/Explore agents** for:
@@ -15,41 +19,20 @@ This project is indexed by Quill. **Always prefer Quill MCP tools over grep/find
 **Tip:** Add `"alwaysLoad": true` to the quill server in `.mcp.json` so tool schemas are loaded eagerly (no ToolSearch needed).
 
 <!-- quill:managed:start -->
-<!-- quill:instructions:v2 -->
+<!-- quill:instructions:v10 -->
 ## Quill — Codebase Intelligence (MCP)
 
-At the beginning of a coding or code-analysis task, call `get_overview`. Before broad
-code search, dependency or impact analysis, or running a large test suite, prefer Quill
-for project-wide semantic
-questions: implementations, annotations, endpoints, DI, dependency graphs, affected tests,
-build problems, generated code, Git history, and change risk.
+Prefer Quill over broad search for project-wide questions: implementations, annotations,
+endpoints, DI, dependency graphs, affected tests, build problems, Git history, change
+risk. Use `rg` and source reads for exact literals and known files, and to verify
+evidence Quill reports as stale, partial, unknown, or unsupported.
 
-Use `rg` and direct source reads for an exact literal, a known file, or one concrete
-occurrence. Do not query both by default. Verify Quill results in source when the index
-reports stale, partial, unknown, or unsupported evidence.
+Send independent queries as parallel calls in one message. Follow `next_page_request`.
+Search the tool catalog by exact name only for an unlisted tool.
 
-For a code change, call `change_session` before editing source or choosing a build.
-This is the required first workflow step, not a suggestion to wait for a user reminder.
-The call returns one stateless snapshot of the plan,
-verification evidence, and ordered next actions; repeat it with the same targets and
-change description to refresh the snapshot, or omit targets after editing to infer them
-from dirty JVM sources. Use `plan_change` or `verify_change` when only that focused view
-is needed. Keep the default `view=auto` and summary detail so only the current phase is
-returned; request another view or full detail only to inspect omitted evidence. When
-acting on a snapshot, follow `directive.primary_action` first. Treat `phase_gate`
-required evidence and required `review_checklist` items as blockers; advisory checklist
-items are prompts to inspect evidence, not proof of human review. Reuse `action_id` to
-recognize unchanged guidance after refreshing the same session. Views project evidence
-and preserve the same directive. Inspect its `evidence_snapshot`; use its
-`preparation_command` to compile stale test evidence or its `retry_command` after fixing
-diagnostics, then refresh the session. Incomplete test evidence alone does not require
-test execution. When build evidence is
-missing or stale, prefer the
-`verification_plan` command whose scope is `quick_compile`: run its exact `argv` from
-`working_directory` in the external shell, then verify again. This compiles production
-and standard test sources without running tests. Treat `focused` and `module_fallback` as
-separate test recommendations; run them only when the task or user requires tests. Quill
-recommends commands but never executes a build or persists change-session state. Report
-completion only when the phase is `complete`, its gate is satisfied, and the verification
-receipt is verified.
+Repeat `change_session` after edits in this checkout. `phase_gate` evidence and required
+`review_checklist` items are blockers; for stale builds run `quick_compile`.
+Report completion only when the phase is `complete` and the receipt is verified. For
+edits in another checkout, pass `checkout=<path>` once, verify with its build, and say
+Quill evidence does not cover it.
 <!-- quill:managed:end -->

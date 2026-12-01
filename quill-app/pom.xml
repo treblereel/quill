@@ -9,9 +9,19 @@
 
     <artifactId>quill-app</artifactId>
     <packaging>jar</packaging>
-    <properties><maven-resolver.version>1.9.22</maven-resolver.version></properties>
+    <properties>
+        <maven-resolver.version>1.9.22</maven-resolver.version>
+        <!-- Build identity recorded by index generations (QuillTopCommand.indexerVersion). -->
+        <maven.build.timestamp.format>yyyyMMddHHmmssSSS</maven.build.timestamp.format>
+        <quill.build.time>${maven.build.timestamp}</quill.build.time>
+    </properties>
 
     <dependencies>
+        <dependency>
+            <groupId>org.treblereel.mcp</groupId><artifactId>quill-core</artifactId>
+            <version>${project.version}</version><type>test-jar</type><classifier>tests</classifier><scope>test</scope>
+        </dependency>
+
         <dependency>
             <groupId>org.treblereel.mcp</groupId><artifactId>quill-java-semantic</artifactId>
             <version>${project.version}</version><scope>provided</scope>
@@ -315,10 +325,16 @@
                                 <enabled>false</enabled>
                             </metadataRepository>
                             <buildArgs>
-                                <buildArg>-Os</buildArg>
+                                <!-- -O2, not -Os: preparation is single-threaded Java code, and on
+                                     a caseflows clone -Os took the first answer from 14.6 s to
+                                     19.2 s (jar 14.4 s) to save 16 MB (2026-11-29). -->
+                                <buildArg>-O2</buildArg>
                                 <buildArg>-H:+UnlockExperimentalVMOptions</buildArg>
                                 <buildArg>-H:+AddAllCharsets</buildArg>
                                 <buildArg>-H:+ReportExceptionStackTraces</buildArg>
+                                <!-- SIGTERM/SIGINT run shutdown hooks, so the debug capture records
+                                     how a terminated session ended. -->
+                                <buildArg>--install-exit-handlers</buildArg>
                                 <!-- sqlite-jdbc loads its bundled native library through
                                      System.load, so the generated executable must grant
                                      native access to classpath code. -->

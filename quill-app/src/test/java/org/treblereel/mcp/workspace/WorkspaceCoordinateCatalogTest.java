@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -81,6 +82,22 @@ class WorkspaceCoordinateCatalogTest {
 
         assertNotSame(first, changed);
         assertTrue(changed.modulesByGa().containsKey("io.casehub:engine-contract"));
+    }
+
+    /** A preparation passes the repositories its scope found instead of walking the workspace. */
+    @Test
+    void aCatalogUsesTheRepositoriesItIsGiven() throws Exception {
+        WorkspaceManifest manifest = WorkspaceManifestStore.initialize(workspace, 1);
+        mavenRepository("engine", "io.casehub", "engine-api", "1.0");
+        mavenRepository("platform", "io.casehub", "platform-api", "1.0");
+        var engine =
+                new WorkspaceDiscovery.Repository("engine", workspace.resolve("engine"), "engine");
+
+        WorkspaceCoordinateCatalog.Result catalog =
+                WorkspaceCoordinateCatalog.discover(
+                        manifest, new WorkspaceDiscovery.Result(List.of(engine), "f", List.of()));
+
+        assertEquals(java.util.Set.of("io.casehub:engine-api"), catalog.modulesByGa().keySet());
     }
 
     private void mavenRepository(String name, String group, String artifact, String version)

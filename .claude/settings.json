@@ -1,3 +1,20 @@
 {
-  "enabledMcpjsonServers" : [ "quill" ]
+  "enabledMcpjsonServers" : [ "quill" ],
+  "hooks" : {
+    "SessionStart" : [ {
+      "matcher" : "startup|clear|compact|fork",
+      "hooks" : [ {
+        "type" : "command",
+        "command" : "'/Users/treblereel/workspace/llm/joker/quill-app/target/quill' prefetch --project '/Users/treblereel/workspace/llm/joker'",
+        "timeout" : 10
+      } ]
+    } ],
+    "UserPromptSubmit" : [ {
+      "hooks" : [ {
+        "type" : "command",
+        "command" : "'/Users/treblereel/workspace/llm/joker/quill-app/target/quill' prefetch --project '/Users/treblereel/workspace/llm/joker'",
+        "timeout" : 30
+      } ]
+    } ]
+  }
 }

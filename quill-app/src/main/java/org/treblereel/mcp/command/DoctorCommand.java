@@ -1,5 +1,12 @@
 package org.treblereel.mcp.command;
 
+import org.treblereel.mcp.index.BuildIntegrationInstaller;
+import org.treblereel.mcp.index.ClaudeSettingsInstaller;
+import org.treblereel.mcp.index.CodexConfigInstaller;
+import org.treblereel.mcp.index.ProjectConfiguration;
+import org.treblereel.mcp.index.ProjectInitializer;
+import org.treblereel.mcp.index.ProjectUpdater;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -19,13 +26,15 @@ import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Spec;
+import org.treblereel.mcp.core.Json;
+import org.treblereel.mcp.diagnostics.QuillLog;
 
 /** Static project checks by default; explicit MCP probing may refresh derived index state. */
 @Command(name = "doctor", mixinStandardHelpOptions = true,
         description = "Diagnose project integration, compiled outputs, and index freshness")
 public class DoctorCommand implements Callable<Integer> {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Json.MAPPER;
 
     @Option(names = "--project", description = "Path to project root")
     Path projectPath;
@@ -96,7 +105,7 @@ public class DoctorCommand implements Callable<Integer> {
                                 + ": " + String.join(", ", diagnostics.staleReasons()),
                         "Compile structural changes, then run an MCP request or `quill update`"));
             }
-            if (UpdateCommand.hasProjectChanges(normalized, diagnostics.database())) {
+            if (ProjectUpdater.hasProjectChanges(normalized, diagnostics.database())) {
                 checks.add(Check.warning("project_fingerprint",
                         "Compiled outputs or project inputs differ from the active index",
                         "After a successful build, run an MCP request or `quill update`"));
@@ -141,10 +150,14 @@ public class DoctorCommand implements Callable<Integer> {
 
         if (gitignoreContainsQuill(normalized)) {
             checks.add(Check.pass("gitignore", ".quill/ is ignored by the project"));
+        } else if (org.treblereel.mcp.index.GitLocalExcludes.lists(normalized, ".quill/")) {
+            checks.add(Check.pass("gitignore", ".quill/ is listed in the repository's .git/info/exclude"));
         } else {
             checks.add(Check.warning("gitignore", ".quill/ is not listed in .gitignore",
                     "Add `.quill/` to " + normalized.resolve(".gitignore")));
         }
+
+        checks.addAll(instructionChecks(normalized));
 
         List<String> clients = configuredClients(normalized);
         if (clients.isEmpty()) {
@@ -295,6 +308,105 @@ public class DoctorCommand implements Callable<Integer> {
         }
     }
 
+    private static final String MANAGED_START = "<!-- quill:managed:start -->";
+    private static final String MANAGED_END = "<!-- quill:managed:end -->";
+    private static final java.util.regex.Pattern SERVER_NAME =
+            java.util.regex.Pattern.compile("`(quill[\\w.-]*)`");
+
+    /**
+     * Hand-written Quill instructions outside the managed block, and Quill server names they use
+     * that no project client configuration defines. Real use (caseflows, 2026-11): a manual section
+     * told agents to load Quill tools through ToolSearch, which were loaded eagerly, and to use a
+     * server named quill-caseflows that .mcp.json did not define.
+     */
+    static List<Check> instructionChecks(Path root) {
+        List<String> outside = new ArrayList<>();
+        java.util.Set<String> unknown = new java.util.TreeSet<>();
+        // Claude reads CLAUDE.md and .mcp.json; Codex reads AGENTS.md and .codex/config.toml.
+        for (String name : List.of("CLAUDE.md", "AGENTS.md")) {
+            java.util.Set<String> configured =
+                    name.equals("CLAUDE.md") ? claudeServerNames(root) : codexServerNames(root);
+            Path file = root.resolve(name);
+            if (!Files.isRegularFile(file)) continue;
+            List<String> lines;
+            try {
+                lines = Files.readAllLines(file);
+            } catch (IOException unreadable) {
+                continue;
+            }
+            boolean managed = false;
+            for (int i = 0; i < lines.size(); i++) {
+                String line = lines.get(i);
+                if (line.contains(MANAGED_START)) managed = true;
+                if (!managed && line.toLowerCase(java.util.Locale.ROOT).contains("quill")) {
+                    outside.add(name + ":" + (i + 1));
+                    var matcher = SERVER_NAME.matcher(line);
+                    while (matcher.find())
+                        if (!configured.contains(matcher.group(1)))
+                            unknown.add(name + " names " + matcher.group(1));
+                }
+                if (line.contains(MANAGED_END)) managed = false;
+            }
+        }
+        List<Check> checks = new ArrayList<>();
+        checks.add(
+                outside.isEmpty()
+                        ? Check.pass(
+                                "quill_instructions_outside_block",
+                                "Quill instructions appear only in the managed blocks")
+                        : Check.warning(
+                                "quill_instructions_outside_block",
+                                "Hand-written Quill instructions outside the managed block at "
+                                        + String.join(", ", outside.subList(0, Math.min(5, outside.size())))
+                                        + (outside.size() > 5 ? " and " + (outside.size() - 5) + " more lines" : "")
+                                        + "; they may contradict the managed instructions",
+                                "Review them against the managed block, which quill init keeps current, and remove what it already says"));
+        checks.add(
+                unknown.isEmpty()
+                        ? Check.pass("mcp_server_names", "Instructions name no undefined Quill server")
+                        : Check.warning(
+                                "mcp_server_names",
+                                "Instructions name Quill servers their client does not define: "
+                                        + String.join("; ", unknown)
+                                        + " (Claude: "
+                                        + String.join(", ", claudeServerNames(root))
+                                        + "; Codex: "
+                                        + String.join(", ", codexServerNames(root))
+                                        + ")",
+                                "Use the server names from .mcp.json in CLAUDE.md and from .codex/config.toml in AGENTS.md"));
+        return checks;
+    }
+
+    private static java.util.Set<String> claudeServerNames(Path root) {
+        java.util.Set<String> names = new java.util.TreeSet<>();
+        try {
+            Path mcp = root.resolve(".mcp.json");
+            if (Files.isRegularFile(mcp))
+                JSON.readTree(mcp.toFile()).path("mcpServers").fieldNames().forEachRemaining(names::add);
+        } catch (IOException | RuntimeException unreadable) {
+            // Unreadable configuration is reported by the configuration checks.
+        }
+        return names;
+    }
+
+    private static java.util.Set<String> codexServerNames(Path root) {
+        java.util.Set<String> names = new java.util.TreeSet<>();
+        try {
+            Path codex = root.resolve(".codex/config.toml");
+            if (Files.isRegularFile(codex)) {
+                var matcher =
+                        java.util.regex.Pattern.compile(
+                                        "^\\[mcp_servers\\.\"?([\\w-]+)\"?[.\\]]",
+                                        java.util.regex.Pattern.MULTILINE)
+                                .matcher(Files.readString(codex));
+                while (matcher.find()) names.add(matcher.group(1));
+            }
+        } catch (IOException | RuntimeException unreadable) {
+            // Unreadable configuration is reported by the configuration checks.
+        }
+        return names;
+    }
+
     private static boolean gitignoreContainsQuill(Path root) {
         Path gitignore = root.resolve(".gitignore");
         if (!Files.isRegularFile(gitignore)) return false;
@@ -370,6 +482,7 @@ public class DoctorCommand implements Callable<Integer> {
         try {
             candidate = Path.of(command);
         } catch (RuntimeException ignored) {
+            QuillLog.swallowed(ignored);
             broken.add(client + " (invalid path: " + command + ")");
             return;
         }
@@ -389,7 +502,8 @@ public class DoctorCommand implements Callable<Integer> {
             for (int i = 0; i + 1 < args.size(); i++) {
                 if ("--tools".equals(args.get(i).asText())) return args.get(i + 1).asText();
             }
-            return "full";
+            // Without --tools the server starts with its default profile.
+            return "compact";
         } catch (IOException error) {
             return null;
         }

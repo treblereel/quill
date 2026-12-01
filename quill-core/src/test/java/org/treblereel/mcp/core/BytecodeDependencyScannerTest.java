@@ -86,6 +86,29 @@ class BytecodeDependencyScannerTest {
                 && d.kind().equals("METHOD_HANDLE_REFERENCE")).count());
     }
 
+    /** Types outside the application that a method body uses: created, called, read, cast to. */
+    @Test void methodBodiesRecordTheExternalTypesTheyUse() throws Exception {
+        ClassWriter caller=new ClassWriter(0);
+        caller.visit(Opcodes.V17,Opcodes.ACC_PUBLIC,"p/Caller",null,"java/lang/Object",null);
+        var method=caller.visitMethod(Opcodes.ACC_PUBLIC|Opcodes.ACC_STATIC,"check","(Ljava/lang/Object;)V",null,null);
+        method.visitCode();
+        method.visitTypeInsn(Opcodes.NEW,"lib/Factory"); method.visitInsn(Opcodes.POP);
+        method.visitMethodInsn(Opcodes.INVOKESTATIC,"lib/Schemas","load","()Llib/Schema;",false); method.visitInsn(Opcodes.POP);
+        method.visitFieldInsn(Opcodes.GETSTATIC,"lib/Holder","VERSION","Ljava/lang/String;"); method.visitInsn(Opcodes.POP);
+        method.visitVarInsn(Opcodes.ALOAD,0); method.visitTypeInsn(Opcodes.CHECKCAST,"lib/Casted"); method.visitInsn(Opcodes.POP);
+        method.visitInsn(Opcodes.RETURN); method.visitMaxs(2,1); method.visitEnd(); caller.visitEnd();
+        Files.write(tempDir.resolve("Caller.class"),caller.toByteArray());
+
+        var result=BytecodeDependencyScanner.analyze(ClassFileSnapshot.capture(List.of(tempDir)));
+
+        assertEquals(java.util.Set.of("lib.Factory","lib.Schemas","lib.Schema","lib.Holder","lib.Casted"),
+                result.externalReferences().stream()
+                        .filter(reference -> reference.fromClass().equals("p.Caller"))
+                        .map(BytecodeDependencyScanner.ExternalReference::toClass)
+                        .collect(java.util.stream.Collectors.toSet()),
+                "JDK types stay out, as they do for signature references");
+    }
+
     @Test
     void detectsConstructorOnlyDependencyWithoutDoubleCountingInit() throws URISyntaxException {
         Path testClasses = Path.of(BytecodeDependencyScannerTest.class.getProtectionDomain()

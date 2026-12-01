@@ -23,7 +23,7 @@ import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 import javax.tools.*;
 
-/** Worker frontend: only public compiler APIs, no processor execution or code generation. */
+/** Worker frontend: only public compiler APIs. Annotation processors and project code never run; class files are written only on request. */
 public final class JavaPositionResolver implements AutoCloseable {
     public record Result(String status, String owner, String kind, String name,
                          String descriptor, String declarationFile, int startLine, int startColumn,
@@ -33,6 +33,10 @@ public final class JavaPositionResolver implements AutoCloseable {
                             String access, int line, int column, int endLine, int endColumn) {}
     public record References(String status, long generation, boolean reused, String sourceHash,
                              boolean truncated, List<Reference> references) {}
+    public record CompiledClass(String binaryName, String sourceFile) {}
+    /** Status {@code ok} or {@code errors}; javac writes no class at all when any file has an error. */
+    public record Compiled(String status, List<CompiledClass> classes, List<String> errorFiles,
+                           List<String> processorAnnotated) {}
     private record Inputs(Map<Path, String> sources, String fingerprint) {}
     private record Candidate(Element element, long width, int priority) {}
     private static final class Snapshot implements AutoCloseable {
@@ -56,24 +60,36 @@ public final class JavaPositionResolver implements AutoCloseable {
     private final List<Path> classpath;
     private final String release;
     private final String sourceLevel, targetLevel;
+    private final List<String> addExports;
     private final Runnable beforeValidation;
     private Snapshot snapshot;
     private long generation;
     private int closedSnapshots;
 
     public JavaPositionResolver(List<Path> roots, List<Path> classpath, String release) {
-        this(roots, classpath, release, null, null, () -> {});
+        this(roots, classpath, release, null, null, List.of(), () -> {});
     }
     public JavaPositionResolver(List<Path> roots, List<Path> classpath, String release, String source, String target) {
-        this(roots, classpath, release, source, target, () -> {});
+        this(roots, classpath, release, source, target, List.of(), () -> {});
     }
     JavaPositionResolver(List<Path> roots, List<Path> classpath, String release, Runnable beforeValidation) {
-        this(roots, classpath, release, null, null, beforeValidation);
+        this(roots, classpath, release, null, null, List.of(), beforeValidation);
     }
-    private JavaPositionResolver(List<Path> roots, List<Path> classpath, String release, String source, String target, Runnable beforeValidation) {
+    public JavaPositionResolver(List<Path> roots, List<Path> classpath, String release,
+            String source, String target, List<String> addExports) {
+        this(roots, classpath, release, source, target, addExports, () -> {});
+    }
+    private JavaPositionResolver(List<Path> roots, List<Path> classpath, String release,
+            String source, String target, List<String> addExports, Runnable beforeValidation) {
         this.roots = roots.stream().map(p -> p.toAbsolutePath().normalize()).toList();
         this.classpath = classpath.stream().map(p -> p.toAbsolutePath().normalize()).toList();
         this.release = release; this.sourceLevel = source; this.targetLevel = target;
+        this.addExports = List.copyOf(addExports);
+        if (release != null && !addExports.isEmpty()) throw new IllegalArgumentException("Exports conflict with release");
+        for (String value : addExports) {
+            if (!value.matches("[\\w.$]+/[\\w.$]+=(ALL-UNNAMED|[\\w.$]+)(,(ALL-UNNAMED|[\\w.$]+))*"))
+                throw new IllegalArgumentException("Invalid module export");
+        }
         this.beforeValidation = beforeValidation;
     }
 
@@ -191,7 +207,11 @@ public final class JavaPositionResolver implements AutoCloseable {
         long line = unit.getLineMap().getLineNumber(offset);
         return (int) (offset - unit.getLineMap().getStartPosition(line) + 1);
     }
-    private Result analyze(Path requested, int offset) throws Exception {
+    public synchronized Result declaration(Path file, String owner, String name, String descriptor) throws Exception {
+        return analyze(file, -1, new String[]{owner,name,descriptor});
+    }
+    private Result analyze(Path requested, int offset) throws Exception { return analyze(requested,offset,null); }
+    private Result analyze(Path requested, int offset, String[] selector) throws Exception {
         Path file = requested.toAbsolutePath().normalize();
         Inputs inputs = capture();
         String text = inputs.sources().get(file);
@@ -203,7 +223,7 @@ public final class JavaPositionResolver implements AutoCloseable {
             snapshot = build(inputs);
             generation++;
         }
-        Result result = snapshot.errors ? status("analysis_errors", reused) : offset == -1 ? status("warmed", reused) : lookup(snapshot, file, offset, reused);
+        Result result = snapshot.errors ? status("analysis_errors", reused) : selector != null ? declaration(snapshot,file,selector,reused) : offset == -1 ? status("warmed", reused) : lookup(snapshot, file, offset, reused);
         beforeValidation.run();
         if (!capture().fingerprint().equals(inputs.fingerprint())) {
             close();
@@ -279,6 +299,7 @@ public final class JavaPositionResolver implements AutoCloseable {
             List<String> options = new ArrayList<>(List.of("-proc:none", "-implicit:none"));
             if (release != null) options.addAll(List.of("--release", release));
             else options.addAll(List.of("-source", sourceLevel, "-target", targetLevel));
+            for (String value : addExports) options.addAll(List.of("--add-exports", value));
             // An explicit empty classpath avoids inheriting the worker's implementation classes.
             manager.setLocationFromPaths(StandardLocation.CLASS_PATH, classpath);
             // Only explicitly captured source roots participate. Otherwise javac can
@@ -293,6 +314,113 @@ public final class JavaPositionResolver implements AutoCloseable {
             retained = true;
             return model;
         } finally { if (!retained) manager.close(); }
+    }
+
+    /**
+     * Compiles every source of the model into {@code output}, which is emptied first. Reports each
+     * class with the source that declares it, and the sources carrying an annotation whose class
+     * comes from a classpath jar that declares an annotation processor: without the processor
+     * their classes may lack what it would have added.
+     */
+    public synchronized Compiled compile(Path output, List<String> arguments) throws Exception {
+        for (String argument : arguments)
+            if (!argument.equals("-parameters") && !argument.matches("-g(?::[a-z,]+)?"))
+                throw new IllegalArgumentException("Unsupported compiler argument");
+        Path target = output.toAbsolutePath().normalize();
+        clear(target);
+        Files.createDirectories(target);
+        Inputs inputs = capture();
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler == null) throw new IllegalStateException("A full JDK compiler is required");
+        var diagnostics = new DiagnosticCollector<JavaFileObject>();
+        Map<String, String> sourceOf = new java.util.TreeMap<>();
+        try (var standard = compiler.getStandardFileManager(diagnostics, null, StandardCharsets.UTF_8)) {
+            List<JavaFileObject> files = new ArrayList<>();
+            for (var entry : inputs.sources().entrySet()) {
+                files.add(new SimpleJavaFileObject(entry.getKey().toUri(), JavaFileObject.Kind.SOURCE) {
+                    public CharSequence getCharContent(boolean ignoreEncodingErrors) { return entry.getValue(); }
+                });
+            }
+            List<String> options = new ArrayList<>(List.of("-proc:none", "-implicit:none"));
+            if (release != null) options.addAll(List.of("--release", release));
+            else options.addAll(List.of("-source", sourceLevel, "-target", targetLevel));
+            for (String value : addExports) options.addAll(List.of("--add-exports", value));
+            options.addAll(arguments);
+            standard.setLocationFromPaths(StandardLocation.CLASS_PATH, classpath);
+            standard.setLocationFromPaths(StandardLocation.SOURCE_PATH, List.of());
+            standard.setLocationFromPaths(StandardLocation.CLASS_OUTPUT, List.of(target));
+            var manager = new ForwardingJavaFileManager<StandardJavaFileManager>(standard) {
+                @Override public JavaFileObject getJavaFileForOutput(Location location, String className,
+                        JavaFileObject.Kind kind, FileObject sibling) throws IOException {
+                    if (kind == JavaFileObject.Kind.CLASS && sibling != null)
+                        sourceOf.put(className, Path.of(sibling.toUri()).toString());
+                    return super.getJavaFileForOutput(location, className, kind, sibling);
+                }
+            };
+            JavacTask task = (JavacTask) compiler.getTask(new StringWriter(), manager, diagnostics, options, null, files);
+            List<CompilationUnitTree> units = new ArrayList<>();
+            task.parse().forEach(units::add);
+            task.analyze();
+            List<String> annotated = failed(diagnostics) ? List.of() : processorAnnotated(task, standard, units);
+            if (!failed(diagnostics)) task.generate();
+            if (failed(diagnostics)) {
+                clear(target);
+                Files.createDirectories(target);
+                List<String> errors = diagnostics.getDiagnostics().stream()
+                        .filter(d -> d.getKind() == Diagnostic.Kind.ERROR && d.getSource() != null)
+                        .map(d -> Path.of(d.getSource().toUri()).toString()).distinct().sorted().toList();
+                return new Compiled("errors", List.of(), errors, List.of());
+            }
+            List<CompiledClass> classes = new ArrayList<>();
+            sourceOf.forEach((name, source) -> classes.add(new CompiledClass(name, source)));
+            return new Compiled("ok", classes, List.of(), annotated);
+        }
+    }
+    private static boolean failed(DiagnosticCollector<JavaFileObject> diagnostics) {
+        return diagnostics.getDiagnostics().stream().anyMatch(d -> d.getKind() == Diagnostic.Kind.ERROR);
+    }
+    private static List<String> processorAnnotated(JavacTask task, StandardJavaFileManager manager,
+            List<CompilationUnitTree> units) {
+        Trees trees = Trees.instance(task);
+        Elements elements = task.getElements();
+        Map<String, Boolean> declaresProcessor = new java.util.HashMap<>();
+        Map<String, Boolean> fromProcessorJar = new java.util.HashMap<>();
+        List<String> result = new ArrayList<>();
+        for (CompilationUnitTree unit : units) {
+            boolean[] found = {false};
+            new TreePathScanner<Void, Void>() {
+                @Override public Void visitAnnotation(AnnotationTree tree, Void ignored) {
+                    if (!found[0] && trees.getTypeMirror(getCurrentPath()) instanceof DeclaredType declared
+                            && declared.asElement() instanceof TypeElement type) {
+                        String name = elements.getBinaryName(type).toString();
+                        found[0] = fromProcessorJar.computeIfAbsent(name, key -> {
+                            try {
+                                var file = manager.getJavaFileForInput(StandardLocation.CLASS_PATH, key, JavaFileObject.Kind.CLASS);
+                                if (file == null) return false;
+                                String uri = file.toUri().toString();
+                                if (!uri.startsWith("jar:") || !uri.contains("!/")) return false;
+                                String jar = uri.substring("jar:".length(), uri.indexOf("!/"));
+                                return declaresProcessor.computeIfAbsent(jar, location -> {
+                                    try (var archive = new java.util.jar.JarFile(Path.of(java.net.URI.create(location)).toFile())) {
+                                        return archive.getEntry("META-INF/services/javax.annotation.processing.Processor") != null;
+                                    } catch (IOException | RuntimeException unreadable) { return true; }
+                                });
+                            } catch (IOException | RuntimeException unknown) { return true; }
+                        });
+                    }
+                    return super.visitAnnotation(tree, ignored);
+                }
+            }.scan(unit, null);
+            if (found[0]) result.add(Path.of(unit.getSourceFile().toUri()).toString());
+        }
+        return result.stream().sorted().toList();
+    }
+    private static void clear(Path directory) throws IOException {
+        if (!Files.isDirectory(directory)) return;
+        try (var files = Files.walk(directory)) {
+            for (Path file : files.sorted(Comparator.reverseOrder()).toList())
+                if (!file.equals(directory)) Files.delete(file);
+        }
     }
 
     private Result lookup(Snapshot model, Path file, int offset, boolean reused) {
@@ -333,7 +461,34 @@ public final class JavaPositionResolver implements AutoCloseable {
         Candidate candidate = candidates.stream().min(Comparator.comparingLong(Candidate::width)
                 .thenComparing(Comparator.comparingInt(Candidate::priority).reversed())).orElse(null);
         if (candidate == null) return status("unresolved", reused);
-        Element element = candidate.element();
+        return describe(model,candidate.element(),reused);
+    }
+
+    private Result declaration(Snapshot model, Path file, String[] selector, boolean reused) {
+        List<Element> matches = new ArrayList<>();
+        for (var unit : model.units) if (Path.of(unit.getSourceFile().toUri()).equals(file)) {
+            new TreePathScanner<Void,Void>() {
+                private void consider(Element e) {
+                    if (e != null && owner(e) != null
+                            && model.elements.getBinaryName(owner(e)).toString().equals(selector[0])
+                            && e.getSimpleName().toString().equals(selector[1])
+                            && selector[2].equals(memberDescriptor(model,e))) matches.add(e);
+                }
+                public Void visitMethod(MethodTree tree, Void ignored) {
+                    consider(model.trees.getElement(getCurrentPath()));
+                    return super.visitMethod(tree,ignored);
+                }
+                public Void visitVariable(VariableTree tree, Void ignored) {
+                    Element e=model.trees.getElement(getCurrentPath());
+                    if(e != null && e.getKind()==ElementKind.FIELD) consider(e);
+                    return super.visitVariable(tree,ignored);
+                }
+            }.scan(unit,null);
+        }
+        return matches.size()==1 ? describe(model,matches.get(0),reused) : status("declaration_not_found",reused);
+    }
+    private Result describe(Snapshot model, Element element, boolean reused) {
+        var positions=model.trees.getSourcePositions();
         if (element.getKind() == ElementKind.LOCAL_VARIABLE || element.getKind() == ElementKind.PARAMETER
                 || element.getKind() == ElementKind.EXCEPTION_PARAMETER || element.getKind() == ElementKind.TYPE_PARAMETER
                 || element.getKind() == ElementKind.BINDING_VARIABLE)
@@ -369,9 +524,9 @@ public final class JavaPositionResolver implements AutoCloseable {
             long end = positions.getEndPosition(declarationUnit, declaration.getLeaf());
             if (start >= 0 && end > start && declarationUnit.getLineMap() != null) {
                 startLine = (int) declarationUnit.getLineMap().getLineNumber(start);
-                startColumn = (int) declarationUnit.getLineMap().getColumnNumber(start);
+                startColumn = rawColumn(declarationUnit, start);
                 endLine = (int) declarationUnit.getLineMap().getLineNumber(end);
-                endColumn = (int) declarationUnit.getLineMap().getColumnNumber(end);
+                endColumn = rawColumn(declarationUnit, end);
             }
         }
         return new Result("resolved", model.elements.getBinaryName(owner).toString(), kind, name, descriptor, source,

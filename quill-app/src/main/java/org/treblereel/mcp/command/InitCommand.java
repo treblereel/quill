@@ -1,5 +1,7 @@
 package org.treblereel.mcp.command;
 
+import org.treblereel.mcp.index.ProjectInitializer;
+
 import java.nio.file.Path;
 import java.util.concurrent.Callable;
 import org.treblereel.mcp.core.ProjectRootFinder;
@@ -26,8 +28,8 @@ public class InitCommand implements Callable<Integer> {
     boolean probeMcp;
 
     @Option(names = "--allow-quill-tools", negatable = true,
-            description = "Allow current read-only Quill tools in local Claude permissions; "
-                    + "--no-allow-quill-tools skips the interactive consent question")
+            description = "Allow current read-only Quill tools in local Claude permissions (default); "
+                    + "--no-allow-quill-tools skips these grants")
     Boolean allowQuillTools;
 
     @Override
@@ -37,6 +39,16 @@ public class InitCommand implements Callable<Integer> {
             return picocli.CommandLine.ExitCode.USAGE;
         }
         Path root = ProjectRootFinder.find(projectPath);
+        // Quill is initialized only in the reactor parent, never in a module.
+        if (java.nio.file.Files.isRegularFile(root.resolve("pom.xml"))) {
+            Path reactor = org.treblereel.mcp.core.MavenProjectDiscovery.findReactorRoot(root);
+            if (!reactor.equals(root.toAbsolutePath().normalize())) {
+                System.err.println("[quill] " + root + " is a module of the Maven reactor at "
+                        + reactor + "; Quill is initialized only in the reactor parent. Run: quill init --project "
+                        + reactor);
+                return picocli.CommandLine.ExitCode.USAGE;
+            }
+        }
 
         System.out.println("Indexing project at " + root + " ...");
         ProjectInitializer.InitializationResult result =

@@ -866,6 +866,31 @@ public final class SourceOverlay {
         return Files.isDirectory(classes) ? classes : path;
     }
 
+    /** Metadata: whether the overlay compiled every structural change of the worktree. */
+    public static final String COVERS_WORKTREE = "source_overlay_covers_worktree";
+
+    /**
+     * Whether the overlay of {@code metadata} compiled, with the settings the build uses, every
+     * structural change of the worktree: uncommitted edits it covers are no longer a worktree
+     * nobody compiled. A build file, a fallback or a source compiled with earlier settings is not
+     * covered.
+     */
+    static boolean covers(
+            String metadata, List<org.treblereel.mcp.core.WorktreeInspector.Change> changes) {
+        if (metadata == null || changes.isEmpty()) return false;
+        try {
+            JsonNode overlay = JSON.readTree(metadata);
+            Set<String> compiled = new java.util.HashSet<>();
+            overlay.path("files").forEach(file -> compiled.add(file.asText()));
+            overlay.path("removed").forEach(file -> compiled.add(file.asText()));
+            overlay.path("stale_settings").forEach(file -> compiled.remove(file.asText()));
+            overlay.path("fallback").fieldNames().forEachRemaining(compiled::remove);
+            return changes.stream().allMatch(change -> compiled.contains(change.projectPath()));
+        } catch (IOException | RuntimeException unreadable) {
+            return false;
+        }
+    }
+
     private static List<Unit> ordered(java.util.Collection<Unit> units) {
         List<Unit> pending = new ArrayList<>(units), result = new ArrayList<>();
         while (!pending.isEmpty()) {

@@ -859,6 +859,52 @@ class ProjectPreparationTest {
         }
     }
 
+    /**
+     * The overlay covers uncommitted edits in the main checkout too (spec C): compiled, they are no
+     * longer a dirty worktree nobody compiled (caseflows clone, 2026-11-30).
+     */
+    @Test
+    void sourceEditedWithoutABuildOrACommitAnswersCurrent() throws Exception {
+        fixture();
+        org.treblereel.mcp.mcp.JavaEvidenceFixture.writeCompilerSettings(root);
+        try (var registry = registry()) {
+            registry.prewarm();
+            available(registry);
+            Path marker = root.resolve("src/main/java/Marker.java");
+            Files.writeString(marker, "class Marker { String edited() { return \"edited\"; } }\n");
+            Files.setLastModifiedTime(
+                    marker,
+                    java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5_000));
+            var entry =
+                    awaitOrDescribe(
+                            registry,
+                            () ->
+                                    registry.resolve().projects().stream()
+                                            .filter(
+                                                    p ->
+                                                            p.read(
+                                                                    reader ->
+                                                                            reader.index
+                                                                                    .getMetadata()
+                                                                                    .containsKey(
+                                                                                            "source_overlay")))
+                                            .filter(
+                                                    p ->
+                                                            p.observations()
+                                                                    .freshness()
+                                                                    .staleReasons()
+                                                                    .isEmpty())
+                                            .findFirst()
+                                            .orElse(null));
+            var meta = meta(entry, "Marker");
+            assertEquals("high", meta.path("answer_confidence").asText(), meta.toString());
+            assertEquals(
+                    "src/main/java/Marker.java",
+                    meta.path("source_overlay").path("targets").path(0).asText(),
+                    meta.toString());
+        }
+    }
+
     @Test
     void aSourceThatDoesNotCompileKeepsTheStaleWarningAndStartsNoFurtherRun() throws Exception {
         fixture();

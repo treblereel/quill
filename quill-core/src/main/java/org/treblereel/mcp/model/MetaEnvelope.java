@@ -28,8 +28,10 @@ public record MetaEnvelope(
         String indexedStructure = meta.get("indexed_structure_fingerprint");
         boolean structureChanged = indexedStructure != null
                 && !indexedStructure.equals(structuralFingerprint);
+        // Sources Quill compiled itself count as compiled when they were all of the changes.
         boolean compiledSnapshot = Boolean.parseBoolean(
-                meta.getOrDefault("compiled_before_index", "false"));
+                meta.getOrDefault("compiled_before_index", "false"))
+                || Boolean.parseBoolean(meta.getOrDefault("source_overlay_covers_worktree", "false"));
         boolean structureStale = commitStale || structureChanged
                 || (structuralDirty && !compiledSnapshot);
         List<String> staleReasons = new ArrayList<>();

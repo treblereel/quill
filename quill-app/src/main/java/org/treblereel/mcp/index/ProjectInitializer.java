@@ -710,6 +710,12 @@ public class ProjectInitializer {
         if (overlay != null && overlay.result().metadata() != null)
             metadata.put(SourceOverlay.METADATA, overlay.result().metadata());
         else metadata.remove(SourceOverlay.METADATA);
+        metadata.put(
+                SourceOverlay.COVERS_WORKTREE,
+                Boolean.toString(
+                        overlay != null
+                                && SourceOverlay.covers(
+                                        overlay.result().metadata(), worktree.structuralChanges())));
         metadata.put("module_contexts", Integer.toString(run.moduleDirectories().size()));
         metadata.put(
                 "discovered_module_count",
